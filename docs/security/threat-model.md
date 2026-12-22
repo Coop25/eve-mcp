@@ -101,7 +101,7 @@ Each row names the requirement(s) in `security-requirements.md` that close it.
 | T27 | The admin looks into members' data | The app doesn't show it: no characters, no number of them, no arguments (SEC-73, SEC-75). See the accepted risks for what remains |
 | T28 | A hostile mail or name makes the AI client act: send, delete, kick | It can only ask. The user sees the request on the panel and decides there; nothing over MCP can approve, or leads to where one can. At once run only waypoints, windows and saving a fitting, at most 60 an hour (SEC-90, SEC-91, SEC-96) |
 | T29 | A request looks harmless but isn't: invisible or reversed text, a hidden end, a name like another, a link that says something else | Such text is refused; the page shows all of it, escaped, with the kind and ID of every recipient, and warns of formatting codes and groups (SEC-92, SEC-93, SEC-97) |
-| T30 | An approval is used twice, late, or for something else | One claim per action in the database, void after an hour, the stored body is what is sent, never tried again (SEC-92, SEC-94, SEC-95) |
+| T30 | An approval is used twice, late, or for something else | One claim per action in the database, void after an hour and in a restored backup, the stored body is what is sent, never tried again (SEC-92, SEC-94, SEC-95) |
 | T31 | Another site, a member or somebody on the LAN approves | Session, `Origin`, own file per user; not on the local door (SEC-91, SEC-95) |
 
 ## Accepted risks
@@ -147,8 +147,6 @@ Each row names the requirement(s) in `security-requirements.md` that close it.
 - **Some things happen without approval:** a waypoint somebody else wants, a window that opens
   in the middle of a fight, the draft of a mail, which still has to be sent by hand.
 - **Names that look alike** (I and l) are not told apart; the page shows the EVE ID.
-- **A restored backup** brings an action back to waiting if it was made within the last hour.
-  Approving it a second time would do it a second time.
 - **The AI client sees the data it asks for.** That is the point of the system; the
   client must be one I trust (Claude Code, Codex), not a web connector mixed with
   untrusted tools.

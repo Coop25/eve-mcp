@@ -182,6 +182,32 @@ func TestBackup_RestoreRoundTrip(t *testing.T) {
 	}
 }
 
+// What waited when the backup was made may have been approved since.
+func TestRestore_NoActionWaits(t *testing.T) {
+	f := accountstest.New(t)
+	f.Character(f.A, 7, "Zed")
+	now := time.Now()
+	st := f.Of(f.A).Store
+	must(t, st.SetOptions(ctx, 7, []string{"act_social"}, store.Synced{}))
+	must(t, st.AskAction(ctx, store.Action{CharacterID: 7, Option: "act_social", Kind: "mail", Body: []byte("{}")}, now))
+	b := backup(t, f.Options)
+	if _, err := accounts.Restore(ctx, f.Options, bytes.NewReader(b)); err != nil {
+		t.Fatal(err)
+	}
+	if l, err := st.WaitingActions(ctx, now); err != nil || len(l) != 1 {
+		t.Errorf("before the restart: %v %v", l, err)
+	}
+	f.Close()
+	f.Reopen()
+	st = f.Of(f.A).Store
+	if l, err := st.WaitingActions(ctx, now); err != nil || len(l) != 0 {
+		t.Errorf("still waiting: %v %v", l, err)
+	}
+	if l, err := st.PastActions(ctx, now, 5); err != nil || len(l) != 1 || l[0].State != store.ActionVoid {
+		t.Errorf("past: %v %v", l, err)
+	}
+}
+
 func userNames(t *testing.T, f *accountstest.Fixture) (out []string) {
 	t.Helper()
 	l, err := f.List(ctx)

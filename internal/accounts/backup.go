@@ -168,7 +168,8 @@ type Restored struct {
 // start. Until then, and after an error, nothing else has changed.
 //
 // It comes up cut off, because it brings back removed users. MCP logins in it
-// are ended for good: one may have been ended since because it was stolen.
+// are ended for good: one may have been ended since because it was stolen. So
+// are waiting actions: one may have been approved since, and must not run twice.
 func Restore(ctx context.Context, o Options, in io.Reader) (Restored, error) {
 	dir := o.Dir
 	tmp, err := os.MkdirTemp(dir, partialPrefix)
@@ -337,12 +338,13 @@ func (o Options) prepare(ctx context.Context, ids []string) (r Restored, err err
 
 func inBackup(name string, err error) error { return fmt.Errorf("%s in the backup: %w", name, err) }
 
+// checkUser checks a user's file and makes it fit to start with.
 func (o Options) checkUser(ctx context.Context, id string) error {
 	st, err := store.OpenUser(o.path(id), id, o.userKey(id))
 	if err != nil {
 		return err
 	}
-	return errors.Join(st.Check(ctx), st.Close())
+	return errors.Join(st.Check(ctx), st.VoidActions(ctx), st.Close())
 }
 
 // swapIn puts a backup that was laid ready in the place of the current files,

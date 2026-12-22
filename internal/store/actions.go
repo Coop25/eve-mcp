@@ -176,6 +176,12 @@ func (s *User) decide(ctx context.Context, id, state string, now time.Time) (a A
 	return a, nil
 }
 
+// VoidActions makes every waiting action void.
+func (s *User) VoidActions(ctx context.Context) error {
+	_, err := s.exec(ctx, "UPDATE actions SET state = 'void' WHERE state = 'waiting'")
+	return err
+}
+
 // FinishAction says what became of a running action.
 func (s *User) FinishAction(ctx context.Context, id, state, result string) error {
 	return s.one(ctx, "UPDATE actions SET state = ?, result = ? WHERE id = ? AND state = 'running'", state, result, id)
