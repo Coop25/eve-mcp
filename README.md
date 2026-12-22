@@ -2,8 +2,9 @@
 
 A server you run at home that lets Claude Code and Codex answer questions about your EVE
 Online characters. It keeps their data up to date from EVE's official API (ESI) and hands it
-over through MCP, the protocol those programs use to reach outside tools. If you turn it on, it
-can also do a few things in the game for you, such as setting a waypoint or sending a mail.
+over through MCP, the protocol those programs use to reach outside tools. It only reads, unless
+you let it do things in the game for a character; most of those wait for your approval on the
+panel each time.
 
 You are the admin and decide who else may use it. Everybody logs in with Discord, adds their
 own characters, and connects their own Claude Code or Codex. Each person reaches their own

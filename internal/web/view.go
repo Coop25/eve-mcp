@@ -33,12 +33,19 @@ type view struct {
 // notes are what a page can say about the action that led to it. The browser
 // carries only the key, so nobody can make a page say something else.
 var notes = map[string]string{
-	"synced":       "Whatever was due has been fetched. EVE has new data only at the times shown.",
-	"syncing":      "Still fetching. Reload this page in a moment.",
-	"sync_failed":  "Not everything could be fetched. It is tried again by itself.",
-	"removed_char": "The character and its data were removed.",
-	"labeled":      "The label was saved.",
-	"options":      "The options were saved.",
+	"synced":          "Whatever was due has been fetched. EVE has new data only at the times shown.",
+	"syncing":         "Still fetching. Reload this page in a moment.",
+	"sync_failed":     "Not everything could be fetched. It is tried again by itself.",
+	"removed_char":    "The character and its data were removed.",
+	"labeled":         "The label was saved.",
+	"options":         "The options were saved.",
+	"action_done":     "Approved, and EVE did it.",
+	"action_failed":   "Approved, but EVE did not do it. See below why.",
+	"action_unknown":  "Approved, but EVE gave no clear answer. Look in the game whether it happened.",
+	"action_rejected": "Rejected. Nothing was sent.",
+	"action_decided":  "Nothing was done just now: this was decided before, or is void. See below.",
+	"action_blocked":  "Not approved. See below why.",
+
 	"disconnected": "Disconnected. That program has to log in again.",
 
 	"user_added":     "Added. They can sign in with Discord now.",
@@ -112,6 +119,7 @@ type page struct {
 	Admin    bool
 	User     string
 	Note     string
+	Waiting  int // actions to decide on; not known on the admin's pages
 	Data     any
 }
 
@@ -121,7 +129,7 @@ func (s *view) render(w http.ResponseWriter, r *http.Request, name, title string
 
 func (s *view) renderStatus(w http.ResponseWriter, r *http.Request, status int, name, title string, data any) {
 	u := who(r)
-	p := page{Title: title, Path: r.URL.Path, Local: s.local, SignedIn: u.ID != "", Menu: u.ID != "" && name != "consent", Admin: u.Admin, User: u.Name, Data: data}
+	p := page{Title: title, Path: r.URL.Path, Local: s.local, SignedIn: u.ID != "", Menu: u.ID != "" && name != "consent", Admin: u.Admin, User: u.Name, Waiting: waitingOf(r), Data: data}
 	if c, err := r.Cookie(noteCookie); err == nil && p.SignedIn {
 		p.Note = notes[c.Value]
 		s.setCookie(w, noteCookie, "", "/", -1)
@@ -220,6 +228,12 @@ func funcs(now func() time.Time) template.FuncMap {
 				optionRow
 				Off bool
 			}{o, local && !o.On && o.Lacks}
+		},
+		"counted": func(text string, n int) string {
+			if n == 0 {
+				return text
+			}
+			return fmt.Sprintf("%s (%d)", text, n)
 		},
 		"ban":     banReason,
 		"deed":    deed,

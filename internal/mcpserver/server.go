@@ -5,6 +5,7 @@ package mcpserver
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -95,9 +96,9 @@ const (
 // have these options.
 func buildServer(tools []tool, options []string) *mcp.Server {
 	srv := mcp.NewServer(&mcp.Implementation{Name: "eve-mcp", Version: config.Version}, nil)
-	srv.AddReceivingMiddleware(recordCalls)
+	srv.AddReceivingMiddleware(recordCalls(tools))
 	for _, t := range tools {
-		if t.exposure == Public && (t.option == "" || slices.Contains(options, t.option)) {
+		if t.exposure == Public && (len(t.options) == 0 || slices.ContainsFunc(t.options, func(o string) bool { return slices.Contains(options, o) })) {
 			t.add(srv)
 		}
 	}
@@ -455,7 +456,35 @@ func (r *recorder) finish(i int, outcome string) {
 	r.calls[i].outcome = outcome
 }
 
-func recordCalls(next mcp.MethodHandler) mcp.MethodHandler {
+// loggedArgs are a call's arguments as the audit log keeps them. What a program
+// wants to write to somebody is not for the shared file: of a tool that acts, and
+// of one that does not exist, such as a misspelt one, only the size is kept, and
+// which action it was (SEC-16).
+func loggedArgs(tools []tool, name string, args json.RawMessage) string {
+	i := slices.IndexFunc(tools, func(t tool) bool { return t.name == name })
+	if i >= 0 && tools[i].acts == nil {
+		return string(args)
+	}
+	kept := map[string]any{"bytes": len(args)}
+	if i >= 0 {
+		var in struct {
+			Action string `json:"action"`
+		}
+		if json.Unmarshal(args, &in) == nil && slices.Contains(tools[i].acts.actions, in.Action) {
+			kept["action"] = in.Action
+		}
+	}
+	b, _ := json.Marshal(kept) // cannot fail
+	return string(b)
+}
+
+// recordCalls notes each call for the audit log. tools are all there are, also
+// those that are not served to this user.
+func recordCalls(tools []tool) mcp.Middleware {
+	return func(next mcp.MethodHandler) mcp.MethodHandler { return recordCall(tools, next) }
+}
+
+func recordCall(tools []tool, next mcp.MethodHandler) mcp.MethodHandler {
 	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 		handle := next
 		if method == "subscriptions/listen" {
@@ -471,7 +500,7 @@ func recordCalls(next mcp.MethodHandler) mcp.MethodHandler {
 		}
 		c := recordedCall{tool: "(" + method + ")", outcome: "unfinished"}
 		if call, ok := req.(*mcp.CallToolRequest); ok && call.Params != nil {
-			c.tool, c.args = security.Sanitize(call.Params.Name), string(call.Params.Arguments)
+			c.tool, c.args = security.Sanitize(call.Params.Name), loggedArgs(tools, call.Params.Name, call.Params.Arguments)
 		}
 		i := rec.start(c)
 		res, err := handle(ctx, method, req)

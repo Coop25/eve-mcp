@@ -152,7 +152,7 @@ func serve(ctx context.Context, cfg config.Config, o options) error {
 	o.discord.ClientID, o.discord.ClientSecret = cfg.DiscordClientID, cfg.DiscordClientSecret
 	panelDeps := web.Deps{
 		Users: users, Discord: discord.New(o.discord), SSO: eve, Audit: audit, Bans: bans, Alerts: alerts, Log: log, Now: time.Now,
-		Forget: source.Forget, SyncNow: worker.SyncNow,
+		Forget: source.Forget, SyncNow: worker.SyncNow, Call: worker.Call,
 		Ref: ref, Version: config.Version, AlertsOn: cfg.AlertDiscordWebhook != "",
 		PanelHost: cfg.PanelHost, PublicURL: cfg.PanelOrigin(), PublicMCPURL: cfg.PublicMCPURL,
 	}

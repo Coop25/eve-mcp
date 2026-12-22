@@ -119,7 +119,7 @@ In this order:
   - every sensitive panel action: `panel_login`, `mcp_connected`, `mcp_disconnected`,
     `mcp_disconnected_all`, `ip_unbanned`,
     `user_added`, `user_edited`, `user_suspended`, `user_restored`, `user_removed`, `cut_off`,
-    `let_back_in`
+    `let_back_in`, `action_approved`
   - `character_added`, `character_removed`, `character_options`, `character_revoked`, for the admin's own
     characters only
 
@@ -215,7 +215,8 @@ What it does not protect against:
 
 ### What the pages show
 
-- Everybody: Overview (their characters), Connect (their MCP clients) and Activity (their own
+- Everybody: Overview (their characters), Approvals (what waits for them, and what became of
+  earlier actions), Connect (their MCP clients) and Activity (their own
   calls).
 - The admin also: People, Security and Server.
   - People: name, Discord ID, status and last MCP use.
@@ -226,6 +227,22 @@ What it does not protect against:
 - The admin is not shown members' characters, how many they have, whether their data is up to
   date, or the arguments of their calls. The admin is not shown either that a member added,
   authorized or removed a character or changed its options. No alert says so.
+
+### Actions in the game
+
+- A program puts an action down through MCP; it is a row in the user's own file, with the exact
+  body to be sent. The page Approvals shows that body, and **Approve** sends it. The form holds
+  only the action's ID, and that has to be one of the signed-in user's.
+- States: waiting, then running, then done, failed or unknown; or rejected; or void after an hour.
+  The move to running is one write that only one request can win, and it comes before anything is
+  sent. No state leads back to waiting. A row still running after 2 minutes was cut short and is
+  shown as unknown.
+- EVE's clear refusals count as failed. A timeout, a broken connection or a server error counts as
+  unknown, since the mail may be out.
+- The body is checked when it is asked for and again before it is shown and sent.
+- The audit log has that a mail was asked for and approved, not to whom or what it says. That
+  stays in the user's file. Each new action deletes those older than 30 days.
+- Not on the local door: it is plain HTTP.
 
 ### Local door
 

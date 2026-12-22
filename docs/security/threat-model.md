@@ -20,12 +20,14 @@ Companion documents: `security-architecture.md` (the controls) and
 | MCP login of a user (access and refresh token) | Hashes on the home server; the client's own storage on the user's computer | Opens that user's data until it is ended |
 | Members' data and trust | One encrypted file per user | They trusted me with it; the same harm as above, to somebody else |
 | EVE app client secret | `.env` | Lets someone impersonate the app at SSO (no data by itself) |
+| The user's name in the game: mail, contacts, fittings, fleets | EVE, through the options `act_*` | Somebody acts as the user: scams their friends, sets a hostile alliance to blue, empties a fleet |
 | Audit log, people and Discord IDs | The shared encrypted file | Reveals who uses this, what they asked and when |
 
 ESI can't move ISK, items or ships, so no attacker can do that through this system. Unless a
 user turns on an `act_*` option, the token can only read, with one exception in name:
 `esi-planets.manage_planets.v1`, which EVE needs for reading planets. With such an option on,
 somebody who holds the token could send mail or change contacts, fittings or fleets.
+So beside confidentiality there is harm done in a user's name (T28 to T31).
 
 ## Who might attack
 
@@ -35,7 +37,8 @@ somebody who holds the token could send mail or change contacts, fittings or fle
    ever shown on stream or in Discord; may try social engineering.
 3. **Content injected through ESI.** Character, corporation, structure, fitting and
    item names are chosen by other players and flow into tool results that an AI
-   reads. They can carry prompt-injection text.
+   reads. They can carry prompt-injection text. So can mail, contract titles and
+   notifications, which are longer and easier to send.
 4. **A compromised AI client or desktop.** Malware or a tricked agent on my desktop
    holds the MCP login.
 5. **A compromised dependency or build pipeline.** A malicious Go module, base image
@@ -76,7 +79,7 @@ Each row names the requirement(s) in `security-requirements.md` that close it.
 | T5 | Stolen MCP login | A copied refresh token ends the connection once both sides have used it; the user or I can disconnect it at once (SEC-84, SEC-86) |
 | T6 | Brute force or flooding of `/mcp` and the login | Tokens too long to guess, Cloudflare rate-limit rule, address bans, US only (SEC-17, SEC-18, SEC-31, SEC-85) |
 | T7 | Location leak to a hunter | Live location tools are not served unless that user turns `location` on for a character, and it is never stored (SEC-20) |
-| T8 | Prompt injection through player-chosen names | Strings sanitized and length-capped; tool descriptions mark results as data; no tool can send anything anywhere (SEC-21, SEC-22) |
+| T8 | Prompt injection through player-chosen names | Strings sanitized and length-capped; tool descriptions mark results as data; what a tricked program can do by itself is harmless, see T28 (SEC-21, SEC-22, SEC-90) |
 | T9 | Tokens or secrets in logs | Redacting logger; tests assert no token, code or `Authorization` value ever reaches a log line (SEC-40) |
 | T10 | Data folder, disk or backup stolen | Every private file is encrypted with a key kept outside the data and outside backups; backups encrypted again with `age` (SEC-41, SEC-42, SEC-44) |
 | T11 | `.env` or a token committed to git | `.gitignore`, gitleaks pre-commit hook and CI job (SEC-50, SEC-51) |
@@ -96,6 +99,10 @@ Each row names the requirement(s) in `security-requirements.md` that close it.
 | T25 | A stranger's Discord account signs in | Only IDs the admin entered; strangers are banned after five tries, with an alert (SEC-08, SEC-14, SEC-17) |
 | T26 | An honest client gets its owner banned by retrying | Ended and expired tokens are recognised and never count (SEC-87) |
 | T27 | The admin looks into members' data | The app doesn't show it: no characters, no number of them, no arguments (SEC-73, SEC-75). See the accepted risks for what remains |
+| T28 | A hostile mail or name makes the AI client act: send, delete, kick | It can only ask. The user sees the request on the panel and decides there; nothing over MCP can approve, or leads to where one can. At once run only waypoints, windows and saving a fitting, at most 60 an hour (SEC-90, SEC-91, SEC-96) |
+| T29 | A request looks harmless but isn't: invisible or reversed text, a hidden end, a name like another, a link that says something else | Such text is refused; the page shows all of it, escaped, with the kind and ID of every recipient, and warns of formatting codes and groups (SEC-92, SEC-93, SEC-97) |
+| T30 | An approval is used twice, late, or for something else | One claim per action in the database, void after an hour, the stored body is what is sent, never tried again (SEC-92, SEC-94, SEC-95) |
+| T31 | Another site, a member or somebody on the LAN approves | Session, `Origin`, own file per user; not on the local door (SEC-91, SEC-95) |
 
 ## Accepted risks
 
@@ -133,6 +140,15 @@ Each row names the requirement(s) in `security-requirements.md` that close it.
 - **Cloudflare sees MCP and panel traffic in clear** at its edge, as with every other service
   behind Cloudflare.
 - **CCP sees what the app requests,** by design of ESI.
+- **A person can approve without reading.** The page can only show what would happen. A
+  program that floods it with requests, at most 20 at a time, may wear somebody down.
+- **An AI that controls the user's signed-in browser can approve.** It is the user, as far as
+  the server can tell. Don't give one that reads EVE data the browser as well.
+- **Some things happen without approval:** a waypoint somebody else wants, a window that opens
+  in the middle of a fight, the draft of a mail, which still has to be sent by hand.
+- **Names that look alike** (I and l) are not told apart; the page shows the EVE ID.
+- **A restored backup** brings an action back to waiting if it was made within the last hour.
+  Approving it a second time would do it a second time.
 - **The AI client sees the data it asks for.** That is the point of the system; the
   client must be one I trust (Claude Code, Codex), not a web connector mixed with
   untrusted tools.

@@ -258,7 +258,8 @@ func TestPages_NothingInline(t *testing.T) {
 		f.record(security.AuditEntry{UserID: f.Admin.ID, Listener: "public", Tool: "x", Outcome: "y", Args: "z"})
 		pages := []string{"/", "/characters/7/options", "/connect", "/activity", "/admin", "/admin/security", "/admin/server", "/login"}
 		if !local {
-			pages = append(pages, authorize(nil), authorize(func(q url.Values) { q.Del("state"); q.Set("client_id", "x") }), "/callback")
+			f.ask(f.Admin, 7, mailTo("Kim", "Hi", "<b>x</b>"))
+			pages = append(pages, "/approvals", authorize(nil), authorize(func(q url.Values) { q.Del("state"); q.Set("client_id", "x") }), "/callback")
 		}
 		for _, p := range pages {
 			body := f.get(p).Body.String()

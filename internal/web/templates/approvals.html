@@ -1,0 +1,27 @@
+{{define "content"}}
+<h1>Approvals</h1>
+<p class="sub">What your connected programs want to do in EVE. None of it happens unless you approve it here within an hour.</p>
+<p class="hint">Approve only what you asked for yourself. A mail or a name in the game can trick a program into asking for something else.</p>
+{{range .Waiting}}<article class="ask">
+<h2>{{.Title}}</h2>
+<p class="dim">As <strong>{{.Character}}</strong> · asked {{ago .Asked}} · void {{in .Void}}</p>
+<dl>
+{{range .Lines}}<div{{if .Warn}} class="careful"{{end}}><dt>{{if .Warn}}{{template "mark" "warn"}} {{end}}{{.Label}}</dt><dd{{if .Long}} class="long"{{end}} dir="auto">{{.Text}}</dd></div>
+{{end}}</dl>
+{{with .Blocked}}<p class="problem">This can't be approved. {{.}}</p>{{end}}
+<div class="decide">
+{{if not .Blocked}}<form method="post" action="/approvals/{{.ID}}/approve"><button class="main">Approve: {{.Title}}</button></form>{{end}}
+<form method="post" action="/approvals/{{.ID}}/reject"><button>Reject</button></form>
+</div>
+</article>
+{{else}}<p class="empty">Nothing waits for you.</p>{{end}}
+
+{{if .Past}}<section>
+<h2>Earlier</h2>
+<table class="stack log">
+<thead><tr><th>Asked</th><th>Character</th><th>What</th><th>Result</th></tr></thead>
+<tbody>
+{{range .Past}}<tr><td data-label="Asked" class="nowrap">{{at .At}}</td><td data-label="Character">{{.Character}}</td><td data-label="What">{{.What}}<br><bdi class="dim">{{.Summary}}</bdi></td><td data-label="Result"><span class="state">{{template "mark" .State.Tone}}{{.State.Text}}</span>{{with .Result}}<br><bdi class="dim">{{.}}</bdi>{{end}}</td></tr>
+{{end}}</tbody></table>
+</section>{{end}}
+{{end}}
