@@ -140,7 +140,6 @@ If something leaked, follow
 Go 1.26; the right toolchain downloads itself.
 
 ```sh
-go install github.com/zricethezav/gitleaks/v8@latest   # used by the hook
 pipx install pre-commit && pre-commit install          # secret scan on every commit
 go vet ./... && go test -race ./...
 ```

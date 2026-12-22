@@ -1,0 +1,8 @@
+title = "eve-mcp"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Fixtures only; tests generate real-looking keys at run time"
+paths = ['''(^|/)testdata/''']

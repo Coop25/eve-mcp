@@ -23,7 +23,7 @@ import (
 )
 
 func env(t *testing.T) map[string]string {
-	down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "down", 503) }))
+	down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "down", http.StatusServiceUnavailable) }))
 	t.Cleanup(down.Close)
 	key := make([]byte, 32)
 	_, _ = rand.Read(key)
@@ -138,7 +138,7 @@ func (s *syncBuffer) String() string { s.mu.Lock(); defer s.mu.Unlock(); return 
 // in, and checks that no credential reaches the log (SEC-40).
 func TestLog_Redaction(t *testing.T) {
 	e := env(t)
-	hook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "no", 500) }))
+	hook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "no", http.StatusInternalServerError) }))
 	defer hook.Close()
 	e["ALERT_DISCORD_WEBHOOK"] = hook.URL + "/api/webhooks/1/webhook-credential-seed"
 	cfg, err := config.Load(func(k string) string { return e[k] })
@@ -165,7 +165,7 @@ func TestLog_Redaction(t *testing.T) {
 	}))
 	defer ssoSrv.Close()
 	esiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, `{"error":"bad token `+r.Header.Get("Authorization")+`"}`, 502)
+		http.Error(w, `{"error":"bad token `+r.Header.Get("Authorization")+`"}`, http.StatusBadGateway)
 	}))
 	defer esiSrv.Close()
 
