@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -454,6 +455,13 @@ func TestPublic_ToolSet(t *testing.T) {
 	cs := connect(t, buildServer(all, append(slices.Clone(perms.Options), "test")))
 	if got := toolNames(t, cs); !slices.Equal(got, want) {
 		t.Errorf("%v, want %v", got, want)
+	}
+	readme, err := os.ReadFile("../../README.md")
+	must(t, err)
+	for _, name := range want {
+		if name != "optional" && !strings.Contains(string(readme), "`"+name+"`") {
+			t.Errorf("%s is not in the README", name)
+		}
 	}
 	if res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "private"}); err == nil && !res.IsError {
 		t.Error("a private tool can be called")

@@ -48,7 +48,7 @@ var moneyEndpoints = []Endpoint{
 }
 
 func fetchAssets(ctx context.Context, f *Fetch) (esi.Meta, error) {
-	items, meta, err := Pages[esidata.Asset](ctx, f, fmt.Sprintf("/characters/%d/assets", f.Char.ID))
+	items, meta, err := Pages[esidata.Asset](ctx, f, f.base()+"/assets")
 	if err != nil {
 		return meta, err
 	}
@@ -118,7 +118,7 @@ func nameAssets(ctx context.Context, f *Fetch, a *esidata.Assets, old esidata.As
 			ID   int64  `json:"item_id"`
 			Name string `json:"name"`
 		}
-		_, err := f.Post(ctx, fmt.Sprintf("/characters/%d/assets/names", f.Char.ID), ids, &got)
+		_, err := f.Post(ctx, f.base()+"/assets/names", ids, &got)
 		var se *esi.StatusError
 		var paused *esi.PausedError
 		switch {
@@ -142,10 +142,13 @@ func nameAssets(ctx context.Context, f *Fetch, a *esidata.Assets, old esidata.As
 	return nil
 }
 
-// fetchTransactions walks back from the newest until it meets what is stored.
-// It stores all at once: after half a walk the next one would stop too early.
 func fetchTransactions(ctx context.Context, f *Fetch) (esi.Meta, error) {
-	path := fmt.Sprintf("/characters/%d/wallet/transactions", f.Char.ID)
+	return walkTransactions(ctx, f, f.base()+"/wallet/transactions", "wallet_transaction")
+}
+
+// walkTransactions goes back from the newest until it meets what is stored.
+// It stores all at once: after half a walk the next one would stop too early.
+func walkTransactions(ctx context.Context, f *Fetch, path, kind string) (esi.Meta, error) {
 	var first esi.Meta
 	all := map[int64]esidata.Transaction{}
 	oldest := int64(0)
@@ -173,7 +176,7 @@ func fetchTransactions(ctx context.Context, f *Fetch) (esi.Meta, error) {
 		if len(all) == before {
 			break
 		}
-		_, err = f.Store.Record(ctx, f.Char.ID, "wallet_transaction", oldest)
+		_, err = f.Store.Record(ctx, f.Char.ID, kind, oldest)
 		if err == nil {
 			break
 		}
@@ -185,7 +188,7 @@ func fetchTransactions(ctx context.Context, f *Fetch) (esi.Meta, error) {
 	if err != nil {
 		return first, err
 	}
-	return first, f.Record(ctx, "wallet_transaction", records)
+	return first, f.Record(ctx, kind, records)
 }
 
 func fetchOrderHistory(ctx context.Context, f *Fetch) (esi.Meta, error) {
@@ -200,8 +203,10 @@ func fetchOrderHistory(ctx context.Context, f *Fetch) (esi.Meta, error) {
 	})(ctx, f)
 }
 
+// fetchContracts keeps contracts in the first of the endpoint's kinds, and what
+// is in them in the second.
 func fetchContracts(ctx context.Context, f *Fetch) (esi.Meta, error) {
-	list, meta, err := Pages[esidata.Contract](ctx, f, fmt.Sprintf("/characters/%d/contracts", f.Char.ID))
+	list, meta, err := Pages[esidata.Contract](ctx, f, f.base()+"/contracts")
 	if err != nil {
 		return meta, err
 	}
@@ -214,7 +219,7 @@ func fetchContracts(ctx context.Context, f *Fetch) (esi.Meta, error) {
 	for i, c := range list {
 		ids[i] = c.ID
 	}
-	if err := errors.Join(f.Record(ctx, "contract", records), f.Put(ctx, ids)); err != nil {
+	if err := errors.Join(f.Record(ctx, f.ep.Kinds[0], records), f.Put(ctx, ids)); err != nil {
 		return meta, err
 	}
 	return meta, fetchContractItems(ctx, f, list)
@@ -232,7 +237,7 @@ func fetchContractItems(ctx context.Context, f *Fetch, list []esidata.Contract) 
 			continue
 		}
 		var have esidata.ContractItems
-		r, err := f.Store.Record(ctx, f.Char.ID, "contract_items", c.ID)
+		r, err := f.Store.Record(ctx, f.Char.ID, f.ep.Kinds[1], c.ID)
 		if err == nil {
 			err = json.Unmarshal(r.Body, &have)
 		}
@@ -245,7 +250,7 @@ func fetchContractItems(ctx context.Context, f *Fetch, list []esidata.Contract) 
 		}
 		asked++
 		got := esidata.ContractItems{Items: []esidata.ContractItem{}}
-		_, err = f.Get(ctx, fmt.Sprintf("/characters/%d/contracts/%d/items", f.Char.ID, c.ID), &got.Items)
+		_, err = f.Get(ctx, fmt.Sprintf("%s/contracts/%d/items", f.base(), c.ID), &got.Items)
 		var se *esi.StatusError
 		switch {
 		case errors.As(err, &se) && (se.Status == http.StatusForbidden || se.Status == http.StatusNotFound):
@@ -265,5 +270,5 @@ func fetchContractItems(ctx context.Context, f *Fetch, list []esidata.Contract) 
 		}
 		records = append(records, store.Record{ID: c.ID, At: f.Now, Body: body})
 	}
-	return errors.Join(stop, f.Record(ctx, "contract_items", records))
+	return errors.Join(stop, f.Record(ctx, f.ep.Kinds[1], records))
 }

@@ -243,7 +243,7 @@ func TestActions_OfTheVeryCharacter(t *testing.T) {
 	}
 	// Mail is only looked up for whoever lets it be read.
 	may(t, c.st, 1, perms.ActSocial)
-	if _, e := c.call("request_mail_changes", map[string]any{"character": "Zed", "action": "delete", "mail_ids": []int{5}}); !strings.Contains(e, "social") {
+	if _, e := c.call("request_mail_changes", map[string]any{"character": "Zed", "action": "delete", "mail_ids": []int{5}}); !strings.Contains(e, perms.Name(perms.Social)) {
 		t.Errorf("mail not readable: %q", e)
 	}
 	if len(c.f.calls) != 0 {

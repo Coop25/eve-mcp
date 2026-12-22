@@ -79,6 +79,7 @@ longer holds stays, marked withdrawn.
 | SEC-73 | The panel, the alerts and the log show the admin neither members' characters, their number, their options or a lost EVE login, nor the arguments of their calls. A member's Discord account can't be changed, since the admin could put in one of their own | `TestAudit_HidesMembersArguments`, `TestAdmin_AddEditSuspendRemove`, `TestAdmin_NotToldOfMembersCharacters`, `TestAdmin_NotToldOfMembersOptions`, `TestLog_NamesNoCharacter`, `TestServe_AlertsAboutMembers` |
 | SEC-74 | The admin's pages answer everybody else as if they did not exist | `TestAdmin_MembersGet404` |
 | SEC-75 | The list of people shows the admin a member's name, Discord ID, status and last MCP use. It shows neither how many characters they have nor whether their data is up to date | `TestAdminPages_NothingOfMembersData`, `TestAdmin_NotToldOfMembersCharacters` |
+| SEC-98 | Corporation data is only stored for, and shown to, a character that is in that corporation at that moment. When a character changes corporation, the old one's data is deleted in the same step; a fetch or an answer under way is thrown away | `TestCorporation_ChangeDuringFetch`, `TestCorp_ChangeDuringTool`, `TestSetAffiliation_OtherCorporationTakesDataAlong`, `TestAffiliation_NewCorporationDropsTheOldOnesData`, `TestCorp_IsolationOfUsers` |
 
 ## Platform
 

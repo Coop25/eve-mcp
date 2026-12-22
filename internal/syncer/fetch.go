@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -54,6 +55,22 @@ func (f *Fetch) Owner() int64 {
 	return f.Char.ID
 }
 
+// base is what the paths about the Owner begin with.
+func (f *Fetch) base() string {
+	if f.ep.Option == perms.Corporation {
+		return fmt.Sprintf("/corporations/%d", f.Owner())
+	}
+	return fmt.Sprintf("/characters/%d", f.Owner())
+}
+
+// ofCorp is the corporation the data is of: nothing for other data.
+func ofCorp(ep Endpoint, c store.Character) []int64 {
+	if ep.Option == perms.Corporation {
+		return []int64{c.CorporationID}
+	}
+	return nil
+}
+
 // Get requests a path.
 func (f *Fetch) Get(ctx context.Context, path string, out any) (esi.Meta, error) {
 	return f.w.esi.Do(ctx, esi.Request{Path: path, Character: f.Char.ID, Token: f.tok, Out: out})
@@ -66,7 +83,7 @@ func (f *Fetch) Post(ctx context.Context, path string, body, out any) (esi.Meta,
 
 // Put stores v as the endpoint's document.
 func (f *Fetch) Put(ctx context.Context, v any) error {
-	return f.Store.PutDocument(ctx, f.Char.ID, f.ep.Option, f.ep.Name, v, f.Now)
+	return f.Store.PutDocument(ctx, f.Char.ID, f.ep.Option, f.ep.Name, v, f.Now, ofCorp(f.ep, f.Char)...)
 }
 
 // Record adds to one of the endpoint's Kinds.
@@ -74,7 +91,7 @@ func (f *Fetch) Record(ctx context.Context, kind string, list []store.Record) er
 	if !slices.Contains(f.ep.Kinds, kind) {
 		return fmt.Errorf("syncer: %s does not declare the kind %s", f.ep.Name, kind)
 	}
-	_, err := f.Store.PutRecords(ctx, f.Char.ID, f.ep.Option, kind, list)
+	_, err := f.Store.PutRecords(ctx, f.Char.ID, f.ep.Option, kind, list, ofCorp(f.ep, f.Char)...)
 	return err
 }
 
@@ -83,7 +100,7 @@ func (f *Fetch) Names(ctx context.Context, ids []int64) (map[int64]store.Name, e
 	return f.w.Names(ctx, f.sp, f.Char.ID, ids)
 }
 
-// Pages requests every page of a path that has no query yet.
+// Pages requests every page of a path.
 func Pages[T any](ctx context.Context, f *Fetch, path string) ([]T, esi.Meta, error) {
 	var first []T
 	meta, err := f.Get(ctx, path, &first)
@@ -93,13 +110,17 @@ func Pages[T any](ctx context.Context, f *Fetch, path string) ([]T, esi.Meta, er
 	if meta.Pages > maxPages {
 		return nil, meta, fmt.Errorf("syncer: %d pages", meta.Pages)
 	}
+	sep := "?"
+	if strings.Contains(path, "?") {
+		sep = "&"
+	}
 	pages := make([][]T, meta.Pages)
 	pages[0] = first
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(pagesAtOnce)
 	for i := 1; i < meta.Pages; i++ {
 		g.Go(func() error {
-			_, err := f.Get(gctx, fmt.Sprintf("%s?page=%d", path, i+1), &pages[i])
+			_, err := f.Get(gctx, fmt.Sprintf("%s%spage=%d", path, sep, i+1), &pages[i])
 			var se *esi.StatusError
 			if errors.As(err, &se) && se.Status == http.StatusNotFound { // the list got shorter meanwhile
 				return nil

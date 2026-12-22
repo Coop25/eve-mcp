@@ -401,7 +401,7 @@ func TestSocial_OptionOff(t *testing.T) {
 	seedMails(t, c.st)
 	for tool, args := range map[string]map[string]any{"search_mail": {}, "get_contacts": {}, "get_calendar": {}, "get_notifications": {}} {
 		out := c.ok(tool, args)
-		if !strings.Contains(fmt.Sprint(out["notes"]), "Off does not have this turned on (social)") {
+		if !strings.Contains(fmt.Sprint(out["notes"]), "Off does not have this turned on ("+perms.Name(perms.Social)+")") {
 			t.Errorf("%s: %v", tool, out["notes"])
 		}
 	}

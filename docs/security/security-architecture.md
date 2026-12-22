@@ -131,9 +131,9 @@ In this order:
 
 - Only tools tagged `public` are served. Untagged ones are `private`: they don't exist
   on the listener.
-- Milestone 1 tools (`list_characters`, `get_skills`, `get_skill_queue`, `can_fly`)
-  are `public`. Tools returning live location or current ship are tagged `location`:
-  served only for a character whose user turned on the option `location`. All options start off.
+- Tools about mail and contacts, location, the corporation and acting in the game each need
+  an option: they are served only to a user with a character that has it on, and answer only
+  for such characters. All options start off. The README lists every tool.
 - Strings that other players control (names of characters, corporations, alliances,
   structures, fittings, items) are stripped of control characters and zero-width
   characters, and capped at 100 characters. Every tool description says its results

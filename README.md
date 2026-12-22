@@ -28,14 +28,14 @@ You ask in your own words, and Claude Code or Codex picks the tool.
 
 | About | Tools |
 | --- | --- |
-| Characters and skills | `list_characters`, `get_character_sheet`, `get_skills`, `get_skill_queue`, `can_fly`, `plan_skills`, `get_fittings`, `get_standing_and_loyalty`, `get_kills`, `get_activities` |
+| Characters and skills | `list_characters`, `get_character_sheet`, `get_skills`, `get_skill_queue`, `can_fly`, `plan_skills`, `get_fittings`, `get_standing_and_loyalty`, `get_kills`, `get_activities`, `plan_route` |
 | Money and belongings | `get_net_worth`, `search_assets`, `get_asset_summary`, `get_wallet`, `get_market_activity`, `get_contracts`, `get_prices` |
 | Industry | `get_industry_jobs`, `get_blueprints`, `get_planets`, `get_mining`, `blueprint_profits`, `build_plan` |
 | Everything at a glance | `daily_brief` |
 | Mail and contacts (switch) | `search_mail`, `read_mail`, `get_contacts`, `get_calendar`, `get_notifications` |
-| Location (switch) | `where_is_everyone`, `get_fleet`, `plan_route` |
-| Corporation (switch) | the tools whose names start with `get_corp_` |
-| Acting in the game (switches) | `set_waypoint`, `open_in_game`, `save_fitting`, the actions that wait for your approval, and `check_actions` to see what became of them |
+| Location (switch) | `where_is_everyone`, `get_fleet` |
+| Corporation (switch) | `get_corp_overview`, `get_corp_wallets`, `search_corp_assets`, `get_corp_structures`, `get_corp_industry`, `get_corp_market_and_contracts`, `get_corp_members`, `get_corp_mining`, `get_corp_kills` |
+| Acting in the game (switches) | At once: `set_waypoint`, `open_in_game`, `save_fitting`. After you approve on the panel: `request_mail`, `request_mail_changes`, `request_contact_changes`, `request_event_answer`, `request_fitting_deletion`, `request_fleet_change`. `check_actions` tells what became of them |
 
 EVE forgets old wallet entries, kills and mining after some weeks or months. This server keeps
 what it has fetched, so its history grows from the day you add a character.

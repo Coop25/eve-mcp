@@ -98,7 +98,7 @@ func TestDo_VersionOfStaticRoutes(t *testing.T) {
 	}))
 	defer srv.Close()
 	c := NewClient(srv.URL, testUA, nil)
-	for path, want := range map[string]string{"/universe/systems/30000142": "2026-11-18", "/universe/planets/1": "2026-11-18", "/universe/types/9899": "2026-11-18",
+	for path, want := range map[string]string{"/universe/systems/30000142": "2026-11-18", "/universe/planets/1": "2026-11-18", "/universe/moons/1": "2026-11-18", "/universe/types/9899": "2026-11-18",
 		"/universe/system_kills": CompatibilityDate, "/universe/names": CompatibilityDate} {
 		if _, err := c.Do(context.Background(), Request{Path: path}); err != nil || got[path] != want {
 			t.Errorf("%s: %q %v", path, got[path], err)

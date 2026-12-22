@@ -35,7 +35,7 @@ const (
 	defaultExpires    = 5 * time.Minute
 )
 
-var staticRoutes = []string{"/universe/systems/", "/universe/planets/", "/universe/types/"}
+var staticRoutes = []string{"/universe/systems/", "/universe/planets/", "/universe/moons/", "/universe/types/"}
 
 func dateOf(path string) string {
 	if slices.ContainsFunc(staticRoutes, func(p string) bool { return strings.HasPrefix(path, p) }) {
