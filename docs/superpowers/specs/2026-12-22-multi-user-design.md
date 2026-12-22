@@ -27,7 +27,7 @@ another user's characters.
 ## Words
 
 - **User:** someone the admin added. The admin is a user too, with their own characters.
-- **Admin:** the one user from the server's settings (`DISCORD_OWNER_ID`, `PANEL_EMAIL`,
+- **Admin:** the one user from the server's settings (`DISCORD_OWNER_ID` and
   `CF_ACCESS_CLIENT_ID`, which keep their names). Can't be suspended or removed.
 - **Member:** any other user.
 
@@ -78,17 +78,30 @@ The shared database holds a claim (character ID → user) with the character ID 
 
 ## Signing in to the panel
 
-1. Cloudflare Access checks the email. The app verifies the login itself, as now, and
-   looks the email up among the users. An unknown one is refused.
-2. Discord login. The Discord account must belong to **the same user** as the email.
-3. The session belongs to that user. Every request checks that the user still exists and
-   is not suspended.
+Discord is the only login (the owner's decision, 2026-12-22). The Cloudflare Access login
+in front of the panel goes, and with it `PANEL_EMAIL` and `CF_ACCESS_PANEL_AUD`. The
+tunnel, the US-only rules and the address bans stay.
 
-The EVE sign-in is tied to the session that started it, so a character can't end up with
-someone who signed in to the same browser in between.
+1. **Discord login.** The account must belong to a user who is not suspended, and must have
+   two-factor login on, which Discord reports. Everybody else is refused.
+2. **The session belongs to that user.** Every request checks that the user still exists
+   and is not suspended.
 
-The US-only rule and address bans apply to members in full. Only the admin gets through
-from a banned address.
+Without a session only the login page, its Discord callback and static files answer. This
+code now faces the internet by itself, so:
+
+- A Discord account that is not a user, or a code Discord rejects, counts as a failed
+  sign-in: an alert, and the fifth in 24 hours bans the address. A visit without a session
+  does not count.
+- A Cloudflare rate limit covers the panel's login addresses as well as `/mcp`.
+- A banned address can't sign in, the admin's included: nobody is known before the login.
+  A browser where the admin is already signed in still gets through. Otherwise the admin
+  uses another network or the local door to lift the ban.
+
+**EVE sign-in.** A signed-in user adds their own characters with EVE's login, as now. The
+background sync starts at once and keeps going by itself. The EVE sign-in is tied to the
+session that started it, so a character can't end up with someone who signed in to the
+same browser in between.
 
 ## Connecting to MCP
 
@@ -109,7 +122,8 @@ What counts as a failed sign-in:
 
 | Refused because | Address ban | Lockout |
 | --- | --- | --- |
-| No valid Access login | counts | counts, for everybody |
+| MCP: no valid Access token | counts | counts, for everybody |
+| Panel: Discord account that is not a user, or a rejected code | counts | no |
 | Valid service token that belongs to no user, such as a removed one | counts | no |
 | Wrong MCP token for that user | counts | counts, for that user |
 | Right credentials, but suspended or cut off | no | no |
@@ -133,12 +147,11 @@ Friend1   4            1 hour ago     active      [Edit] [Suspend] [Remove]
 Friend2   2            3 days ago     suspended   [Edit] [Restore] [Remove]
 
 Add a user
-Name [        ]  Discord ID [          ]  Email [            ]
-Cloudflare client ID [                    ]                   [Add]
+Name [        ]  Discord ID [          ]  Cloudflare client ID [          ]  [Add]
 ```
 
-- **Add:** refused when the Discord ID, email or client ID already belongs to a user.
-- **Edit:** changes the name, Discord ID, email or client ID, for example when a service
+- **Add:** refused when the Discord ID or client ID already belongs to a user.
+- **Edit:** changes the name, Discord ID or client ID, for example when a service
   token is replaced. It ends the user's sessions and keeps their data.
 - **Suspend:** MCP and panel refuse them from the next request, sessions end, running
   syncs are cancelled and new ones don't start. Data stays. One write is still allowed: a
@@ -151,8 +164,8 @@ Cloudflare client ID [                    ]                   [Add]
   admin's panel and syncing go on. It survives a restart. **Let everyone back in** ends
   it, but not suspensions made one by one.
 
-The admin's own entry follows the server's settings: changing `DISCORD_OWNER_ID`,
-`PANEL_EMAIL` or `CF_ACCESS_CLIENT_ID` changes the admin's sign-in and keeps their
+The admin's own entry follows the server's settings: changing `DISCORD_OWNER_ID`
+or `CF_ACCESS_CLIENT_ID` changes the admin's sign-in and keeps their
 characters. If a value belongs to a member, the server doesn't start and says why.
 
 **From the server:** `eve-mcp cut-off` does the same as the button, for when the panel is
@@ -160,7 +173,7 @@ out of reach.
 
 A member who opens an admin page gets a 404.
 
-**What the admin sees of members:** name, Discord ID, email, client ID, number of
+**What the admin sees of members:** name, Discord ID, client ID, number of
 characters, last use, and per MCP call the time, tool, result, address, country and size.
 Not shown: character names, call arguments, game data, MCP tokens. Alerts about members
 name the user, not the character. This limits the panel only: whoever runs the server
@@ -178,18 +191,14 @@ can't hold up the others. When ESI limits the server, everybody pauses, as now.
 
 Adding a person takes these steps, which the README will list:
 
-1. They send the admin their Discord ID and the email of their Cloudflare login.
-2. In Cloudflare: make a service token for them, add it to the MCP application's policy,
-   and add their email to the panel application's members policy.
+1. They send the admin their Discord ID and turn on two-factor login at Discord.
+2. In Cloudflare: make a service token for them and add it to the MCP application's policy.
 3. On the Admin page: add them.
 4. Send them the service token's ID and secret privately. The app never stores the secret.
-5. They sign in, add characters, make an MCP token and set up their client.
+5. They sign in with Discord, add characters, make an MCP token and set up their client.
 
-The panel application gets two Allow policies: one for the admin's email that requires the
-YubiKey-backed login method, one for members' emails. Members may use GitHub or Google,
-with two-factor login on. The emailed one-time PIN stays off. After removing somebody in the app,
-the admin also deletes their service token and email in Cloudflare. The app already
-refuses them without that.
+After removing somebody in the app, the admin also deletes their service token in
+Cloudflare. The app already refuses them without that.
 
 ## Backups
 
@@ -210,8 +219,10 @@ field:
   names, labels and IDs: the answer contains none of the other's values and is the same
   as for a character that doesn't exist. The list of tools and routes comes from the
   server, so a new one is covered or the test fails.
-- Every pairing of Access login, Discord account, service token and MCP token from
-  different users is refused.
+- Every pairing of service token and MCP token from different users is refused.
+- Without a session, every panel route but the login answers nothing but the redirect to it.
+- A Discord account that is not a user, is suspended or has no two-factor login gets no
+  session.
 - Suspend, remove and cut-off during a running MCP call and a running sync: no data comes
   out and nothing is written afterwards, except the refresh token above on a suspend or
   cut-off.
@@ -226,13 +237,35 @@ suite stays green.
 
 ## Security documents
 
-To change in `docs/security` with the code: SEC-06 (known users instead of one email),
-SEC-08 (same user as the Access login), SEC-09 (admin only), SEC-10 to SEC-14 (per user),
-SEC-16 (user on each entry), SEC-17 (exception for the admin only), SEC-31 (new policies),
-SEC-41 (key per user), SEC-42 (all files). New requirements: isolation between users, one
+To change in `docs/security` with the code: SEC-03 and SEC-06 (no Access application for
+the panel), SEC-08 (the only panel login, for known users with two-factor login), SEC-09
+(admin only), SEC-10 to SEC-14 (per user), SEC-16 (user on each entry), SEC-17 and SEC-18
+(no exception before the login), SEC-30 and SEC-31 (new Cloudflare setup), SEC-41 (key per
+user), SEC-42 (all files). New requirements: isolation between users, one
 owner per character, suspend/remove/cut-off, what the admin sees. The threat model gains
 the curious or compromised member as an attacker, and "members trust the host" as an
 accepted risk.
+
+## What comes after this
+
+The owner wants everything EVE's API can do for a character, reading and writing
+(2026-12-22). That is too much for one step. This design covers several users only, with
+today's data and permissions. The rest follows in this order, each with its own design:
+
+1. **All personal data:** assets, wallet, orders, industry, planets, contracts, mail,
+   contacts, calendar, killmails and the rest. Takes in milestones 2 and 3.
+2. **Writing:** fittings, waypoints, opening windows, contacts, mail, calendar replies,
+   fleets. It needs the lists from step 1. It replaces the rule that no tool acts on the
+   outside world (SEC-22) and needs its own threat model. Proposed: off until a user turns
+   on a kind of write for a character; waypoints, windows and saving a fitting run
+   directly; mail, contacts, fleets and deletions wait for a yes on the panel.
+3. **Corporation data,** for characters whose roles in the game allow it.
+
+EVE permissions are asked for when a step needs them, not ahead of it: a token that can
+send mail before anything uses it is only a risk. So existing characters sign in at EVE
+again when a later step adds permissions. EVE's API can't change the skill queue, market
+orders, industry jobs or contracts, or move items or ISK (checked against its published
+description on 2026-12-22).
 
 ## Left to the builder
 
