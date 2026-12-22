@@ -53,7 +53,7 @@ func TestLogin_WhoseTokenItIs(t *testing.T) {
 		last = 'Q'
 	}
 	for name, tok := range map[string]string{"empty": "", "prefix": "eve-access.", "changed": a.Access[:len(a.Access)-1] + string(last),
-		"cut": a.Access[:len(a.Access)-2], "made up": "eve-access." + strings.Repeat("A", 64)} {
+		"cut": a.Access[:len(a.Access)-2], "made up": "eve-access." + strings.Repeat("A", 64), "relabelled": "eve-access." + strings.TrimPrefix(a.Refresh, "eve-refresh.")} {
 		want(t, name, caller(f, tok), "forged")
 	}
 }
@@ -165,6 +165,31 @@ func TestDisconnect(t *testing.T) {
 	}
 	if u := f.User(f.B.DiscordID); u.Epoch != bert.Epoch {
 		t.Error("signed out of the panel as well")
+	}
+}
+
+func TestPrune_KeepsWhoIsLoggedIn(t *testing.T) {
+	f := accountstest.New(t)
+	gone := f.Login(f.A)
+	f.Advance(29 * 24 * time.Hour)
+	kept := f.Login(f.B)
+	f.Advance(2 * 24 * time.Hour) // A's login is over, of B's only the access token
+	must(t, f.PruneConnections(ctx))
+	if _, err := f.Renew(ctx, gone.Refresh); !errors.Is(err, accounts.ErrEnded) {
+		t.Errorf("the expired login: %v", err)
+	}
+	next, err := f.Renew(ctx, kept.Refresh)
+	must(t, err)
+	want(t, "the one still good", caller(f, next.Access), "Bert")
+}
+
+func TestConnect_SuspendedUser(t *testing.T) {
+	f := accountstest.New(t)
+	must(t, f.Suspend(ctx, f.A.ID))
+	u, _, err := f.Get(ctx, f.A.ID) // read after it, so nothing about them is outdated
+	must(t, err)
+	if _, _, err := f.Connect(ctx, u); !errors.Is(err, accounts.ErrEnded) {
+		t.Errorf("a suspended user connected a client: %v", err)
 	}
 }
 
