@@ -80,12 +80,15 @@ func OpenRef(dir string) (*store.Ref, error) { return store.OpenRef(filepath.Joi
 
 func (o Options) userKey(userID string) []byte { return secret.Derive(o.Key, "file user "+userID) }
 
-// Open opens the databases in o.Dir, makes the admin as the options say, and
+// Open puts a restored backup in place, opens the databases in o.Dir, makes the admin as the options say, and
 // finishes removals that were interrupted. A user whose file is unusable does
 // not keep the others from being served.
 func Open(ctx context.Context, o Options) (*Registry, error) {
 	if o.Now == nil {
 		o.Now = time.Now
+	}
+	if err := swapIn(o.Dir, o.Now(), o.Log, func() error { return nil }); err != nil {
+		return nil, fmt.Errorf("put the restored backup in place: %w", err)
 	}
 	st, err := OpenShared(o.Dir, o.Key)
 	if err != nil {
@@ -178,7 +181,7 @@ func (r *Registry) create(ctx context.Context, u User) error {
 }
 
 func (r *Registry) path(userID string) string {
-	return filepath.Join(r.o.Dir, usersDir, userID+".db")
+	return r.o.path(userID)
 }
 
 func (r *Registry) deleteFiles(userID string) error {
