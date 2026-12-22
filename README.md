@@ -301,8 +301,8 @@ scripts/restore.sh key.txt eve-mcp-<time>.tar.age
 
 It checks the whole backup before it changes anything, then restarts the server with the old
 data, **cut off**. A backup also brings back old decisions, such as people you removed since. So
-sign in, put the People page right, and only then choose **Let everyone back in**. Clients that
-connected after the backup have to log in again.
+sign in, put the People page right, and only then choose **Let everyone back in**. Every
+Claude Code and Codex has to log in again.
 
 The data from before stays in the volume as `before-restore-<time>`. Delete it once all is well,
 and take `key.txt` off the server again.
@@ -311,7 +311,7 @@ Without the scripts, the same by hand:
 
 ```sh
 docker exec eve-mcp-app /eve-mcp backup > backup.tar
-docker exec -i eve-mcp-app /eve-mcp restore < backup.tar && docker restart eve-mcp-app
+docker exec -i eve-mcp-app /eve-mcp restore < backup.tar && docker restart -t 45 eve-mcp-app
 ```
 
 If one person's file is damaged, that person gets errors, everybody else carries on, and an alert

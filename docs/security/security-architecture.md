@@ -184,7 +184,7 @@ What it does not protect against:
   again with `age`, to a public key whose private half is offline. The secret key is backed up
   separately.
 - A restore is checked first and laid ready by the running app, and swapped in at the next
-  start, cut off. The replaced data stays in the volume as `before-restore-<time>` until
+  start, cut off and with every MCP login ended. The replaced data stays in the volume as `before-restore-<time>` until
   somebody deletes it.
 
 ## 6. Panel
