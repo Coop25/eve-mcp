@@ -157,6 +157,18 @@ func (s *Ref) SystemByName(ctx context.Context, name string) (RefSystem, bool, e
 	return y, err == nil, err
 }
 
+// Systems returns solar systems by ID; unknown IDs are absent.
+func (s *Ref) Systems(ctx context.Context, ids []int64) (map[int64]RefSystem, error) {
+	out := map[int64]RefSystem{}
+	err := s.byIDs(ctx, "SELECT id, name, security FROM ref_systems WHERE id IN (SELECT value FROM json_each(?))", ids, func(rows *sql.Rows) error {
+		var y RefSystem
+		err := rows.Scan(&y.ID, &y.Name, &y.Security)
+		out[y.ID] = y
+		return err
+	})
+	return out, err
+}
+
 // PlanetNames returns the names of planets as the game writes them, such as
 // "Jita IV"; unknown IDs are absent.
 func (s *Ref) PlanetNames(ctx context.Context, ids []int64) (map[int64]string, error) {

@@ -86,11 +86,23 @@ func TestRefIndustry(t *testing.T) {
 	if _, ok, err := s.SystemByName(ctx, "Nowhere"); ok || err != nil {
 		t.Errorf("unknown system %v %v", ok, err)
 	}
+	if y, err := s.Systems(ctx, []int64{30000142, 5}); err != nil || !maps.Equal(y, map[int64]RefSystem{30000142: {ID: 30000142, Name: "Jita", Security: .9}}) {
+		t.Errorf("systems %v %v", y, err)
+	}
 	if n, err := s.PlanetNames(ctx, []int64{1, 2, 3}); err != nil || !maps.Equal(n, map[int64]string{1: "Jita IV", 2: "Jita XIX"}) {
 		t.Errorf("planets %v %v", n, err)
 	}
 	must(t, s.ReplaceRefData(ctx, "c", nil, nil))
 	if made, _ := s.MadeBy(ctx, []int32{587}); len(made) != 0 {
 		t.Error("old blueprints kept")
+	}
+	all := Attributes{Charisma: 1, Intelligence: 2, Memory: 3, Perception: 4, Willpower: 5}
+	must(t, s.ReplaceRef(ctx, "d", RefData{Types: []RefType{{ID: 9899, Slot: 12}}, Implants: []RefImplant{{ID: 9899, Bonus: all}}}))
+	if b, err := s.ImplantBonuses(ctx, []int32{9899}); err != nil || b[9899] != all {
+		t.Errorf("implants %v %v", b, err)
+	}
+	must(t, s.ReplaceRefData(ctx, "e", []RefType{{ID: 9899}}, nil))
+	if b, err := s.ImplantBonuses(ctx, []int32{9899}); err != nil || b[9899] != (Attributes{}) {
+		t.Errorf("old implants kept: %v %v", b, err)
 	}
 }

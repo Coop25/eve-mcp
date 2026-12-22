@@ -89,19 +89,3 @@ func TestNames_OneUnknownDoesNotSpoilTheRest(t *testing.T) {
 		t.Fatalf("names %v err %v", names, err)
 	}
 }
-
-// ESI has systems, planets and item types only in versions before 2026-11-19.
-func TestDo_VersionOfStaticRoutes(t *testing.T) {
-	got := map[string]string{}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		got[r.URL.Path] = r.Header.Get("X-Compatibility-Date")
-	}))
-	defer srv.Close()
-	c := NewClient(srv.URL, testUA, nil)
-	for path, want := range map[string]string{"/universe/systems/30000142": "2026-11-18", "/universe/planets/1": "2026-11-18", "/universe/types/9899": "2026-11-18",
-		"/universe/system_kills": CompatibilityDate, "/universe/names": CompatibilityDate} {
-		if _, err := c.Do(context.Background(), Request{Path: path}); err != nil || got[path] != want {
-			t.Errorf("%s: %q %v", path, got[path], err)
-		}
-	}
-}

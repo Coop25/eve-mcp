@@ -264,8 +264,7 @@ type MercenaryDen struct {
 	Skyhook struct {
 		CorporationID int64 `json:"corporation_id"`
 	} `json:"skyhook"`
-	PlanetID int64  `json:"planet_id,omitempty"` // from the list of dens
-	Planet   string `json:"planet,omitempty"`    // asked for separately
+	PlanetID int64 `json:"planet_id"` // from the list of dens
 }
 
 // DenLevel is such as "Level2" and the points towards the next.

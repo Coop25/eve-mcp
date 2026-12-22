@@ -99,13 +99,16 @@ func (d *deps) planRoute(ctx context.Context, in routeIn) (routeOut, error) {
 	if err != nil {
 		return out, noAnswer(err)
 	}
-	place := d.livePlaces(ctx, answer.Route, nil)
+	place, err := d.livePlaces(ctx, answer.Route, nil)
+	if err != nil {
+		return out, err
+	}
 	for _, id := range answer.Route {
 		p := place(id)
 		out.Route = append(out.Route, hopOut{System: p.name, Security: p.security})
 		switch {
 		case p.security == nil:
-			out.Notes.add("EVE did not give the security status of every system")
+			out.Notes.add("the security status of some systems is not known yet; try again in a few minutes")
 		case *p.security >= highSec:
 			out.HighSec++
 		case *p.security > 0:
@@ -128,35 +131,43 @@ func noAnswer(err error) error {
 	return userError("EVE did not answer; try again")
 }
 
-// systemIDs finds solar systems by their whole names.
+// systemIDs finds solar systems by their whole names. EVE is asked about those
+// that the reference data does not have.
 func (d *deps) systemIDs(ctx context.Context, names []string) ([]int64, error) {
-	var found struct {
-		Systems []struct {
-			ID   int64  `json:"id"`
-			Name string `json:"name"`
-		} `json:"systems"`
-	}
-	ctx, cancel := context.WithTimeout(ctx, refreshBudget)
-	defer cancel()
-	unique := []string{}
-	seen := map[string]bool{}
+	ids := map[string]int64{}
+	var ask []string
 	for _, n := range names {
-		if !seen[strings.ToLower(n)] {
-			seen[strings.ToLower(n)] = true
-			unique = append(unique, n)
+		key := strings.ToLower(n)
+		if _, ok := ids[key]; ok {
+			continue
+		}
+		y, ok, err := d.ref.SystemByName(ctx, n)
+		if err != nil {
+			return nil, err
+		}
+		if ids[key] = y.ID; !ok {
+			ask = append(ask, n)
 		}
 	}
-	if _, err := d.esi.Public(ctx, http.MethodPost, "/universe/ids", unique, &found); err != nil {
-		return nil, noAnswer(err)
+	if len(ask) > 0 {
+		var found struct {
+			Systems []struct {
+				ID   int64  `json:"id"`
+				Name string `json:"name"`
+			} `json:"systems"`
+		}
+		ctx, cancel := context.WithTimeout(ctx, refreshBudget)
+		defer cancel()
+		if _, err := d.esi.Public(ctx, http.MethodPost, "/universe/ids", ask, &found); err != nil {
+			return nil, noAnswer(err)
+		}
+		for _, s := range found.Systems {
+			ids[strings.ToLower(s.Name)] = s.ID
+		}
 	}
 	out := make([]int64, len(names))
 	for i, n := range names {
-		for _, s := range found.Systems {
-			if strings.EqualFold(s.Name, n) {
-				out[i] = s.ID
-			}
-		}
-		if out[i] == 0 {
+		if out[i] = ids[strings.ToLower(n)]; out[i] == 0 {
 			return nil, userErrorf("there is no solar system called %q", security.Sanitize(n))
 		}
 	}

@@ -68,7 +68,6 @@ func TestCharacterEndpoints_Decode(t *testing.T) {
 		"/characters/7/freelance-jobs/aaaa/participation":       `{"contributed":3,"last_modified":"2026-12-01T00:00:00Z","state":"Committed"}`,
 		"/characters/7/structures/mercenary-dens":               `{"mercenary_dens":[{"id":1040000000001,"planet_id":40009080}]}`,
 		"/characters/7/structures/mercenary-dens/1040000000001": `{"id":1040000000001,"state":"Running","evolution":{"anarchy":{"amount":10,"level":"Level1"},"development":{"amount":0,"level":"Level0"}},"infomorphs":{"amount":77},"skyhook":{"corporation_id":98000001,"id":1,"planet_id":40009080},"type_id":85230}`,
-		"/universe/planets/40009080":                            `{"name":"Jita III","planet_id":40009080}`,
 		"/characters/7/mercenary-tactical-operations":           `{"operations":[{"id":"op-1","mercenary_den_id":1040000000001},{"id":"op-2","mercenary_den_id":1040000000001}]}`,
 		"/characters/7/mercenary-tactical-operations/op-1":      `{"id":"op-1","mercenary_den_id":1040000000001,"state":"Available","expires":"2026-12-23T00:00:00Z","dungeon_type_id":1}`,
 		"/characters/7/access-lists":                            `{"access_lists":[{"id":1},{"id":2}]}`,
@@ -104,7 +103,7 @@ func TestCharacterEndpoints_Decode(t *testing.T) {
 	if j := document[[]esidata.FreelanceJob](f, "freelance_jobs"); len(j) != 2 || j[0].Part == nil || j[0].Part.Contributed != 3 || j[0].Reward.Remaining != 50 || j[1].Part != nil || j[1].Reward != nil {
 		t.Errorf("freelance jobs %+v", j)
 	}
-	if d := document[[]esidata.MercenaryDen](f, "mercenary_dens"); d[0].Planet != "Jita III" || d[0].Evolution.Anarchy.Level != "Level1" || d[0].Infomorphs.Amount != 77 {
+	if d := document[[]esidata.MercenaryDen](f, "mercenary_dens"); d[0].PlanetID != 40009080 || d[0].Evolution.Anarchy.Level != "Level1" || d[0].Infomorphs.Amount != 77 {
 		t.Errorf("dens %+v", d)
 	}
 	if o := document[[]esidata.MercenaryOperation](f, "mercenary_operations"); len(o) != 1 || o[0].State != "Available" {

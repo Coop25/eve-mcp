@@ -20,6 +20,9 @@ var files = map[string]string{
 	"groups.json": `{"832":{"group_id":832,"category_id":6,"name":{"en":"Logistics","de":"L"}},"257":{"group_id":257,"category_id":16,"name":{"en":"Spaceship Command"}}}`,
 	"types.json": `{"11987":{"type_id":11987,"name":{"en":"Guardian"},"group_id":832,"category_id":6,"published":true,"required_skills":{"3335":5,"12096":1},"mass":1.5,"volume":115000,"packaged_volume":10000,"capacity":465},
 		"3335":{"type_id":3335,"name":{"en":"Amarr Cruiser"},"group_id":257,"category_id":16,"published":true,"dogma_attributes":{"180":{"attribute_id":180,"value":167},"1982":{"attribute_id":1982,"value":-1}}},
+		"26914":{"type_id":26914,"name":{"en":"Repairer"},"group_id":325,"category_id":7,"dogma_attributes":{"178":{"attribute_id":178,"value":9}},"dogma_effects":{"16":{"effect_id":16,"is_default":false},"12":{"effect_id":12,"is_default":false}}},
+		"9899":{"type_id":9899,"name":{"en":"Ocular Filter"},"group_id":300,"category_id":20,"dogma_attributes":{"175":{"attribute_id":175,"value":0},"178":{"attribute_id":178,"value":3.0}}},
+		"3339":{"type_id":3339,"name":{"en":"Hardwiring"},"group_id":300,"category_id":20},
 		"9":{"type_id":9,"name":{"de":"Namenlos"},"group_id":257,"category_id":16}}`,
 	"skills.json":  `{"3335":{"type_id":3335,"primary_dogma_attribute_id":167,"secondary_dogma_attribute_id":168,"training_time_multiplier":5}}`,
 	"regions.json": `{"1":{}}`,
@@ -93,6 +96,12 @@ func TestLoad_ParsesTypesSkillsGroups(t *testing.T) {
 	skills, _ := st.RefSkills(ctx)
 	if skills[3335] != (store.RefSkill{ID: 3335, PrimaryAttr: 167, SecondaryAttr: 168, Rank: 5, JobTimeBonus: -1}) {
 		t.Errorf("skills %v", skills)
+	}
+	if b, err := st.ImplantBonuses(ctx, []int32{9899, 3339, 26914, 5}); err != nil || !maps.Equal(b, map[int32]store.Attributes{9899: {Perception: 3}, 3339: {}, 26914: {}}) {
+		t.Errorf("implants %v %v", b, err)
+	}
+	if m, _, err := st.TypeByID(ctx, 26914); err != nil || m.Slot != 12 || g.Slot != 0 {
+		t.Errorf("slots %d and %d, %v", m.Slot, g.Slot, err)
 	}
 	groups, _ := st.GroupNameOfSkills(ctx)
 	if groups[3335] != "Spaceship Command" {

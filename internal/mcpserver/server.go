@@ -83,11 +83,13 @@ type RefData interface {
 	TypeNames(ctx context.Context, ids []int32) (map[int32]string, error)
 	GroupNameOfSkills(ctx context.Context) (map[int32]string, error)
 	RefSkills(ctx context.Context) (map[int32]store.RefSkill, error)
+	ImplantBonuses(ctx context.Context, ids []int32) (map[int32]store.Attributes, error)
 	Types(ctx context.Context, ids []int32) (map[int32]store.RefType, error)
 	MadeBy(ctx context.Context, products []int32) (map[int32]store.RefBlueprint, error)
 	Blueprints(ctx context.Context, ids []int32) (map[int32]store.RefBlueprint, error)
 	Schematics(ctx context.Context) (map[int32]store.RefSchematic, error)
 	SystemByName(ctx context.Context, name string) (store.RefSystem, bool, error)
+	Systems(ctx context.Context, ids []int64) (map[int64]store.RefSystem, error)
 	PlanetNames(ctx context.Context, ids []int64) (map[int64]string, error)
 }
 

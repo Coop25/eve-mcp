@@ -118,7 +118,8 @@ func seedRef(t *testing.T, st *store.Ref) {
 	must(t, st.ReplaceRef(ctx, "b1", store.RefData{Types: []store.RefType{
 		{ID: rifter, Name: "Rifter", CategoryID: 6, Published: true},
 		{ID: guardian, Name: "Guardian", CategoryID: 6, Published: true, RequiredSkills: map[int32]int{amarrCruiser: 5, logiCruisers: 1}},
-		{ID: remoteArmorII, Name: "Large Remote Armor Repairer II", CategoryID: 7, Published: true, RequiredSkills: map[int32]int{gunnery: 2}},
+		{ID: remoteArmorII, Name: "Large Remote Armor Repairer II", CategoryID: 7, Published: true, RequiredSkills: map[int32]int{gunnery: 2}, Slot: 12},
+		{ID: ocular, Name: "Ocular Filter - Basic", CategoryID: 20, Published: true},
 		skill(amarrCruiser, "Amarr Cruiser", "Spaceship Command", nil),
 		skill(logiCruisers, "Logistics Cruisers", "Spaceship Command", map[int32]int{amarrCruiser: 5}),
 		skill(gunnery, "Gunnery", "Gunnery", nil),
@@ -129,7 +130,9 @@ func seedRef(t *testing.T, st *store.Ref) {
 		{ID: gunnery, PrimaryAttr: 167, SecondaryAttr: 168, Rank: 1},
 		{ID: smallHybrid, PrimaryAttr: 167, SecondaryAttr: 168, Rank: 1},
 	}, Blueprints: []store.RefBlueprint{{ID: rifterBP, Activity: store.Manufacturing, Seconds: 6000, Materials: map[int32]int64{34: 32000}, Products: []store.RefProduct{{TypeID: rifter, Quantity: 1}}}},
-		Systems: []store.RefSystem{{ID: jitaID, Name: "Jita"}}}))
+		Implants: []store.RefImplant{{ID: ocular, Bonus: store.Attributes{Perception: 3}}},
+		Systems:  []store.RefSystem{{ID: jitaID, Name: "Jita", Security: .9459}, {ID: amarr, Name: "Amarr", Security: -.3}, {ID: 30000144, Name: "Edge\u202e", Security: .04}},
+		Planets:  []store.RefPlanet{{ID: 40009080, SystemID: jitaID, Number: 3}, {ID: 7, SystemID: 30000144, Number: 2}}}))
 }
 
 // seedChar adds a character with skills synced at t0 and attributes 1 h earlier.

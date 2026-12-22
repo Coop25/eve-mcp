@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -259,6 +258,13 @@ func (d *deps) saveFitting(ctx context.Context, in fittingIn) (didOut, error) {
 	if f.Description, err = actions.Text("the description", in.Description, 500); err != nil {
 		return didOut{}, problem(err)
 	}
+	build, err := d.ref.RefBuild(ctx)
+	if err != nil {
+		return didOut{}, err
+	}
+	if build == "" {
+		return didOut{}, userError("reference data not loaded yet; try again in a few minutes")
+	}
 	ship, err := d.item(ctx, fit.Ship)
 	if err != nil {
 		return didOut{}, err
@@ -279,12 +285,8 @@ func (d *deps) saveFitting(ctx context.Context, in fittingIn) (didOut, error) {
 	return out, err
 }
 
-type typeEffect struct {
-	ID int `json:"effect_id"`
-}
-
-// fittingItems places the items of a fit. EVE says which kind of slot a module
-// goes into; the order in the text doesn't.
+// fittingItems places the items of a fit. The order in the text does not say which
+// kind of slot a module goes into.
 func (d *deps) fittingItems(ctx context.Context, fit skilltrain.Fit) ([]actions.FittingItem, error) {
 	types := map[string]store.RefType{}
 	var unknown []string
@@ -301,42 +303,14 @@ func (d *deps) fittingItems(ctx context.Context, fit skilltrain.Fit) ([]actions.
 		return nil, userErrorf("nothing was saved: there are no items called exactly %s", strings.Join(unknown, ", "))
 	}
 
-	var modules []int32
-	for _, n := range fit.Fitted {
-		if id := types[n].ID; !slices.Contains(modules, id) {
-			modules = append(modules, id)
-		}
-	}
-	effects := make([][]typeEffect, len(modules))
-	g, gctx := errgroup.WithContext(ctx)
-	g.SetLimit(refreshAtOnce)
-	for i, id := range modules {
-		g.Go(func() error {
-			var t struct {
-				Effects []typeEffect `json:"dogma_effects"`
-			}
-			_, err := d.esi.Public(gctx, http.MethodGet, fmt.Sprintf("/universe/types/%d", id), nil, &t)
-			effects[i] = t.Effects
-			return err
-		})
-	}
-	if err := g.Wait(); err != nil {
-		return nil, asking(err, "EVE does not know one of the modules")
-	}
-
 	var out []actions.FittingItem
 	used := map[int]int{}
 	for _, n := range fit.Fitted {
-		slot := 0
-		for _, e := range effects[slices.Index(modules, types[n].ID)] {
-			if _, ok := slots[e.ID]; ok {
-				slot = e.ID
-			}
-		}
-		if slot == 0 {
+		slot := types[n].Slot
+		s, ok := slots[slot]
+		if !ok {
 			return nil, userErrorf("nothing was saved: %s does not go into a slot; give drones and cargo a quantity, such as %q", security.Sanitize(n), security.Sanitize(n)+" x1")
 		}
-		s := slots[slot]
 		if used[slot] == s.most {
 			return nil, userErrorf("nothing was saved: more than %d modules for one kind of slot, such as %s", s.most, security.Sanitize(n))
 		}

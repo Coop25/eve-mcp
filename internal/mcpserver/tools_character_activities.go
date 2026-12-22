@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -241,6 +242,15 @@ func (d *deps) activitiesOf(ctx context.Context, c store.Character, asked []stri
 		return l
 	}
 
+	var planetIDs []int64
+	for _, m := range dens {
+		planetIDs = append(planetIDs, m.PlanetID)
+	}
+	planetName, err := d.ref.PlanetNames(ctx, planetIDs)
+	if err != nil {
+		return out, err
+	}
+
 	for _, a := range agents {
 		days := max(0, d.now().Sub(a.Started).Hours()/24)
 		out.Research = append(out.Research, researchOut{Agent: name(a.AgentID), Skill: typeName(a.SkillTypeID), Points: float64(int64(a.Remainder + a.PointsPerDay*days)), PointsPerDay: a.PointsPerDay})
@@ -266,9 +276,9 @@ func (d *deps) activitiesOf(ctx context.Context, c store.Character, asked []stri
 		}
 		out.Campaigns = append(out.Campaigns, co)
 	}
-	planets := map[int64]string{}
+	planets := map[int64]string{} // by den
 	for _, m := range dens {
-		planets[m.ID] = cmp.Or(security.Sanitize(m.Planet), "unknown planet")
+		planets[m.ID] = cmp.Or(security.Sanitize(planetName[m.PlanetID]), fmt.Sprintf("planet %d", m.PlanetID))
 		o := denOut{Planet: planets[m.ID], State: security.Sanitize(m.State), Development: security.Sanitize(m.Evolution.Development.Level),
 			Anarchy: security.Sanitize(m.Evolution.Anarchy.Level), Infomorphs: m.Infomorphs.Amount}
 		if m.Reinforced != nil && m.Reinforced.End.After(d.now()) {

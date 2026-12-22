@@ -1,9 +1,7 @@
 package mcpserver
 
 import (
-	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -44,29 +42,11 @@ func staticAnswers(method, path string, body any) (string, error) {
 		return `{"systems":[{"id":30000142,"name":"Jita"},{"id":30002187,"name":"Amarr"}],"characters":[{"id":5,"name":"Jita"}]}`, nil
 	case strings.HasPrefix(path, "/route/"):
 		return `{"route":[30000142,30000144,30002187]}`, nil
-	case path == "/universe/systems/30000142":
-		return `{"name":"Jita","security_status":0.9459}`, nil
-	case path == "/universe/systems/30000144":
-		return `{"name":"Edge\u202e","security_status":0.04}`, nil
-	case path == "/universe/systems/30002187":
-		return `{"name":"Amarr","security_status":-0.3}`, nil
-	case path == "/universe/types/9899":
-		return `{"dogma_attributes":[{"attribute_id":178,"value":3},{"attribute_id":4,"value":9}]}`, nil
 	}
 	return "", &esi.StatusError{Status: 404}
 }
 
-func resetStatic(t *testing.T) {
-	reset := func() {
-		solarSystems = &staticData[systemFacts]{path: solarSystems.path}
-		itemTypes = &staticData[typeFacts]{path: itemTypes.path}
-	}
-	reset()
-	t.Cleanup(reset)
-}
-
 func characterSetup(t *testing.T) *caller {
-	resetStatic(t)
 	c := setup(t)
 	seedRef(t, c.ref)
 	c.f.answer = staticAnswers
@@ -236,7 +216,7 @@ func TestActivities(t *testing.T) {
 	c.put(1, "faction_warfare", `{"faction_id":500003,"current_rank":4,"kills":{"total":20,"last_week":1},"victory_points":{"total":5}}`)
 	c.put(1, "freelance_jobs", `[{"id":"a","name":"Mine\u202e","state":"Active","progress":{"current":5,"desired":10},"reward":{"initial":9,"remaining":4},"part":{"contributed":3,"state":"Committed"}},{"id":"b","name":"Other","state":"Active","progress":{}}]`)
 	c.put(1, "campaigns", `[{"id":"o1","campaign_id":"c1","contributed":5,"is_committed":true,"last_modified":"2026-12-20T00:00:00Z","status":{"state":"Active","progress":43}}]`)
-	c.put(1, "mercenary_dens", `[{"id":1040000000001,"planet":"Jita III","state":"Running","evolution":{"anarchy":{"level":"Level1"},"development":{"level":"Level2"}},"infomorphs":{"amount":7}}]`)
+	c.put(1, "mercenary_dens", `[{"id":1040000000001,"planet_id":40009080,"state":"Running","evolution":{"anarchy":{"level":"Level1"},"development":{"level":"Level2"}},"infomorphs":{"amount":7}}]`)
 	c.put(1, "mercenary_operations", `[{"id":"x","mercenary_den_id":1040000000001,"state":"Available","expires":"2026-12-23T00:00:00Z"}]`)
 	var skins []string
 	for i := range 60 {
@@ -336,6 +316,45 @@ func TestPlanSkills_WithoutImplantsNoRemap(t *testing.T) {
 	}
 }
 
+// An implant the reference data does not have yet may add something.
+func TestPlanSkills_UnknownImplant(t *testing.T) {
+	c := characterSetup(t)
+	c.put(1, "implants", `[9899,123456]`)
+	out := c.ok("plan_skills", map[string]any{"target": "Gunnery 3"})
+	if list(out["plans"])[0]["best_remap"] != nil || !strings.Contains(notes(out), "no remap for Zed") {
+		t.Errorf("%v", out)
+	}
+}
+
+// Without reference data the names come from EVE and the rest is left out.
+func TestCharacterTools_NoReferenceData(t *testing.T) {
+	c := characterSetup(t)
+	must(t, c.ref.ReplaceRefData(ctx, "", nil, nil))
+	c.put(1, "mercenary_dens", `[{"id":1,"planet_id":40009080,"state":"Running"}]`)
+	c.f.answer = func(method, path string, body any) (string, error) {
+		if path == "/universe/names" {
+			return `[{"id":30000142,"name":"Jita","category":"solar_system"},{"id":30000144,"name":"Edge"},{"id":30002187,"name":"Amarr"}]`, nil
+		}
+		return staticAnswers(method, path, body)
+	}
+	out := c.ok("plan_route", map[string]any{"from": "Jita", "to": "Amarr"})
+	if fmt.Sprint(out["route"]) != "[map[system:Jita] map[system:Edge] map[system:Amarr]]" || !strings.Contains(notes(out), "not known yet") {
+		t.Errorf("%v", out)
+	}
+	dens := list(list(c.ok("get_activities", map[string]any{"about": "mercenary"})["characters"])[0]["mercenary_dens"])
+	if dens[0]["planet"] != "planet 40009080" {
+		t.Errorf("%v", dens)
+	}
+	for tool, args := range map[string]map[string]any{"plan_skills": {"target": "Guardian"}, "save_fitting": {"eft": "[Guardian, x]", "character": "Zed"}} {
+		if tool == "save_fitting" {
+			may(t, c.st, 1, perms.Options...)
+		}
+		if _, e := c.call(tool, args); !strings.Contains(e, "not loaded yet") {
+			t.Errorf("%s: %q", tool, e)
+		}
+	}
+}
+
 func TestPlanRoute(t *testing.T) {
 	c := characterSetup(t)
 	var body any
@@ -382,47 +401,6 @@ func TestPlanRoute_FromWhereTheCharacterIs(t *testing.T) {
 	}
 }
 
-func TestStaticData_AskedOnceAndLeftAloneOnFailure(t *testing.T) {
-	resetStatic(t)
-	n := 0
-	var fail error
-	f := &fakeESI{}
-	f.answer = func(string, string, any) (string, error) {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		n++
-		return `{"name":"S","security_status":0.5}`, fail
-	}
-	now := t0
-	d := &deps{esi: f, now: func() time.Time { return now }}
-	for range 2 {
-		if got := solarSystems.get(ctx, d, []int64{1, 2, 1}); len(got) != 2 || n != 2 {
-			t.Fatalf("%v after %d requests", got, n)
-		}
-	}
-	fail = errors.New("down")
-	solarSystems.get(ctx, d, []int64{3})
-	if got := solarSystems.get(ctx, d, []int64{1, 3}); len(got) != 1 || n != 3 {
-		t.Errorf("%v after %d requests", got, n)
-	}
-	now, fail = now.Add(staticPause), nil
-	if got := solarSystems.get(ctx, d, []int64{3}); len(got) != 1 {
-		t.Errorf("not asked again: %v", got)
-	}
-	fail = &esi.StatusError{Status: 404}
-	solarSystems.get(ctx, d, []int64{4})
-	if fail = nil; len(solarSystems.get(ctx, d, []int64{4, 5})) != 1 {
-		t.Error("one unknown ID stops the others, or is asked for again at once")
-	}
-	gone, cancel := context.WithCancel(ctx)
-	cancel()
-	fail = context.Canceled
-	solarSystems.get(gone, d, []int64{6})
-	if fail = nil; len(solarSystems.get(ctx, d, []int64{6})) != 1 {
-		t.Error("a caller that left stops the others")
-	}
-}
-
 // Every text from EVE in every tool here is sanitized (SEC-21).
 func TestCharacterTools_Sanitized(t *testing.T) {
 	c := characterSetup(t)
@@ -442,7 +420,7 @@ func TestCharacterTools_Sanitized(t *testing.T) {
 	c.put(1, "skins", `[{"name":"`+evil+`Skin"}]`)
 	c.put(1, "skin_sales", `[{"name":"`+evil+`Sale","state":"`+evil+`"}]`)
 	c.put(1, "medals", `[{"title":"`+evil+`Medal","reason":"`+evil+`Reason","corporation_id":98000001}]`)
-	c.put(1, "mercenary_dens", `[{"id":1,"planet":"`+evil+`Planet","state":"`+evil+`"}]`)
+	c.put(1, "mercenary_dens", `[{"id":1,"planet_id":7,"state":"`+evil+`"}]`)
 	c.put(1, "access_lists", `[{"name":"`+evil+`List","membership":{"characters":[{"character_id":77,"access":"Allowed"}]}}]`)
 	c.kill(1, 5, t0, 99, rifter, "")
 	seen := ""
@@ -461,7 +439,7 @@ func TestCharacterTools_Sanitized(t *testing.T) {
 		}
 		seen += b
 	}
-	for _, want := range []string{"BadPilot", "BadName", "BadTitle", "BadClone", "BadFit", "BadText", "BadNoFit", "BadType", "BadJob", "BadSkin", "BadSale", "BadMedal", "BadReason", "BadPlanet", "BadList", "BadItem", "BadSystem"} {
+	for _, want := range []string{"BadPilot", "BadName", "BadTitle", "BadClone", "BadFit", "BadText", "BadNoFit", "BadType", "BadJob", "BadSkin", "BadSale", "BadMedal", "BadReason", "Edge II", "BadList", "BadItem", "BadSystem"} {
 		if !strings.Contains(seen, want) {
 			t.Errorf("%s never appeared, so nothing was checked", want)
 		}

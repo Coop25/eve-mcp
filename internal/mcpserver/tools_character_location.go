@@ -127,7 +127,10 @@ func (d *deps) whereIsEveryone(ctx context.Context, in whereIn) (everyoneOut, er
 	for _, f := range all {
 		systems, stations, types = append(systems, f.at.SystemID), append(stations, f.at.StationID), append(types, f.ship.TypeID)
 	}
-	name := d.livePlaces(ctx, slices.DeleteFunc(systems, func(id int64) bool { return id == 0 }), stations)
+	name, err := d.livePlaces(ctx, slices.DeleteFunc(systems, func(id int64) bool { return id == 0 }), stations)
+	if err != nil {
+		return out, err
+	}
 	typeName, err := typeNames(ctx, d.ref, types, func(id int32) int32 { return id })
 	if err != nil {
 		return out, err
@@ -238,7 +241,10 @@ func (d *deps) getFleet(ctx context.Context, in whereIn) (fleetOut, error) {
 	for _, m := range members {
 		ids, systems, types = append(ids, m.CharacterID, m.StationID), append(systems, m.SystemID), append(types, m.ShipTypeID)
 	}
-	name := d.livePlaces(ctx, systems, ids)
+	name, err := d.livePlaces(ctx, systems, ids)
+	if err != nil {
+		return out, err
+	}
 	typeName, err := typeNames(ctx, d.ref, types, func(id int32) int32 { return id })
 	if err != nil {
 		return out, err
