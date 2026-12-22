@@ -1,0 +1,67 @@
+# Run from the repository root:
+#   docker compose --env-file .env -f deploy/compose.yml up -d
+# Every container gets only the variables listed for it.
+name: eve-mcp
+
+x-hardened: &hardened
+  restart: unless-stopped
+  # Host networking keeps client addresses real; everything binds loopback
+  # except Caddy.
+  network_mode: host
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  pids_limit: 128
+  mem_limit: 512m
+
+services:
+  app:
+    <<: *hardened
+    image: ghcr.io/coop25/eve-mcp:latest
+    build:
+      context: ..
+    environment:
+      EVE_CLIENT_ID: ${EVE_CLIENT_ID:?}
+      EVE_CLIENT_SECRET: ${EVE_CLIENT_SECRET:?}
+      EVE_CALLBACK_URL: https://eve.${EVE_DOMAIN:?}/callback
+      EVE_MCP_SECRET_KEY: ${EVE_MCP_SECRET_KEY:?}
+      ALLOWED_IPS: ${ALLOWED_IPS:?}
+      TRUSTED_PROXY: 127.0.0.1
+      PANEL_LISTEN_ADDR: 127.0.0.1:8090
+      PANEL_HOST: eve.${EVE_DOMAIN:?}
+      MCP_LISTEN_ADDR: 127.0.0.1:8091
+      PUBLIC_MCP_URL: https://eve-mcp.${EVE_DOMAIN:?}/mcp
+      CF_ACCESS_TEAM_DOMAIN: ${CF_ACCESS_TEAM_DOMAIN:?}
+      CF_ACCESS_AUD: ${CF_ACCESS_AUD:?}
+      CF_ACCESS_CLIENT_ID: ${CF_ACCESS_CLIENT_ID:?}
+      ALERT_DISCORD_WEBHOOK: ${ALERT_DISCORD_WEBHOOK:-}
+      DATA_DIR: /data
+    volumes:
+      - eve-mcp-data:/data
+
+  caddy:
+    <<: *hardened
+    build:
+      context: .
+      dockerfile: caddy.Dockerfile
+    cap_add: [NET_BIND_SERVICE]
+    environment:
+      EVE_DOMAIN: ${EVE_DOMAIN:?}
+      CF_API_TOKEN: ${CF_API_TOKEN:?}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+  cloudflared:
+    <<: *hardened
+    image: cloudflare/cloudflared:2026.12.2@sha256:1984c699f48667554b8249e4f4953bf3d217ec20a9f6974a3770fb79712087e4
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:?}
+
+volumes:
+  eve-mcp-data:
+  caddy-data:
+  caddy-config:

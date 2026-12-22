@@ -1,16 +1,243 @@
-// Command eve-mcp syncs EVE Online characters from ESI and serves them over MCP.
+// Command eve-mcp syncs EVE Online characters from ESI and serves them over
+// MCP. The admin panel and the public MCP endpoint are separate listeners.
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
 	"os"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"sync"
+	"syscall"
+	"time"
 
 	"github.com/Coop25/eve-mcp/internal/config"
+	"github.com/Coop25/eve-mcp/internal/esi"
+	"github.com/Coop25/eve-mcp/internal/mcpserver"
+	"github.com/Coop25/eve-mcp/internal/netguard"
+	"github.com/Coop25/eve-mcp/internal/refdata"
+	"github.com/Coop25/eve-mcp/internal/secret"
+	"github.com/Coop25/eve-mcp/internal/security"
+	"github.com/Coop25/eve-mcp/internal/sso"
+	"github.com/Coop25/eve-mcp/internal/store"
+	"github.com/Coop25/eve-mcp/internal/syncer"
+	"github.com/Coop25/eve-mcp/internal/tokens"
+	"github.com/Coop25/eve-mcp/internal/web"
+)
+
+const (
+	daily           = 24 * time.Hour
+	refRetry        = 10 * time.Minute
+	refTimeout      = 15 * time.Minute
+	shutdownTimeout = 10 * time.Second
 )
 
 func main() {
-	if _, err := config.Load(os.Getenv); err != nil {
-		fmt.Fprintln(os.Stderr, "eve-mcp:", err)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx, os.Getenv, nil); err != nil {
+		security.NewLogger(os.Stderr, slog.LevelInfo).Error("eve-mcp stopped", "err", err)
 		os.Exit(1)
+	}
+}
+
+// run serves until ctx ends. ready, when set, is told both listen addresses.
+func run(ctx context.Context, getenv func(string) string, ready func(panelAddr, publicAddr string)) error {
+	cfg, err := config.Load(getenv)
+	if err != nil {
+		return err
+	}
+	return serve(ctx, cfg, options{logTo: os.Stderr, ready: ready})
+}
+
+// options are what tests replace.
+type options struct {
+	logTo   io.Writer
+	ready   func(panelAddr, publicAddr string)
+	esiBase string
+	sso     sso.Options // URLs only
+}
+
+func serve(ctx context.Context, cfg config.Config, o options) error {
+	log := security.NewLogger(o.logTo, slog.LevelInfo)
+	logf := func(format string, args ...any) { log.Warn(fmt.Sprintf(format, args...)) }
+
+	st, err := store.Open(filepath.Join(cfg.DataDir, "eve-mcp.db"))
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	box, err := secret.New(cfg.SecretKey)
+	if err != nil {
+		return err
+	}
+	if _, err := web.EnsureMCPToken(ctx, st); err != nil {
+		return err
+	}
+
+	alerts := security.NewAlerter(cfg.AlertDiscordWebhook, nil, log)
+	audit := security.NewAudit(st, alerts)
+	var bg sync.WaitGroup // finished before the store closes
+	defer bg.Wait()
+	lockout := security.NewLockout(time.Now, func() {
+		log.Warn("public listener locked after repeated failed sign-ins")
+		bg.Go(func() { alerts.Send(ctx, "lockout_started", nil) })
+	})
+
+	o.sso.ClientID, o.sso.ClientSecret, o.sso.CallbackURL = cfg.EVEClientID, cfg.EVEClientSecret, cfg.EVECallbackURL
+	eve := sso.New(o.sso)
+	source := tokens.New(st, box, eve, time.Now)
+	source.OnRevoked = func(id int64) {
+		log.Warn("EVE revoked a character's grant; it has to be authorized again", "character", id)
+		bg.Go(func() {
+			fields := map[string]string{"character_id": strconv.FormatInt(id, 10)}
+			if c, err := st.GetCharacter(context.WithoutCancel(ctx), id); err == nil {
+				fields["character"] = c.Name
+			}
+			alerts.Send(ctx, "character_revoked", fields)
+		})
+	}
+	worker := syncer.New(st, esi.NewClient(o.esiBase, config.UserAgent(), nil), source, time.Now, logf)
+
+	callback, err := url.Parse(cfg.EVECallbackURL)
+	if err != nil {
+		return errors.New("EVE_CALLBACK_URL is not a valid URL")
+	}
+	panel := web.NewServer(web.Deps{
+		Store: st, Box: box, SSO: eve, Audit: audit, Lockout: lockout, Alerts: alerts, Log: log, Now: time.Now,
+		Guard:  netguard.New(cfg.AllowedIPs, cfg.TrustedProxies, logf),
+		Forget: source.Forget, SyncNow: worker.SyncNow,
+		PanelHost: cfg.PanelHost, PublicURL: callback.Scheme + "://" + callback.Host, PublicMCPURL: cfg.PublicMCPURL,
+		MCP: mcpserver.Handler(st, mcpserver.NewServer(st, worker, time.Now, false, log),
+			mcpserver.Security{Audit: audit, Log: log, Now: time.Now}, security.ListenerPanel),
+	})
+	public := mcpserver.PublicMux(mcpserver.Handler(st, mcpserver.NewServer(st, worker, time.Now, true, log),
+		mcpserver.Security{Access: security.NewAccessVerifier(cfg.CFAccessTeamDomain, cfg.CFAccessAUD, cfg.CFAccessClientID, nil, time.Now),
+			Lockout: lockout, Audit: audit, Log: log, Now: time.Now}, security.ListenerPublic), lockout)
+
+	panelLn, err := net.Listen("tcp", cfg.PanelListenAddr)
+	if err != nil {
+		return fmt.Errorf("panel listener: %w", err)
+	}
+	publicLn, err := net.Listen("tcp", cfg.MCPListenAddr)
+	if err != nil {
+		_ = panelLn.Close()
+		return fmt.Errorf("public MCP listener: %w", err)
+	}
+
+	// From here on everything stops when ctx ends or a server fails.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	bg.Go(func() { loadRefData(ctx, cfg.RefDataURL, st, log) })
+	bg.Go(func() { _ = worker.Run(ctx) })
+	bg.Go(func() { pruneAudit(ctx, audit, log) })
+
+	servers := []*http.Server{newHTTPServer(panel, log), newHTTPServer(public, log)}
+	failed := make(chan error, len(servers))
+	for i, ln := range []net.Listener{panelLn, publicLn} {
+		warnIfNotLoopback(ln.Addr(), log)
+		bg.Go(func() { failed <- servers[i].Serve(ln) })
+	}
+	logStart(ctx, cfg, st, panelLn.Addr(), publicLn.Addr(), log)
+	if o.ready != nil {
+		o.ready(panelLn.Addr().String(), publicLn.Addr().String())
+	}
+
+	select {
+	case <-ctx.Done():
+	case err = <-failed:
+	}
+	cancel()
+	sctx, done := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer done()
+	for _, s := range servers {
+		if e := s.Shutdown(sctx); e != nil {
+			err = errors.Join(err, e, s.Close())
+		}
+	}
+	return err
+}
+
+func newHTTPServer(h http.Handler, log *slog.Logger) *http.Server {
+	return &http.Server{
+		Handler:           h,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    16 << 10,
+		ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelWarn),
+	}
+}
+
+func warnIfNotLoopback(a net.Addr, log *slog.Logger) {
+	if ap, err := netip.ParseAddrPort(a.String()); err != nil || !ap.Addr().Unmap().IsLoopback() {
+		log.Warn("listening beyond loopback; only Caddy and cloudflared on this machine should reach the app", "addr", a.String())
+	}
+}
+
+func logStart(ctx context.Context, cfg config.Config, st *store.Store, panel, public net.Addr, log *slog.Logger) {
+	chars, err := st.ListCharacters(ctx)
+	if err != nil {
+		log.Error("list characters", "err", err)
+	}
+	build, err := st.RefBuild(ctx)
+	if err != nil {
+		log.Error("read reference data build", "err", err)
+	}
+	log.Info("listening", "version", config.Version, "panel", panel.String(), "public_mcp", public.String(),
+		"allowed_ips", cfg.AllowedIPs, "characters", len(chars), "ref_build", build)
+}
+
+// loadRefData loads reference data now and then daily, sooner after a failure.
+func loadRefData(ctx context.Context, url string, st *store.Store, log *slog.Logger) {
+	hc := &http.Client{Timeout: refTimeout}
+	for {
+		wait := daily
+		loaded, err := refdata.Load(ctx, hc, url, config.UserAgent(), st)
+		switch {
+		case ctx.Err() != nil:
+			return
+		case err != nil:
+			log.Warn("reference data not loaded", "err", err)
+			wait = refRetry
+		case loaded:
+			log.Info("reference data loaded")
+		}
+		if !sleep(ctx, wait) {
+			return
+		}
+	}
+}
+
+func pruneAudit(ctx context.Context, audit *security.Audit, log *slog.Logger) {
+	for {
+		if err := audit.Prune(ctx, security.AuditRetention); err != nil && ctx.Err() == nil {
+			log.Error("prune audit log", "err", err)
+		}
+		if !sleep(ctx, daily) {
+			return
+		}
+	}
+}
+
+// sleep waits for d; false means ctx ended first.
+func sleep(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
 	}
 }

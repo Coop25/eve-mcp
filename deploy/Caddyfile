@@ -1,0 +1,13 @@
+{
+	admin off
+}
+
+# LAN only: this name has a record in the router's local DNS and none in
+# Cloudflare. Caddy replaces any X-Forwarded-For a client sends with the
+# client's real address.
+eve.{$EVE_DOMAIN} {
+	tls {
+		dns cloudflare {env.CF_API_TOKEN}
+	}
+	reverse_proxy 127.0.0.1:8090
+}
