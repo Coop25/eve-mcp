@@ -215,7 +215,7 @@ func TestKills(t *testing.T) {
 	if k := l[0]; k["kind"] != "loss" || k["ship"] != "Guardian" || k["system"] != "Jita" || k["value"] != 230.0 || k["final_blow"] != "Guristas" || k["final_blow_ship"] != "Guardian" || k["attackers"] != 2.0 {
 		t.Errorf("loss %v", k)
 	}
-	if k := l[1]; k["kind"] != "kill" || k["victim"] != "Victim" || fmt.Sprint(k["characters"]) != "[Abe Zed]" || k["ship"] != "type 587" {
+	if k := l[1]; k["kind"] != "kill" || k["victim"] != "Victim" || fmt.Sprint(k["characters"]) != "[Abe Zed]" || k["ship"] != "Rifter" {
 		t.Errorf("kill %v", k)
 	}
 	if s := list(out["lost_ships"]); len(s) != 1 || s[0]["count"] != 1.0 {

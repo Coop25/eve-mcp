@@ -75,6 +75,14 @@ func (f *fakeESI) Public(_ context.Context, method, path string, body, out any) 
 type fakeMarket struct {
 	averages map[int32]float64
 	jita     map[int32]market.Quote
+	adjusted map[int32]float64
+	indices  map[int64]market.CostIndex
+}
+
+func (f *fakeMarket) Adjusted(context.Context) (map[int32]float64, error) { return f.adjusted, nil }
+
+func (f *fakeMarket) CostIndices(context.Context) (map[int64]market.CostIndex, error) {
+	return f.indices, nil
 }
 
 func (f *fakeMarket) Averages(context.Context) (map[int32]float64, error) { return f.averages, nil }
@@ -107,19 +115,21 @@ func seedRef(t *testing.T, st *store.Ref) {
 	skill := func(id int32, name, group string, req map[int32]int) store.RefType {
 		return store.RefType{ID: id, Name: name, GroupName: group, CategoryID: 16, Published: true, RequiredSkills: req}
 	}
-	must(t, st.ReplaceRefData(ctx, "b1", []store.RefType{
+	must(t, st.ReplaceRef(ctx, "b1", store.RefData{Types: []store.RefType{
+		{ID: rifter, Name: "Rifter", CategoryID: 6, Published: true},
 		{ID: guardian, Name: "Guardian", CategoryID: 6, Published: true, RequiredSkills: map[int32]int{amarrCruiser: 5, logiCruisers: 1}},
 		{ID: remoteArmorII, Name: "Large Remote Armor Repairer II", CategoryID: 7, Published: true, RequiredSkills: map[int32]int{gunnery: 2}},
 		skill(amarrCruiser, "Amarr Cruiser", "Spaceship Command", nil),
 		skill(logiCruisers, "Logistics Cruisers", "Spaceship Command", map[int32]int{amarrCruiser: 5}),
 		skill(gunnery, "Gunnery", "Gunnery", nil),
 		skill(smallHybrid, "Small Hybrid Turret", "Gunnery", nil),
-	}, []store.RefSkill{
+	}, Skills: []store.RefSkill{
 		{ID: amarrCruiser, PrimaryAttr: 167, SecondaryAttr: 168, Rank: 5},
 		{ID: logiCruisers, PrimaryAttr: 168, SecondaryAttr: 167, Rank: 6},
 		{ID: gunnery, PrimaryAttr: 167, SecondaryAttr: 168, Rank: 1},
 		{ID: smallHybrid, PrimaryAttr: 167, SecondaryAttr: 168, Rank: 1},
-	}))
+	}, Blueprints: []store.RefBlueprint{{ID: rifterBP, Activity: store.Manufacturing, Seconds: 6000, Materials: map[int32]int64{34: 32000}, Products: []store.RefProduct{{TypeID: rifter, Quantity: 1}}}},
+		Systems: []store.RefSystem{{ID: jitaID, Name: "Jita"}}}))
 }
 
 // seedChar adds a character with skills synced at t0 and attributes 1 h earlier.

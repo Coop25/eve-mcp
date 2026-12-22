@@ -179,7 +179,7 @@ func TestGetFleet_Boss(t *testing.T) {
 	if out["size"] != 2.0 || len(m) != 2 || len(list(out["mine"])) != 1 || list(out["mine"])[0]["boss"] != "Zed" {
 		t.Fatalf("%v", out)
 	}
-	if m[0]["name"] != "Zed" || m[1]["name"] != "Mate" || m[1]["ship"] != "type 587" || m[1]["system"] != "Jita" || m[1]["docked"] != "Moon 4" || m[1]["wing"] != "Wing A" || m[1]["squad"] != "Squad B" || m[0]["wing"] != nil {
+	if m[0]["name"] != "Zed" || m[1]["name"] != "Mate" || m[1]["ship"] != "Rifter" || m[1]["system"] != "Jita" || m[1]["docked"] != "Moon 4" || m[1]["wing"] != "Wing A" || m[1]["squad"] != "Squad B" || m[0]["wing"] != nil {
 		t.Errorf("%v", m)
 	}
 	if s := fmt.Sprint(out["systems"]); s != "[map[count:2 name:Jita]]" {

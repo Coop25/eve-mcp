@@ -45,6 +45,9 @@ type Client struct {
 	averages map[int32]float64
 	avgUntil time.Time
 
+	adjusted hourly[map[int32]float64]
+	indices  hourly[map[int64]CostIndex]
+
 	mu     sync.Mutex
 	quotes map[int32]cachedQuote
 }

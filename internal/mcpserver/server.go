@@ -46,6 +46,8 @@ type ESI interface {
 type Market interface {
 	Averages(ctx context.Context) (map[int32]float64, error)
 	Jita(ctx context.Context, types []int32) (map[int32]market.Quote, error)
+	Adjusted(ctx context.Context) (map[int32]float64, error)
+	CostIndices(ctx context.Context) (map[int64]market.CostIndex, error)
 }
 
 // userESI is ESI for one user.
@@ -81,6 +83,12 @@ type RefData interface {
 	TypeNames(ctx context.Context, ids []int32) (map[int32]string, error)
 	GroupNameOfSkills(ctx context.Context) (map[int32]string, error)
 	RefSkills(ctx context.Context) (map[int32]store.RefSkill, error)
+	Types(ctx context.Context, ids []int32) (map[int32]store.RefType, error)
+	MadeBy(ctx context.Context, products []int32) (map[int32]store.RefBlueprint, error)
+	Blueprints(ctx context.Context, ids []int32) (map[int32]store.RefBlueprint, error)
+	Schematics(ctx context.Context) (map[int32]store.RefSchematic, error)
+	SystemByName(ctx context.Context, name string) (store.RefSystem, bool, error)
+	PlanetNames(ctx context.Context, ids []int64) (map[int64]string, error)
 }
 
 // Exposure decides whether a tool is served (SEC-20).
