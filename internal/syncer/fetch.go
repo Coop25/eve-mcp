@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/sync/errgroup"
@@ -52,6 +53,14 @@ func (f *Fetch) Owner() int64 {
 		return f.Char.CorporationID
 	}
 	return f.Char.ID
+}
+
+// base is what the paths about the Owner begin with.
+func (f *Fetch) base() string {
+	if f.ep.Option == perms.Corporation {
+		return fmt.Sprintf("/corporations/%d", f.Owner())
+	}
+	return fmt.Sprintf("/characters/%d", f.Owner())
 }
 
 // ofCorp is the corporation the data is of: nothing for other data.
@@ -337,23 +346,30 @@ func ofCorporation(all []Endpoint) (s store.Synced) {
 // Applies reports whether an endpoint is for a character at all: its option is
 // on, and the character has a role in its corporation that EVE wants for it.
 func Applies(ctx context.Context, st *store.User, c store.Character, ep Endpoint) bool {
-	if !perms.On(c, ep.Option) {
-		return false
+	return len(Applying(ctx, st, c, []Endpoint{ep})) == 1
+}
+
+// Applying are those of the endpoints that are for a character. It reads the
+// character's roles once at most.
+func Applying(ctx context.Context, st *store.User, c store.Character, all []Endpoint) (out []Endpoint) {
+	roles := sync.OnceValue(func() []string {
+		var r Roles
+		if _, err := st.Document(ctx, c.ID, rolesDoc, &r); err != nil {
+			return nil
+		}
+		return r.Roles
+	})
+	for _, ep := range all {
+		switch {
+		case !perms.On(c, ep.Option):
+		case ep.Option != perms.Corporation, ep.Name == rolesDoc:
+			out = append(out, ep)
+		case c.CorporationID < firstPlayerCorp: // not known yet, or an NPC corporation
+		case len(ep.Roles) == 0, slices.ContainsFunc(ep.Roles, func(want string) bool { return slices.Contains(roles(), want) }):
+			out = append(out, ep)
+		}
 	}
-	if ep.Option != perms.Corporation || ep.Name == rolesDoc {
-		return true
-	}
-	if c.CorporationID < firstPlayerCorp {
-		return false // not known yet, or an NPC corporation
-	}
-	if len(ep.Roles) == 0 {
-		return true
-	}
-	var r Roles
-	if _, err := st.Document(ctx, c.ID, rolesDoc, &r); err != nil {
-		return false
-	}
-	return slices.ContainsFunc(ep.Roles, func(want string) bool { return slices.Contains(r.Roles, want) })
+	return out
 }
 
 // NextDue is when an endpoint is fetched again by itself.

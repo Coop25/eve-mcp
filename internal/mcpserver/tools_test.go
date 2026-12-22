@@ -37,7 +37,7 @@ const (
 
 // fakeESI is EVE as tools see it. Fresh data never arrives in time.
 type fakeESI struct {
-	mu    sync.Mutex // of asked: tools ask for several things at once
+	mu    sync.Mutex
 	asked []string
 	names map[int64]store.Name
 	calls []syncer.Call

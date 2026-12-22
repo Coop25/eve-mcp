@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Coop25/eve-mcp/internal/perms"
 	"github.com/Coop25/eve-mcp/internal/store"
 	"github.com/Coop25/eve-mcp/internal/syncer"
 )
@@ -36,7 +37,9 @@ const (
 	stateDowntime itemState = "downtime"
 	stateLate     itemState = "late"    // should have been fetched, and wasn't tried
 	stateFailing  itemState = "failing" // tried again and again
-	stateBlocked  itemState = "blocked" // EVE needs the player's permission first
+	stateBlocked  itemState = "blocked" // EVE no longer gives it: the player has to authorize again
+	stateAsk      itemState = "ask"     // never had: the player has not given permission yet
+	stateNoRole   itemState = "norole"  // the corporation gave the character no role for it
 )
 
 func (s itemState) tone() string {
@@ -67,7 +70,17 @@ func itemOf(c store.Character, ep syncer.Endpoint, st *store.SyncState, now time
 	due := syncer.NextDue(ep, *st)
 	it := item{Name: ep.Label, Group: ep.Group, State: stateFresh, LastOK: st.LastOK, Next: due}
 	if !syncer.Allowed(c, ep, *st) {
-		it.State = stateBlocked
+		granted := ep.Scope == "" || slices.Contains(c.Scopes, ep.Scope)
+		switch {
+		case c.TokenStatus == store.TokenRevoked:
+			it.State = stateBlocked
+		case !granted && st.LastOK.IsZero():
+			it.State = stateAsk
+		case granted && ep.Option == perms.Corporation: // no permission at EVE changes that
+			it.State = stateNoRole
+		default:
+			it.State = stateBlocked
+		}
 		return it
 	}
 	// since is when newer data should have been here.
@@ -99,16 +112,21 @@ type characterHealth struct {
 	ID    int64
 	Name  string
 	Token string // a store.Token status
+	Lacks bool   // it was not given every permission its options need
 	Items []item
 }
 
-// healthOf judges the kinds of data that are for the character.
-func healthOf(ctx context.Context, st *store.User, c store.Character, name string, states []store.SyncState, now time.Time) characterHealth {
-	h := characterHealth{ID: c.ID, Name: name, Token: c.TokenStatus}
-	for _, ep := range syncer.Endpoints {
-		if !syncer.Applies(ctx, st, c, ep) {
-			continue
+// healthOf judges those of the endpoints that are for the character.
+func healthOf(ctx context.Context, st *store.User, c store.Character, all []syncer.Endpoint, name string, states []store.SyncState, now time.Time) characterHealth {
+	h := characterHealth{ID: c.ID, Name: name, Token: c.TokenStatus, Lacks: len(perms.Missing(c)) > 0}
+	// What was never tried may be new since an update, or since an option was
+	// turned on. It is late only if the syncer has done nothing since.
+	for _, s := range states {
+		if s.LastOK.After(c.AddedAt) {
+			c.AddedAt = s.LastOK
 		}
+	}
+	for _, ep := range syncer.Applying(ctx, st, c, all) {
 		var state *store.SyncState
 		if i := slices.IndexFunc(states, func(s store.SyncState) bool { return s.Endpoint == ep.Name }); i >= 0 {
 			state = &states[i]
@@ -131,20 +149,104 @@ func (h characterHealth) in(states ...itemState) (names []string) {
 // verdict is a short judgement with a tone: good, wait, warn or bad.
 type verdict struct{ Tone, Text string }
 
+// tally counts items by what matters to people. Those a character has no
+// permission or role for are in neither bad nor all.
+type tally struct{ bad, all, first, down, ask int }
+
+func (t *tally) add(items []item) {
+	for _, it := range items {
+		switch it.State {
+		case stateAsk:
+			t.ask++
+			continue
+		case stateNoRole:
+			continue
+		case stateLate, stateFailing, stateBlocked:
+			t.bad++
+		case stateFirst:
+			t.first++
+		case stateDowntime:
+			t.down++
+		}
+		t.all++
+	}
+}
+
+// group is the items under one heading.
+type group struct {
+	verdict
+	Name  string
+	Items []item
+	Open  bool
+}
+
+// Groups are the character's items by heading, what is wrong first. Those that
+// only lack permission are left out: Asked has them.
+func (h characterHealth) Groups() (out []group) {
+	for _, it := range h.Items {
+		if it.State == stateAsk {
+			continue
+		}
+		i := slices.IndexFunc(out, func(g group) bool { return g.Name == it.Group })
+		if i < 0 {
+			i = len(out)
+			out = append(out, group{Name: it.Group})
+		}
+		out[i].Items = append(out[i].Items, it)
+	}
+	for i := range out {
+		g := &out[i]
+		bad := func(it item) int {
+			if tone := it.State.tone(); tone == "bad" || tone == "warn" {
+				return 0
+			}
+			return 1
+		}
+		slices.SortStableFunc(g.Items, func(a, b item) int { return bad(a) - bad(b) })
+		var t tally
+		t.add(g.Items)
+		switch {
+		case h.Token == store.TokenRevoked: // said once above; a list of everything adds nothing
+			g.verdict = verdict{"bad", "Stopped"}
+			continue
+		case t.all == 0:
+			g.verdict = verdict{"wait", "Needs a role in the corporation"}
+		case t.bad == t.all:
+			g.verdict = verdict{"bad", "Out of date"}
+		case t.bad > 0:
+			g.verdict = verdict{"warn", fmt.Sprintf("%d of %d out of date", t.bad, t.all)}
+		case t.first > 0:
+			g.verdict = verdict{"wait", "Being fetched for the first time"}
+		case t.down > 0:
+			g.verdict = verdict{"wait", "Waiting for EVE's daily downtime to end"}
+		default:
+			g.verdict = verdict{"good", "Up to date"}
+		}
+		g.Open = t.bad > 0
+	}
+	return out
+}
+
+// Asked names the kinds of data that wait for the player's permission.
+func (h characterHealth) Asked() []string { return h.in(stateAsk) }
+
 // Summary says in a few words how all of the character's data is.
 func (h characterHealth) Summary() verdict {
-	n := len(h.in(stateLate, stateFailing, stateBlocked))
+	var t tally
+	t.add(h.Items)
 	switch {
 	case h.Token == store.TokenRevoked:
 		return verdict{"bad", "Updates have stopped"}
-	case n > 0 && n == len(h.Items):
+	case t.bad > 0 && t.bad == t.all:
 		return verdict{"bad", "All data is out of date"}
-	case n > 0:
-		return verdict{"warn", fmt.Sprintf("%d of %d kinds of data out of date", n, len(h.Items))}
-	case len(h.in(stateFirst)) > 0:
+	case t.bad > 0:
+		return verdict{"warn", fmt.Sprintf("%d of %d kinds of data out of date", t.bad, t.all)}
+	case t.first > 0:
 		return verdict{"wait", "Being fetched for the first time"}
-	case len(h.in(stateDowntime)) > 0:
+	case t.down > 0:
 		return verdict{"wait", "Waiting for EVE's daily downtime to end"}
+	case t.ask > 0:
+		return verdict{"wait", "Up to date; more data needs your permission"}
 	}
 	return verdict{"good", "All data is up to date"}
 }
@@ -154,24 +256,23 @@ func (h characterHealth) Open() bool { return h.Summary().Tone != "good" }
 
 // verdictOf answers whether a user's data is up to date.
 func verdictOf(chars []characterHealth) verdict {
-	bad, all, first, down := 0, 0, 0, 0
+	var t tally
 	for _, h := range chars {
-		all += len(h.Items)
-		bad += len(h.in(stateLate, stateFailing, stateBlocked))
-		first += len(h.in(stateFirst))
-		down += len(h.in(stateDowntime))
+		t.add(h.Items)
 	}
 	switch {
 	case len(chars) == 0:
 		return verdict{"wait", "No characters yet"}
-	case bad > 0 && bad == all:
+	case t.bad > 0 && t.bad == t.all:
 		return verdict{"bad", "Your data is out of date"}
-	case bad > 0:
+	case t.bad > 0:
 		return verdict{"warn", "Some of your data is out of date"}
-	case first > 0:
+	case t.first > 0:
 		return verdict{"wait", "Your data is being fetched for the first time"}
-	case down > 0:
+	case t.down > 0:
 		return verdict{"wait", "Waiting for EVE's daily downtime to end"}
+	case t.ask > 0:
+		return verdict{"wait", "Your data is up to date, and more can be added"}
 	}
 	return verdict{"good", "Your data is up to date"}
 }
@@ -181,7 +282,7 @@ func verdictOf(chars []characterHealth) verdict {
 type todo struct {
 	Tone, Text, Detail string
 	Action             string
-	ID                 int64     // the character to sync
+	ID                 int64     // the character to authorize or sync
 	Next               time.Time // when it is tried again by itself
 }
 
@@ -196,13 +297,20 @@ func todosOf(chars []characterHealth, connected bool) []todo {
 		again := "Choose this character on EVE's page."
 		switch {
 		case h.Token == store.TokenRevoked:
-			authorize = append(authorize, todo{Tone: "bad", Action: "authorize", Text: h.Name + " has to be authorized again",
+			authorize = append(authorize, todo{Tone: "bad", Action: "authorize", ID: h.ID, Text: h.Name + " has to be authorized again",
 				Detail: "EVE no longer accepts the permission it had, so its data stays as it is. " + again})
 		case len(blocked) > 0:
-			authorize = append(authorize, todo{Tone: "bad", Action: "authorize", Text: h.Name + " has to be authorized again",
+			authorize = append(authorize, todo{Tone: "bad", Action: "authorize", ID: h.ID, Text: h.Name + " has to be authorized again",
 				Detail: "EVE does not give permission for: " + listed(blocked) + ". " + again})
+		case h.Lacks:
+			detail := "Something you turned on for it only works with your permission. "
+			if ask := h.Asked(); len(ask) > 0 {
+				detail = "This server can keep more for you now, once you allow it: " + listed(ask) + ". "
+			}
+			authorize = append(authorize, todo{Tone: "wait", Action: "authorize", ID: h.ID, Text: h.Name + " needs your permission for more",
+				Detail: detail + "Everything it already may do goes on. " + again})
 		case h.Token != store.TokenOK:
-			authorize = append(authorize, todo{Tone: "warn", Action: "authorize", Text: h.Name + " is missing some permissions",
+			authorize = append(authorize, todo{Tone: "warn", Action: "authorize", ID: h.ID, Text: h.Name + " is missing some permissions",
 				Detail: "What is shown here is not affected. Authorize it again to give them. " + again})
 		}
 		if len(late) > 0 {

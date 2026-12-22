@@ -142,7 +142,7 @@ func (d *deps) corpMembers(ctx context.Context, in corpMembersIn) (corpMembersOu
 		return cmp.Or(bySeen, cmp.Compare(a.Name, b.Name))
 	})
 	out.Matching = len(out.List)
-	out.List, out.Omitted = corpCut(out.List, corpRows(in.Limit))
+	out.List, out.Omitted = capped(out.List, corpRows(in.Limit))
 	out.corpHead, err = v.finish(ctx)
 	return out, err
 }
@@ -235,7 +235,7 @@ func (d *deps) corpKills(ctx context.Context, in corpKillsIn) (corpKillsOut, err
 			continue
 		}
 		row := corpKillOut{Time: rfc3339(k.Time), Kind: "kill", Ship: typeName(k.Victim.ShipTypeID), Victim: name(k.Victim.CharacterID), VictimCorp: name(k.Victim.CorporationID),
-			System: name(k.SystemID), Value: corpISK(prices[k.Victim.ShipTypeID] + corpItemsValue(k.Victim.Items, prices)), Attackers: k.AttackerCount}
+			System: name(k.SystemID), Value: isk(prices[k.Victim.ShipTypeID] + corpItemsValue(k.Victim.Items, prices)), Attackers: k.AttackerCount}
 		if loss {
 			row.Kind = "loss"
 		}
@@ -271,9 +271,9 @@ func (d *deps) corpKills(ctx context.Context, in corpKillsIn) (corpKillsOut, err
 	slices.SortFunc(out.Ships, func(a, b corpShipOut) int {
 		return cmp.Or(cmp.Compare(b.Kills+b.Losses, a.Kills+a.Losses), cmp.Compare(a.Ship, b.Ship))
 	})
-	out.Ships, _ = corpCut(out.Ships, corpMaxShips)
-	out.List, out.Omitted = corpCut(out.List, corpRows(in.Limit))
-	out.Destroyed, out.Lost = corpISK(out.Destroyed), corpISK(out.Lost)
+	out.Ships, _ = capped(out.Ships, corpMaxShips)
+	out.List, out.Omitted = capped(out.List, corpRows(in.Limit))
+	out.Destroyed, out.Lost = isk(out.Destroyed), isk(out.Lost)
 	out.corpHead, err = v.finish(ctx)
 	return out, err
 }

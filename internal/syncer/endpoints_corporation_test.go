@@ -64,23 +64,6 @@ func (f *fixture) fetchOK(endpoint string) {
 	}
 }
 
-func stored[T any](f *fixture, name string) (v T) {
-	f.t.Helper()
-	if _, err := f.st.Document(ctx, 7, name, &v); err != nil {
-		f.t.Fatalf("%s: %v", name, err)
-	}
-	return v
-}
-
-func (f *fixture) records(kind string) []store.Record {
-	f.t.Helper()
-	l, err := f.st.Records(ctx, 7, kind, time.Time{}, 0)
-	if err != nil {
-		f.t.Fatal(err)
-	}
-	return l
-}
-
 func TestCorporationEndpoints_AllBelongToTheOption(t *testing.T) {
 	kinds := map[string]bool{}
 	for _, ep := range corporationEndpoints {
@@ -174,7 +157,7 @@ func TestCorpJournal_DivisionsDoNotCollide(t *testing.T) {
 	if len(*asked) != 8 || len(one) != 2 || len(two) != 1 {
 		t.Fatalf("asked %v, %d and %d entries", *asked, len(one), len(two))
 	}
-	var a, b esidata.CorpJournalEntry
+	var a, b esidata.JournalEntry
 	if err := errors.Join(json.Unmarshal(one[0].Body, &a), json.Unmarshal(two[0].Body, &b)); err != nil || a.Amount != -3 || b.Amount != 3 || a.FirstPartyID != testCorp {
 		t.Errorf("%+v %+v %v", a, b, err)
 	}
@@ -227,10 +210,10 @@ func TestCorpAssets_NamesOfWhatHoldsThings(t *testing.T) {
 			{"item_id":2,"type_id":17366,"location_id":1,"location_flag":"CorpSAG2","location_type":"item","quantity":1,"is_singleton":true},
 			{"item_id":3,"type_id":34,"location_id":2,"location_flag":"Unlocked","location_type":"item","quantity":500,"is_singleton":false},
 			{"item_id":4,"type_id":587,"location_id":1,"location_flag":"CorpSAG1","location_type":"item","quantity":1,"is_singleton":true}]`,
-		"/corporations/98000009/assets/names [2]": `[{"item_id":2,"name":"Ore box"}]`,
+		"/corporations/98000009/assets/names [1,2]": `[{"item_id":2,"name":"Ore box"}]`,
 	})
 	f.fetchOK("corp_assets")
-	if v := stored[esidata.CorpAssets](f, "corp_assets"); len(v.Items) != 4 || v.Items[2].Quantity != 500 || len(v.Names) != 1 || v.Names[2] != "Ore box" {
+	if v := document[esidata.Assets](f, "corp_assets"); len(v.Items) != 4 || v.Items[2].Quantity != 500 || len(v.Names) != 1 || v.Names[2] != "Ore box" {
 		t.Errorf("%+v", v)
 	}
 }
@@ -250,17 +233,17 @@ func TestCorpContracts_ItemsOnce(t *testing.T) {
 	if want := []string{path, path + "/4/items", path + "/3/items", path + "/1/items"}; !slices.Equal(*asked, want) {
 		t.Errorf("asked %v, want %v", *asked, want)
 	}
-	if l := f.records("corp_contract_items"); len(l) != 2 {
+	if l := f.records("corp_contract_items"); len(l) != 3 {
 		t.Errorf("%d contracts with items", len(l))
 	}
 	*asked, answers[path] = nil, list("finished")
 	f.advance(time.Hour)
 	f.fetchOK("corp_contracts")
-	if want := []string{path, path + "/4/items"}; !slices.Equal(*asked, want) {
+	if want := []string{path}; !slices.Equal(*asked, want) {
 		t.Errorf("then asked %v, want %v", *asked, want)
 	}
 	r, err := f.st.Record(ctx, 7, "corp_contracts", 1)
-	var c esidata.CorpContract
+	var c esidata.Contract
 	if err = errors.Join(err, json.Unmarshal(r.Body, &c)); err != nil || c.Status != "finished" || len(f.records("corp_contracts")) != 4 {
 		t.Errorf("%+v %v", c, err)
 	}
@@ -315,7 +298,7 @@ func TestCorpMembers_NotWhereTheyAre(t *testing.T) {
 	f := setup(t)
 	f.corp(map[string]string{"/corporations/98000009/membertracking": `[{"character_id":5,"location_id":30000142,"base_id":60003760,"ship_type_id":587,"logon_date":"2026-12-20T00:00:00Z","logoff_date":"2026-12-20T01:00:00Z"}]`})
 	f.fetchOK("corp_member_tracking")
-	b, _ := json.Marshal(stored[any](f, "corp_member_tracking"))
+	b, _ := json.Marshal(document[any](f, "corp_member_tracking"))
 	if s := string(b); !strings.Contains(s, "2026-12-20T01:00:00Z") || strings.Contains(s, "30000142") || strings.Contains(s, "587") || strings.Contains(s, "60003760") {
 		t.Errorf("stored %s", s)
 	}
@@ -363,7 +346,7 @@ func TestCorpExtractions_MoonsAskedOnce(t *testing.T) {
 		f.fetchOK("corp_extractions")
 		f.advance(2 * time.Hour)
 	}
-	if v := stored[[]esidata.CorpExtraction](f, "corp_extractions"); len(v) != 1 || v[0].Moon != "Somewhere III - Moon 1" || len(*asked) != 3 {
+	if v := document[[]esidata.CorpExtraction](f, "corp_extractions"); len(v) != 1 || v[0].Moon != "Somewhere III - Moon 1" || len(*asked) != 3 {
 		t.Errorf("%+v, asked %v", v, *asked)
 	}
 }
@@ -385,13 +368,13 @@ func TestCorpStructures_Details(t *testing.T) {
 	f.fetchOK("corp_starbases")
 	f.fetchOK("corp_skyhooks")
 	f.fetchOK("corp_sov_hubs")
-	if v := stored[[]esidata.CorpStarbase](f, "corp_starbases"); len(v) != 2 || len(v[0].Fuels) != 1 || v[1].Fuels != nil || v[0].Moon != "" {
+	if v := document[[]esidata.CorpStarbase](f, "corp_starbases"); len(v) != 2 || len(v[0].Fuels) != 1 || v[1].Fuels != nil || v[0].Moon != "" {
 		t.Errorf("%+v", v)
 	}
-	if v := stored[[]esidata.CorpSkyhook](f, "corp_skyhooks"); len(v) != 1 || !v[0].Active || v[0].Planet != "Somewhere III" || v[0].Reagents[0].Unsecured != 6 {
+	if v := document[[]esidata.CorpSkyhook](f, "corp_skyhooks"); len(v) != 1 || !v[0].Active || v[0].Planet != "Somewhere III" || v[0].Reagents[0].Unsecured != 6 {
 		t.Errorf("%+v", v)
 	}
-	if v := stored[[]esidata.CorpSovHub](f, "corp_sov_hubs"); len(v) != 1 || v[0].ReagentBay.Reagents[0].PerHour != 10 {
+	if v := document[[]esidata.CorpSovHub](f, "corp_sov_hubs"); len(v) != 1 || v[0].ReagentBay.Reagents[0].PerHour != 10 {
 		t.Errorf("%+v", v)
 	}
 }
@@ -406,7 +389,7 @@ func TestCorpProjects_FollowsTheCursor(t *testing.T) {
 		path + "c":     `{"projects":[]}`,
 	})
 	f.fetchOK("corp_projects")
-	if v := stored[[]esidata.CorpProject](f, "corp_projects"); len(v) != 2 || v[1].ID != "3" || v[0].Progress.Desired != 2 {
+	if v := document[[]esidata.CorpProject](f, "corp_projects"); len(v) != 2 || v[1].ID != "3" || v[0].Progress.Desired != 2 {
 		t.Errorf("%+v", v)
 	}
 }

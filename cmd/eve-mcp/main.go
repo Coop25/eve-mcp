@@ -25,6 +25,7 @@ import (
 	"github.com/Coop25/eve-mcp/internal/market"
 	"github.com/Coop25/eve-mcp/internal/mcpserver"
 	"github.com/Coop25/eve-mcp/internal/oauth"
+	"github.com/Coop25/eve-mcp/internal/perms"
 	"github.com/Coop25/eve-mcp/internal/refdata"
 	"github.com/Coop25/eve-mcp/internal/security"
 	"github.com/Coop25/eve-mcp/internal/sso"
@@ -47,7 +48,7 @@ func main() {
 	defer stop()
 	if len(os.Args) > 1 {
 		stop() // a command simply ends on Ctrl+C
-		err := errors.New("usage: eve-mcp [local-access [off] | cut-off | backup | backup-stored | restore]")
+		err := errors.New("usage: eve-mcp [local-access [off] | cut-off | backup | backup-stored | restore | scopes]")
 		switch os.Args[1] {
 		case "local-access":
 			err = localAccess(os.Args[2:], os.Getenv, os.Stdout)
@@ -57,6 +58,8 @@ func main() {
 			err = backup(context.Background(), os.Args[2:], os.Getenv, os.Stdout)
 		case "backup-stored":
 			err = backupStored(context.Background(), os.Args[2:], os.Getenv)
+		case "scopes": // to tick at developers.eveonline.com
+			err = perms.Print(os.Stdout)
 		case "restore":
 			err = restore(context.Background(), os.Args[2:], os.Getenv, os.Stdin, os.Stdout)
 		}
@@ -143,6 +146,8 @@ func serve(ctx context.Context, cfg config.Config, o options) error {
 	}
 	eveAPI := esi.NewClient(o.esiBase, config.UserAgent(), nil)
 	worker := syncer.New(users, eveAPI, source, time.Now, logf)
+	prices := market.New(eveAPI, time.Now)
+	worker.Prices, worker.Types = prices, ref
 
 	o.discord.ClientID, o.discord.ClientSecret = cfg.DiscordClientID, cfg.DiscordClientSecret
 	panelDeps := web.Deps{
@@ -157,7 +162,7 @@ func serve(ctx context.Context, cfg config.Config, o options) error {
 		return err
 	}
 	publicSec := mcpserver.Security{Users: users, Resource: resource, Bans: bans, Audit: audit, Log: log, Now: time.Now}
-	public := mcpserver.PublicMux(mcpserver.Handler(ref, worker, market.New(eveAPI, time.Now), publicSec), publicSec)
+	public := mcpserver.PublicMux(mcpserver.Handler(ref, worker, prices, publicSec), publicSec)
 
 	panelLn, err := net.Listen("tcp", cfg.PanelListenAddr)
 	if err != nil {

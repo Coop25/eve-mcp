@@ -362,7 +362,7 @@ func TestPost_CrossOriginRejected(t *testing.T) {
 	f := setup(t)
 	f.Character(f.Admin, 7, "Zed")
 	for _, bad := range []string{"https://evil.example", "null", "", "http://" + panelHost, origin + ".evil.example"} {
-		for _, path := range []string{"/characters/add", "/characters/7/remove", "/oauth/authorize", "/connections/x/disconnect", "/admin/disconnect", "/bans/remove", "/admin/users", "/admin/users/" + f.A.ID + "/remove", "/admin/cut-off"} {
+		for _, path := range []string{"/characters/add", "/characters/7/remove", "/characters/7/options", "/characters/7/authorize", "/oauth/authorize", "/connections/x/disconnect", "/admin/disconnect", "/bans/remove", "/admin/users", "/admin/users/" + f.A.ID + "/remove", "/admin/cut-off"} {
 			r := newRequest("POST", path, nil)
 			r.Header.Del("Origin")
 			if bad != "" {
@@ -498,6 +498,7 @@ func TestPanelActions_AlertedAndAudited(t *testing.T) {
 		{"mcp_disconnected", "Bert", func() *httptest.ResponseRecorder { return f.post(bert + "/disconnect") }},
 		{"mcp_disconnected_all", "", func() *httptest.ResponseRecorder { return f.post("/admin/disconnect") }},
 		{"character_added", "Test Pilot", func() *httptest.ResponseRecorder { return f.callback(state, cookie) }},
+		{"character_options", "Old Pilot; on: Location", func() *httptest.ResponseRecorder { return f.choose(8, perms.Location) }},
 		{"character_removed", "Old Pilot", func() *httptest.ResponseRecorder { return f.post("/characters/8/remove") }},
 		{"ip_unbanned", "203.0.113.9", func() *httptest.ResponseRecorder { return f.post("/bans/remove", "addr", "203.0.113.9") }},
 		{"user_added", "Cleo", func() *httptest.ResponseRecorder {
@@ -761,7 +762,7 @@ func TestLocalDoor_Limits(t *testing.T) {
 	f := setupPanel(t, true)
 	f.Character(f.Admin, 7, "Zed")
 	bert := "/admin/users/" + f.B.ID
-	for _, p := range []string{"/oauth/authorize", "/oauth/token", "/oauth/revoke", "/characters/add", "/admin/users", bert + "/edit", bert + "/remove"} {
+	for _, p := range []string{"/oauth/authorize", "/oauth/token", "/oauth/revoke", "/characters/add", "/characters/7/authorize", "/admin/users", bert + "/edit", bert + "/remove"} {
 		w := f.post(p, "confirm", "Bert", "name", "New", "discord_id", "1009")
 		if w.Code != 404 && w.Code != 405 {
 			t.Errorf("%s: %d", p, w.Code)
@@ -775,7 +776,7 @@ func TestLocalDoor_Limits(t *testing.T) {
 	}
 	for _, p := range []string{"/", "/connect", "/admin"} {
 		b := f.get(p).Body.String()
-		for _, action := range []string{"/characters/add", `action="/admin/users"`, "/edit", "/admin/users/" + f.B.ID + "/remove"} {
+		for _, action := range []string{"/characters/add", "/authorize", `action="/admin/users"`, "/edit", "/admin/users/" + f.B.ID + "/remove"} {
 			if strings.Contains(b, action) {
 				t.Errorf("%s offers %s, which does not work", p, action)
 			}

@@ -27,8 +27,6 @@ const (
 	// tokens in 15 minutes, 2 a page.
 	corpKillPages   = 5
 	corpCursorPages = 10
-	corpNamesAtOnce = 200
-	officeType      = 27
 )
 
 // corpRoles are roles of which one is enough. A director can do everything.
@@ -49,15 +47,15 @@ var corporationEndpoints = []Endpoint{
 	corpEndpoint("corp_shareholders", "Shareholders", 24*time.Hour, "esi-wallet.read_corporation_wallets.v1", corpRoles(),
 		pagedDoc[esidata.CorpShareholder]("/corporations/%d/shareholders")),
 
-	corpEndpoint("corp_assets", "Corporation assets", 6*time.Hour, "esi-assets.read_corporation_assets.v1", corpRoles(), corpAssets),
+	corpEndpoint("corp_assets", "Corporation assets", 6*time.Hour, "esi-assets.read_corporation_assets.v1", corpRoles(), fetchAssets),
 	corpEndpoint("corp_container_logs", "Container logs", 2*time.Hour, "esi-corporations.read_container_logs.v1", corpRoles(),
 		history("/corporations/%d/containers/logs", "corp_container_logs", func(e esidata.CorpContainerLog) (int64, time.Time) { return corpHash(e), e.Time }), "corp_container_logs"),
 
 	corpEndpoint("corp_orders", "Corporation market orders", 30*time.Minute, "esi-markets.read_corporation_orders.v1", corpRoles("Accountant", "Trader"),
 		pagedDoc[esidata.CorpOrder]("/corporations/%d/orders")),
 	corpEndpoint("corp_order_history", "Corporation order history", 6*time.Hour, "esi-markets.read_corporation_orders.v1", corpRoles("Accountant", "Trader"),
-		history("/corporations/%d/orders/history", "corp_order_history", func(e esidata.CorpOrder) (int64, time.Time) { return e.ID, e.Issued }), "corp_order_history"),
-	corpEndpoint("corp_contracts", "Corporation contracts", 30*time.Minute, "esi-contracts.read_corporation_contracts.v1", nil, corpContracts,
+		corpOrderHistory, "corp_order_history"),
+	corpEndpoint("corp_contracts", "Corporation contracts", 30*time.Minute, "esi-contracts.read_corporation_contracts.v1", nil, fetchContracts,
 		"corp_contracts", "corp_contract_items"),
 
 	corpEndpoint("corp_jobs", "Corporation industry jobs", 30*time.Minute, "esi-industry.read_corporation_jobs.v1", corpRoles("Factory_Manager"),
@@ -171,138 +169,30 @@ func eachDivision(fetch func(ctx context.Context, f *Fetch, division int) (esi.M
 }
 
 func corpJournal(ctx context.Context, f *Fetch, division int) (esi.Meta, error) {
-	list, meta, err := Pages[esidata.CorpJournalEntry](ctx, f, fmt.Sprintf("/corporations/%d/wallets/%d/journal", f.Owner(), division))
+	list, meta, err := Pages[esidata.JournalEntry](ctx, f, fmt.Sprintf("/corporations/%d/wallets/%d/journal", f.Owner(), division))
 	if err != nil {
 		return meta, err
 	}
-	records, err := recordsOf(list, func(e esidata.CorpJournalEntry) (int64, time.Time) { return e.ID, e.Date })
+	records, err := recordsOf(list, func(e esidata.JournalEntry) (int64, time.Time) { return e.ID, e.Date })
 	if err != nil {
 		return meta, err
 	}
 	return meta, f.Record(ctx, f.ep.Kinds[division-1], records)
 }
 
-// corpTransactions goes back until it meets what is stored. It stores all at
-// the end, so that a failure leaves no gap.
-func corpTransactions(ctx context.Context, f *Fetch, division int) (meta esi.Meta, err error) {
-	kind := f.ep.Kinds[division-1]
-	path := fmt.Sprintf("/corporations/%d/wallets/%d/transactions", f.Owner(), division)
-	var all []store.Record
-	for i := range corpCursorPages {
-		var list []esidata.CorpTransaction
-		m, err := f.Get(ctx, path, &list)
-		if err != nil {
-			return m, err
-		}
-		if i == 0 {
-			meta = m
-		}
-		if len(list) == 0 {
-			break
-		}
-		records, err := recordsOf(list, func(e esidata.CorpTransaction) (int64, time.Time) { return e.ID, e.Date })
-		if err != nil {
-			return meta, err
-		}
-		all = append(all, records...)
-		ids := make([]int64, len(list))
-		for i, e := range list {
-			ids[i] = e.ID
-		}
-		fresh, err := corpUnknown(ctx, f, kind, ids, len(ids))
-		if err != nil {
-			return meta, err
-		}
-		if len(fresh) < len(ids) {
-			break
-		}
-		path = fmt.Sprintf("/corporations/%d/wallets/%d/transactions?from_id=%d", f.Owner(), division, slices.Min(ids))
-	}
-	return meta, f.Record(ctx, kind, all)
+func corpTransactions(ctx context.Context, f *Fetch, division int) (esi.Meta, error) {
+	return walkTransactions(ctx, f, fmt.Sprintf("/corporations/%d/wallets/%d/transactions", f.Owner(), division), f.ep.Kinds[division-1])
 }
 
-func corpAssets(ctx context.Context, f *Fetch) (esi.Meta, error) {
-	items, meta, err := Pages[esidata.CorpAsset](ctx, f, fmt.Sprintf("/corporations/%d/assets", f.Owner()))
-	if err != nil {
-		return meta, err
-	}
-	meta.ETag = ""
-	out := esidata.CorpAssets{Items: items, Names: map[int64]string{}}
-	holds := map[int64]bool{}
-	for _, a := range items {
-		holds[a.LocationID] = true
-	}
-	var named []int64 // ships and containers with something in them
-	for _, a := range items {
-		if a.Singleton && a.TypeID != officeType && holds[a.ItemID] {
-			named = append(named, a.ItemID)
+// corpOrderHistory is fetchOrderHistory for the corporation's orders.
+func corpOrderHistory(ctx context.Context, f *Fetch) (esi.Meta, error) {
+	return history("/corporations/%d/orders/history", "corp_order_history", func(o esidata.CorpOrder) (int64, time.Time) {
+		ended := o.Issued.AddDate(0, 0, o.Duration)
+		if ended.After(f.Now) {
+			ended = f.Now
 		}
-	}
-	slices.Sort(named)
-	for ids := range slices.Chunk(slices.Compact(named), corpNamesAtOnce) {
-		var names []esidata.CorpItemName
-		_, err := f.Post(ctx, fmt.Sprintf("/corporations/%d/assets/names", f.Owner()), ids, &names)
-		var se *esi.StatusError
-		if errors.As(err, &se) && se.Status < 500 {
-			continue // the assets are worth more than names
-		}
-		if err != nil {
-			return meta, err
-		}
-		for _, n := range names {
-			if n.Name != "" && n.Name != "None" {
-				out.Names[n.ItemID] = n.Name
-			}
-		}
-	}
-	return meta, f.Put(ctx, out)
-}
-
-// corpContracts keeps every contract, and what is in it, which is asked for
-// once.
-func corpContracts(ctx context.Context, f *Fetch) (esi.Meta, error) {
-	list, meta, err := Pages[esidata.CorpContract](ctx, f, fmt.Sprintf("/corporations/%d/contracts", f.Owner()))
-	if err != nil {
-		return meta, err
-	}
-	meta.ETag = ""
-	records, err := recordsOf(list, func(c esidata.CorpContract) (int64, time.Time) { return c.ID, c.Issued })
-	if err != nil {
-		return meta, err
-	}
-	if err := f.Record(ctx, "corp_contracts", records); err != nil {
-		return meta, err
-	}
-	issued := map[int64]time.Time{}
-	var ids []int64
-	for _, c := range list {
-		if (c.Type == "item_exchange" || c.Type == "auction") && c.Status != "deleted" {
-			issued[c.ID] = c.Issued
-			ids = append(ids, c.ID)
-		}
-	}
-	slices.SortFunc(ids, func(a, b int64) int { return issued[b].Compare(issued[a]) })
-	if ids, err = corpUnknown(ctx, f, "corp_contract_items", slices.Compact(ids), corpDetails); err != nil {
-		return meta, err
-	}
-	for _, id := range ids {
-		items := []esidata.CorpContractItem{}
-		_, err := f.Get(ctx, fmt.Sprintf("/corporations/%d/contracts/%d/items", f.Owner(), id), &items)
-		var se *esi.StatusError
-		if gone := errors.As(err, &se) && se.Status == http.StatusNotFound; corpSkips(err) && !gone {
-			continue
-		} else if err != nil && !gone {
-			return meta, err
-		}
-		b, err := json.Marshal(items)
-		if err != nil {
-			return meta, err
-		}
-		if err := f.Record(ctx, "corp_contract_items", []store.Record{{ID: id, At: issued[id], Body: b}}); err != nil {
-			return meta, err
-		}
-	}
-	return meta, nil
+		return o.ID, ended
+	})(ctx, f)
 }
 
 // corpCelestials are the names of moons or planets. EVE's list of names does

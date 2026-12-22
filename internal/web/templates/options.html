@@ -1,0 +1,34 @@
+{{define "option"}}<li>
+<input type="checkbox" id="{{.Value}}" name="option" value="{{.Value}}"{{if .On}} checked{{end}}{{if .Off}} disabled{{end}} aria-describedby="{{.Value}}-text">
+<div>
+<label for="{{.Value}}">{{.Name}}</label>
+<div id="{{.Value}}-text">
+<p>{{.Opens}}</p>
+<p class="dim">{{.Risk}}</p>
+{{if and .On .Lacks}}<p class="state">{{template "mark" "wait"}}On, but EVE still needs your permission</p>{{end}}
+</div>
+</div>
+</li>
+{{end}}
+{{define "content"}}
+<p class="up"><a href="/">Back to the overview</a></p>
+<h1>Options of {{.Name}}</h1>
+<p class="sub">These are for {{.Name}} only. Everything else about it, such as skills, assets, wallet and industry, is always read.</p>
+{{if .Local}}<p class="hint">What is greyed out can only be turned on at the panel's normal address, because EVE has to give permission first. Everything can be turned off here.</p>{{end}}
+<form class="options" method="post" action="/characters/{{.ID}}/options">
+<input type="hidden" name="form" value="options">
+<fieldset>
+<legend>Reading</legend>
+<ul>{{range .Reading}}{{template "option" (option . $.Local)}}{{end}}</ul>
+</fieldset>
+<fieldset>
+<legend>Acting in the game</legend>
+<p class="hint">Three things run at once, because they change little: setting waypoints, opening windows and saving a fitting. Everything else waits. A program can only put down what it would do, and nothing happens until you approve it on this website. After an hour without an answer it is dropped.</p>
+<ul>{{range .Acts}}{{template "option" (option . $.Local)}}{{end}}</ul>
+</fieldset>
+<p class="caution">{{template "mark" "warn"}}<span>Turning something off deletes what was stored because of it, as soon as you save.</span></p>
+{{if not .Local}}<p class="hint">If EVE has to give permission for something you turn on, its sign-in page opens after saving. Choose {{.Name}} there. If EVE shows an error about scopes instead, the admin has to add permissions to this server's application at EVE first.</p>{{end}}
+<button class="main">Save</button>
+</form>
+{{if and .Lacks (not .Local)}}<form class="line" method="post" action="/characters/{{.ID}}/authorize"><p>Something that is on still needs your permission at EVE.</p><button>Authorize again</button></form>{{end}}
+{{end}}

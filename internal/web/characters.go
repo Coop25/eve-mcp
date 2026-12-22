@@ -23,14 +23,17 @@ const (
 	revokeTimeout = 10 * time.Second
 	syncTimeout   = 2 * time.Minute
 	syncWait      = 3 * time.Second
+
+	unknownScopeText = "This server asked EVE for permissions that its application at EVE does not have yet. The admin has to add them at developers.eveonline.com. The README has the whole list, and so does the command “eve-mcp scopes”. After that, try again."
 )
 
 // eveState ties a sign-in at EVE to the panel session that started it: the
-// character goes to whoever asked for it, or to nobody.
-func eveState(random, session string) string {
+// character goes to whoever asked for it, or to nobody. what is a random value,
+// followed by the character's ID if the sign-in is for a certain one.
+func eveState(what, session string) string {
 	m := hmac.New(sha256.New, []byte(session))
-	m.Write([]byte("eve sign-in " + random))
-	return random + "." + hex.EncodeToString(m.Sum(nil))
+	m.Write([]byte("eve sign-in " + what))
+	return what + "." + hex.EncodeToString(m.Sum(nil))
 }
 
 type characterCard struct {
@@ -48,6 +51,7 @@ type overviewData struct {
 	Verdict  verdict
 	Updated  time.Time // the newest data there is
 	Todos    []todo
+	Lacking  bool // a character has not been given every permission
 	Cards    []characterCard
 	Client   store.Connection // the one used last
 	Programs int
@@ -78,6 +82,7 @@ func (s *userPages) overview(w http.ResponseWriter, r *http.Request, sp *account
 			return
 		}
 		d.Cards, health = append(d.Cards, card), append(health, card.characterHealth)
+		d.Lacking = d.Lacking || card.Lacks
 		for _, it := range card.Items {
 			if it.LastOK.After(d.Updated) {
 				d.Updated = it.LastOK
@@ -111,31 +116,58 @@ func (s *userPages) card(ctx context.Context, sp *accounts.Space, c store.Charac
 		}
 	}
 	states, err := sp.Store.ListSyncState(ctx, c.ID)
-	card.characterHealth = healthOf(ctx, sp.Store, c, security.Sanitize(c.Name), states, now)
+	card.characterHealth = healthOf(ctx, sp.Store, c, s.endpoints, security.Sanitize(c.Name), states, now)
 	return card, err
 }
 
-func (s *userPages) addCharacter(w http.ResponseWriter, r *http.Request, sp *accounts.Space) {
-	state := eveState(randomState(), sessionOf(r))
+func (s *userPages) addCharacter(w http.ResponseWriter, r *http.Request, _ *accounts.Space) {
+	s.toEVE(w, r, randomState(), nil)
+}
+
+func (s *userPages) authorizeCharacter(w http.ResponseWriter, r *http.Request, sp *accounts.Space) {
+	if c, ok := s.character(w, r, sp); ok {
+		s.authorize(w, r, c.ID, c.Options)
+	}
+}
+
+// authorize asks at EVE for what a character needs for its options. Only that
+// character is taken when the browser comes back.
+func (s *userPages) authorize(w http.ResponseWriter, r *http.Request, id int64, options []string) {
+	s.toEVE(w, r, randomState()+"."+strconv.FormatInt(id, 10), options)
+}
+
+func (s *userPages) toEVE(w http.ResponseWriter, r *http.Request, what string, options []string) {
+	state := eveState(what, sessionOf(r))
 	s.setCookie(w, stateCookie, state, "/callback", int(stateLifetime/time.Second))
-	http.Redirect(w, r, s.sso.AuthorizeURL(state, perms.Scopes(nil)), http.StatusSeeOther)
+	http.Redirect(w, r, s.sso.AuthorizeURL(state, perms.Scopes(options)), http.StatusSeeOther)
 }
 
 func (s *userPages) callback(w http.ResponseWriter, r *http.Request, sp *accounts.Space) {
 	s.setCookie(w, stateCookie, "", "/callback", -1) // a state works once
 	q := r.URL.Query()
-	random, _, _ := strings.Cut(q.Get("state"), ".")
-	if !stateMatches(r, stateCookie, q) || !hmac.Equal([]byte(q.Get("state")), []byte(eveState(random, sessionOf(r)))) {
-		s.message(w, r, http.StatusBadRequest, "That didn't work", "This sign-in link is not valid or has expired. Add the character again from the overview.")
+	what := q.Get("state")
+	what = what[:max(strings.LastIndex(what, "."), 0)]
+	if !stateMatches(r, stateCookie, q) || !hmac.Equal([]byte(q.Get("state")), []byte(eveState(what, sessionOf(r)))) {
+		s.message(w, r, http.StatusBadRequest, "That didn't work", "This sign-in link is not valid or has expired. Start again from the overview.")
+		return
+	}
+	_, wanted, _ := strings.Cut(what, ".") // the character it is for, "" for any
+	failed := "No character was added"
+	if wanted != "" {
+		failed = "The character was not authorized"
+	}
+	if q.Get("code") == "" && strings.Contains(q.Get("error")+" "+q.Get("error_description"), "scope") {
+		s.log.Warn("panel: EVE refused a sign-in: its application lacks permissions this server asks for")
+		s.message(w, r, http.StatusBadGateway, failed, unknownScopeText)
 		return
 	}
 	if q.Get("code") == "" {
-		s.message(w, r, http.StatusBadRequest, "No character was added", "EVE did not authorize the character. If you didn't cancel this yourself, try again.")
+		s.message(w, r, http.StatusBadRequest, failed, "EVE did not authorize the character. If you didn't cancel this yourself, try again.")
 		return
 	}
 	signInFailed := func(what string, err error) {
 		s.log.Error("panel: sign-in failed", "step", what, "err", err)
-		s.message(w, r, http.StatusBadGateway, "No character was added", "EVE's sign-in failed. Try again in a few minutes.")
+		s.message(w, r, http.StatusBadGateway, failed, "EVE's sign-in failed. Try again in a few minutes.")
 	}
 	tok, err := s.sso.Exchange(r.Context(), q.Get("code"))
 	if err != nil {
@@ -155,6 +187,10 @@ func (s *userPages) callback(w http.ResponseWriter, r *http.Request, sp *account
 	had, err := sp.Store.GetCharacter(r.Context(), id.CharacterID) // for its options
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		s.fail(w, "read character", err)
+		return
+	}
+	if wanted != "" && (wanted != strconv.FormatInt(id.CharacterID, 10) || err != nil) { // or it was removed meanwhile
+		s.message(w, r, http.StatusConflict, failed, "At EVE you chose "+security.Sanitize(id.Name)+", but this sign-in was for another character. Nothing was changed. Start again from the overview and choose the right one.")
 		return
 	}
 	status := store.TokenOK

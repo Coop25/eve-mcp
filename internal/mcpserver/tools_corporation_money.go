@@ -43,15 +43,15 @@ type corpFlow struct {
 }
 
 type corpEntry struct {
-	Time        string  `json:"time"`
-	Division    int     `json:"division"`
-	Type        string  `json:"type"`
-	Amount      float64 `json:"amount"`
-	Balance     float64 `json:"balance"`
-	From        string  `json:"from,omitempty"`
-	To          string  `json:"to,omitempty"`
-	Description string  `json:"description"`
-	Reason      string  `json:"reason,omitempty" jsonschema:"written by a player"`
+	Time        string   `json:"time"`
+	Division    int      `json:"division"`
+	Type        string   `json:"type"`
+	Amount      float64  `json:"amount"`
+	Balance     *float64 `json:"balance,omitempty"`
+	From        string   `json:"from,omitempty"`
+	To          string   `json:"to,omitempty"`
+	Description string   `json:"description"`
+	Reason      string   `json:"reason,omitempty" jsonschema:"written by a player"`
 }
 
 type corpWalletsOut struct {
@@ -90,13 +90,13 @@ func (d *deps) corpWallets(ctx context.Context, in corpWalletsIn) (corpWalletsOu
 	slices.SortFunc(wallets, func(a, b esidata.CorpWallet) int { return cmp.Compare(a.Division, b.Division) })
 	for _, w := range wallets {
 		if in.Division == 0 || in.Division == w.Division {
-			out.Balances = append(out.Balances, corpBalance{w.Division, walletName(w.Division), corpISK(w.Balance)})
+			out.Balances = append(out.Balances, corpBalance{w.Division, walletName(w.Division), isk(w.Balance)})
 			out.Total += w.Balance
 		}
 	}
 
 	type entry struct {
-		esidata.CorpJournalEntry
+		esidata.JournalEntry
 		division int
 	}
 	var since time.Time
@@ -106,7 +106,7 @@ func (d *deps) corpWallets(ctx context.Context, in corpWalletsIn) (corpWalletsOu
 		if in.Division != 0 && in.Division != i+1 {
 			continue
 		}
-		list, ok, err := corpRecords[esidata.CorpJournalEntry](ctx, v, "corp_journal", kind, since)
+		list, ok, err := corpRecords[esidata.JournalEntry](ctx, v, "corp_journal", kind, since)
 		if err != nil {
 			return out, err
 		}
@@ -114,7 +114,7 @@ func (d *deps) corpWallets(ctx context.Context, in corpWalletsIn) (corpWalletsOu
 			break
 		}
 		for _, e := range list {
-			if corpMatches(in.Filter, e.Type, corpRoleNames([]string{e.Type}, ""), e.Description, e.Reason) {
+			if corpMatches(in.Filter, e.RefType, corpRoleNames([]string{e.RefType}, ""), e.Description, e.Reason) {
 				entries = append(entries, entry{e, i + 1})
 			}
 		}
@@ -126,10 +126,10 @@ func (d *deps) corpWallets(ctx context.Context, in corpWalletsIn) (corpWalletsOu
 			out.Internal += max(e.Amount, 0)
 			continue
 		}
-		f := flows[e.Type]
+		f := flows[e.RefType]
 		if f == nil {
-			f = &corpFlow{Type: corpRoleNames([]string{e.Type}, "")}
-			flows[e.Type] = f
+			f = &corpFlow{Type: corpRoleNames([]string{e.RefType}, "")}
+			flows[e.RefType] = f
 		}
 		f.Entries++
 		f.Income += max(e.Amount, 0)
@@ -138,23 +138,23 @@ func (d *deps) corpWallets(ctx context.Context, in corpWalletsIn) (corpWalletsOu
 	for _, f := range flows {
 		out.Income += f.Income
 		out.Spending += f.Spending
-		out.ByType = append(out.ByType, corpFlow{f.Type, corpISK(f.Income), corpISK(f.Spending), f.Entries})
+		out.ByType = append(out.ByType, corpFlow{f.Type, isk(f.Income), isk(f.Spending), f.Entries})
 	}
 	slices.SortFunc(out.ByType, func(a, b corpFlow) int {
 		return cmp.Or(cmp.Compare(b.Income+b.Spending, a.Income+a.Spending), cmp.Compare(a.Type, b.Type))
 	})
-	out.Total, out.Income, out.Spending, out.Internal = corpISK(out.Total), corpISK(out.Income), corpISK(out.Spending), corpISK(out.Internal)
+	out.Total, out.Income, out.Spending, out.Internal = isk(out.Total), isk(out.Income), isk(out.Spending), isk(out.Internal)
 	if len(entries) > 0 {
 		out.First = rfc3339(entries[len(entries)-1].Date)
 	}
-	entries, out.Omitted = corpCut(entries, corpRows(in.Limit))
+	entries, out.Omitted = capped(entries, corpRows(in.Limit))
 	var ids []int64
 	for _, e := range entries {
 		ids = append(ids, e.FirstPartyID, e.SecondPartyID)
 	}
 	name := v.names(ids)
 	for _, e := range entries {
-		out.Entries = append(out.Entries, corpEntry{Time: rfc3339(e.Date), Division: e.division, Type: corpRoleNames([]string{e.Type}, ""), Amount: e.Amount, Balance: e.Balance,
+		out.Entries = append(out.Entries, corpEntry{Time: rfc3339(e.Date), Division: e.division, Type: corpRoleNames([]string{e.RefType}, ""), Amount: e.Amount, Balance: e.Balance,
 			From: name(e.FirstPartyID), To: name(e.SecondPartyID), Description: security.Sanitize(e.Description), Reason: security.Sanitize(e.Reason)})
 	}
 	out.corpHead, err = v.finish(ctx)
@@ -261,7 +261,7 @@ const (
 	corpDeepest = 10
 )
 
-func corpPlaceOf(a esidata.CorpAsset, items map[int64]esidata.CorpAsset) corpPlace {
+func corpPlaceOf(a esidata.Asset, items map[int64]esidata.Asset) corpPlace {
 	p := corpPlace{root: a.LocationID, division: corpHangar(a.LocationFlag)}
 	for i := range corpDeepest {
 		in, ok := items[p.root]
@@ -290,7 +290,7 @@ func (d *deps) corpSearchAssets(ctx context.Context, in corpAssetsIn) (corpAsset
 		return out, err
 	}
 	defer v.stop()
-	assets, _, err := corpDoc[esidata.CorpAssets](ctx, v, "corp_assets")
+	assets, _, err := corpDoc[esidata.Assets](ctx, v, "corp_assets")
 	if err != nil {
 		return out, err
 	}
@@ -305,7 +305,7 @@ func (d *deps) corpSearchAssets(ctx context.Context, in corpAssetsIn) (corpAsset
 		}
 	}
 	types := map[int32]bool{}
-	items := make(map[int64]esidata.CorpAsset, len(assets.Items))
+	items := make(map[int64]esidata.Asset, len(assets.Items))
 	for _, a := range assets.Items {
 		items[a.ItemID] = a
 		types[a.TypeID] = true
@@ -330,12 +330,14 @@ func (d *deps) corpSearchAssets(ctx context.Context, in corpAssetsIn) (corpAsset
 		roots = append(roots, places[i].root)
 	}
 	placeOfLog := func(l esidata.CorpContainerLog) corpPlace {
-		return corpPlaceOf(esidata.CorpAsset{LocationID: l.LocationID, LocationFlag: l.LocationFlag}, items)
+		return corpPlaceOf(esidata.Asset{LocationID: l.LocationID, LocationFlag: l.LocationFlag}, items)
 	}
 	for _, l := range logs {
 		roots = append(roots, placeOfLog(l).root)
 	}
-	placeName := v.names(roots)
+	at := map[int64]place{}
+	d.addPlaces(v.fresh, v.chars[0].ID, roots, at)
+	placeName := func(id int64) string { return at[id].Name }
 	division := func(n int) string {
 		if n == 0 {
 			return ""
@@ -344,7 +346,7 @@ func (d *deps) corpSearchAssets(ctx context.Context, in corpAssetsIn) (corpAsset
 	}
 	inPlace := func(p corpPlace) bool {
 		want := strings.TrimSpace(in.Division)
-		return corpMatches(in.Location, placeName(p.root)) &&
+		return at[p.root].matches(in.Location) &&
 			(want == "" || p.division != 0 && (want == fmt.Sprint(p.division) || strings.EqualFold(want, division(p.division))))
 	}
 
@@ -363,15 +365,16 @@ func (d *deps) corpSearchAssets(ctx context.Context, in corpAssetsIn) (corpAsset
 			continue
 		}
 		value := 0.0
-		if !a.Copy {
+		copied := a.BlueprintCopy != nil && *a.BlueprintCopy
+		if !copied {
 			value = prices[a.TypeID] * float64(a.Quantity)
 		}
 		out.Stacks++
 		out.Quantity += a.Quantity
 		out.Value += value
-		k := rowKey{a.TypeID, p, a.Copy, assets.Names[a.ItemID]}
+		k := rowKey{a.TypeID, p, copied, assets.Names[a.ItemID]}
 		if rows[k] == nil {
-			rows[k] = &corpAssetOut{Item: itemName(a.ItemID, a.TypeID), Location: placeName(p.root), Division: division(p.division), Copy: a.Copy}
+			rows[k] = &corpAssetOut{Item: itemName(a.ItemID, a.TypeID), Location: placeName(p.root), Division: division(p.division), Copy: copied}
 			if c, ok := items[p.container]; ok {
 				rows[k].Container = itemName(c.ItemID, c.TypeID)
 			}
@@ -385,27 +388,27 @@ func (d *deps) corpSearchAssets(ctx context.Context, in corpAssetsIn) (corpAsset
 		byPlace[p.root].Value += value
 	}
 	for _, r := range rows {
-		r.Value = corpISK(r.Value)
+		r.Value = isk(r.Value)
 		out.Items = append(out.Items, *r)
 	}
 	slices.SortFunc(out.Items, func(a, b corpAssetOut) int {
 		return cmp.Or(cmp.Compare(b.Value, a.Value), cmp.Compare(a.Item, b.Item), cmp.Compare(a.Location, b.Location), cmp.Compare(a.Division, b.Division), cmp.Compare(a.Container, b.Container))
 	})
-	out.Items, out.Omitted = corpCut(out.Items, corpRows(in.Limit))
+	out.Items, out.Omitted = capped(out.Items, corpRows(in.Limit))
 	for _, p := range byPlace {
-		p.Value = corpISK(p.Value)
+		p.Value = isk(p.Value)
 		out.ByLocation = append(out.ByLocation, *p)
 	}
 	slices.SortFunc(out.ByLocation, func(a, b corpPlaceOut) int {
 		return cmp.Or(cmp.Compare(b.Value, a.Value), cmp.Compare(a.Location, b.Location))
 	})
-	out.ByLocation, _ = corpCut(out.ByLocation, corpDefaultRows)
-	out.Value = corpISK(out.Value)
+	out.ByLocation, _ = capped(out.ByLocation, corpDefaultRows)
+	out.Value = isk(out.Value)
 
 	logs = slices.DeleteFunc(logs, func(l esidata.CorpContainerLog) bool {
 		return !inPlace(placeOfLog(l)) || !corpMatches(in.Item, typeName(l.TypeID), itemName(l.ContainerID, l.ContainerTypeID))
 	})
-	logs, out.OmittedLogs = corpCut(logs, corpRows(in.Limit))
+	logs, out.OmittedLogs = capped(logs, corpRows(in.Limit))
 	who := v.names(corpIDs(logs, func(l esidata.CorpContainerLog) int64 { return l.CharacterID }))
 	for _, l := range logs {
 		p := placeOfLog(l)
@@ -489,7 +492,7 @@ type corpMarketOut struct {
 	BuyOrdersEscrow  float64           `json:"buy_orders_escrow"`
 	Orders           []corpOrderOut    `json:"open_orders"`
 	OmittedOrders    int               `json:"open_orders_omitted"`
-	OrdersEnded      int               `json:"orders_expired_or_cancelled" jsonschema:"issued in those days"`
+	OrdersEnded      int               `json:"orders_expired_or_cancelled" jsonschema:"ended in those days"`
 	Spent            float64           `json:"spent"`
 	Earned           float64           `json:"earned"`
 	Trades           []corpTradeOut    `json:"trades" jsonschema:"by item, most ISK first"`
@@ -518,9 +521,9 @@ func (d *deps) corpMarket(ctx context.Context, in corpMarketIn) (corpMarketOut, 
 	if err != nil {
 		return out, err
 	}
-	var trades []esidata.CorpTransaction
+	var trades []esidata.Transaction
 	for _, kind := range syncer.CorpDivisionKinds("corp_transactions") {
-		l, ok, err := corpRecords[esidata.CorpTransaction](ctx, v, "corp_transactions", kind, since)
+		l, ok, err := corpRecords[esidata.Transaction](ctx, v, "corp_transactions", kind, since)
 		if err != nil {
 			return out, err
 		}
@@ -529,27 +532,25 @@ func (d *deps) corpMarket(ctx context.Context, in corpMarketIn) (corpMarketOut, 
 		}
 		trades = append(trades, l...)
 	}
-	all, _, err := corpRecords[esidata.CorpContract](ctx, v, "corp_contracts", "corp_contracts", time.Time{})
+	all, _, err := corpRecords[esidata.Contract](ctx, v, "corp_contracts", "corp_contracts", time.Time{})
 	if err != nil {
 		return out, err
 	}
+	listed, _, err := corpDoc[[]int64](ctx, v, "corp_contracts")
+	if err != nil {
+		return out, err
+	}
+	open := map[int64]bool{}
 	contracts := all[:0]
 	for _, c := range all {
-		open := c.Status == "outstanding" || c.Status == "in_progress"
-		if c.Status == "outstanding" && !c.Expires.After(now) {
-			c.Status, open = "expired", false
-		}
-		end := c.Expires
-		if c.Completed != nil {
-			end = *c.Completed
-		} else if c.Issued.After(since) {
-			end = c.Issued
-		}
-		if open || end.After(since) {
+		var group string
+		c.Status, group = contractState(c, slices.Contains(listed, c.ID), now)
+		open[c.ID] = group == "open"
+		if open[c.ID] || c.Issued.After(since) || c.Completed != nil && c.Completed.After(since) {
 			contracts = append(contracts, c)
 		}
 	}
-	lines := map[int64][]esidata.CorpContractItem{}
+	lines := map[int64][]esidata.ContractItem{}
 	types := map[int32]bool{}
 	for _, c := range contracts {
 		if lines[c.ID], err = v.contractItems(ctx, c.ID); err != nil {
@@ -586,7 +587,7 @@ func (d *deps) corpMarket(ctx context.Context, in corpMarketIn) (corpMarketOut, 
 	slices.SortStableFunc(orders, func(a, b esidata.CorpOrder) int {
 		return cmp.Compare(b.Price*float64(b.VolumeRemain), a.Price*float64(a.VolumeRemain))
 	})
-	orders, out.OmittedOrders = corpCut(orders, corpRows(in.Limit))
+	orders, out.OmittedOrders = capped(orders, corpRows(in.Limit))
 	byItem := map[int32]*corpTradeOut{}
 	for _, t := range trades {
 		if !corpMatches(in.Filter, typeName(t.TypeID)) {
@@ -604,53 +605,48 @@ func (d *deps) corpMarket(ctx context.Context, in corpMarketIn) (corpMarketOut, 
 		}
 	}
 	for _, r := range byItem {
-		r.Spent, r.Earned = corpISK(r.Spent), corpISK(r.Earned)
+		r.Spent, r.Earned = isk(r.Spent), isk(r.Earned)
 		out.Trades = append(out.Trades, *r)
 	}
 	slices.SortFunc(out.Trades, func(a, b corpTradeOut) int {
 		return cmp.Or(cmp.Compare(b.Spent+b.Earned, a.Spent+a.Earned), cmp.Compare(a.Item, b.Item))
 	})
-	out.Trades, out.OmittedTrades = corpCut(out.Trades, min(corpRows(in.Limit), corpMaxTrades))
-	out.Spent, out.Earned, out.SellOrdersValue, out.BuyOrdersEscrow = corpISK(out.Spent), corpISK(out.Earned), corpISK(out.SellOrdersValue), corpISK(out.BuyOrdersEscrow)
+	out.Trades, out.OmittedTrades = capped(out.Trades, min(corpRows(in.Limit), corpMaxTrades))
+	out.Spent, out.Earned, out.SellOrdersValue, out.BuyOrdersEscrow = isk(out.Spent), isk(out.Earned), isk(out.SellOrdersValue), isk(out.BuyOrdersEscrow)
 
-	contracts = slices.DeleteFunc(contracts, func(c esidata.CorpContract) bool {
+	contracts = slices.DeleteFunc(contracts, func(c esidata.Contract) bool {
 		texts := []string{c.Title}
 		for _, i := range lines[c.ID] {
 			texts = append(texts, typeName(i.TypeID))
 		}
 		return !corpMatches(in.Filter, texts...)
 	})
-	isOpen := func(c esidata.CorpContract) bool { return c.Status == "outstanding" || c.Status == "in_progress" }
 	for _, c := range contracts {
 		out.ContractsByState[security.Sanitize(c.Status)]++
 	}
-	slices.SortStableFunc(contracts, func(a, b esidata.CorpContract) int { return corpFirst(isOpen(a), isOpen(b)) })
-	contracts, out.OmittedContracts = corpCut(contracts, corpRows(in.Limit))
+	slices.SortStableFunc(contracts, func(a, b esidata.Contract) int { return corpFirst(open[a.ID], open[b.ID]) })
+	contracts, out.OmittedContracts = capped(contracts, corpRows(in.Limit))
 
 	var ids []int64
 	for _, o := range orders {
 		ids = append(ids, o.LocationID, o.IssuedBy)
 	}
 	for _, c := range contracts {
-		ids = append(ids, c.IssuerID, c.IssuerCorpID, c.AssigneeID, c.AcceptorID, c.StartLocationID, c.EndLocationID)
+		ids = append(ids, c.IssuerID, c.IssuerCorporationID, c.AssigneeID, c.AcceptorID, c.StartLocationID, c.EndLocationID)
 	}
 	name := v.names(ids)
 	for _, o := range orders {
-		side := "sell"
-		if o.IsBuy {
-			side = "buy"
-		}
-		out.Orders = append(out.Orders, corpOrderOut{Item: typeName(o.TypeID), Side: side, Price: o.Price, Remain: o.VolumeRemain, Total: o.VolumeTotal,
+		out.Orders = append(out.Orders, corpOrderOut{Item: typeName(o.TypeID), Side: side(o.IsBuy), Price: o.Price, Remain: o.VolumeRemain, Total: o.VolumeTotal,
 			Location: name(o.LocationID), Expires: rfc3339(o.Issued.AddDate(0, 0, o.Duration)), Division: o.Division, IssuedBy: name(o.IssuedBy)})
 	}
 	for _, c := range contracts {
-		row := corpContractOut{Type: corpRoleNames([]string{c.Type}, ""), Status: security.Sanitize(c.Status), Title: security.Sanitize(c.Title), Issuer: name(c.IssuerID), IssuerCorp: name(c.IssuerCorpID),
+		row := corpContractOut{Type: corpRoleNames([]string{c.Type}, ""), Status: security.Sanitize(c.Status), Title: security.Sanitize(c.Title), Issuer: name(c.IssuerID), IssuerCorp: name(c.IssuerCorporationID),
 			Assignee: name(c.AssigneeID), Acceptor: name(c.AcceptorID), Price: c.Price, Reward: c.Reward, Collateral: c.Collateral, Volume: c.Volume,
 			From: name(c.StartLocationID), To: name(c.EndLocationID), Issued: rfc3339(c.Issued), Expires: rfc3339(c.Expires), Completed: corpTime(c.Completed)}
 		if row.To == row.From {
 			row.To = ""
 		}
-		items, more := corpCut(lines[c.ID], corpMaxContractItems)
+		items, more := capped(lines[c.ID], corpMaxContractItems)
 		row.MoreItems = more
 		for _, i := range items {
 			row.Items = append(row.Items, corpContractItemOut{typeName(i.TypeID), i.Quantity, !i.Included})
@@ -662,7 +658,7 @@ func (d *deps) corpMarket(ctx context.Context, in corpMarketIn) (corpMarketOut, 
 }
 
 // contractItems are nil for a contract whose items are not known.
-func (v *corpView) contractItems(ctx context.Context, id int64) (items []esidata.CorpContractItem, err error) {
+func (v *corpView) contractItems(ctx context.Context, id int64) ([]esidata.ContractItem, error) {
 	for _, c := range v.chars {
 		r, err := v.d.st.Record(ctx, c.ID, "corp_contract_items", id)
 		if errors.Is(err, store.ErrNotFound) {
@@ -671,7 +667,13 @@ func (v *corpView) contractItems(ctx context.Context, id int64) (items []esidata
 		if err != nil {
 			return nil, err
 		}
-		return items, json.Unmarshal(r.Body, &items)
+		var got esidata.ContractItems
+		if err := json.Unmarshal(r.Body, &got); err != nil {
+			return nil, err
+		}
+		if !got.Unavailable {
+			return got.Items, nil
+		}
 	}
 	return nil, nil
 }

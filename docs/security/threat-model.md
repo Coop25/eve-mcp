@@ -12,7 +12,7 @@ Companion documents: `security-architecture.md` (the controls) and
 
 | Asset | Where it lives | If it leaks |
 | --- | --- | --- |
-| EVE refresh tokens (16 read scopes per character) | The user's encrypted file, sealed once more | Anyone can read every character's data until the token is revoked |
+| EVE refresh tokens (the permissions every character gives, and those of the options its user turned on) | The user's encrypted file, sealed once more | Anyone can read every character's data until the token is revoked and, where an `act_*` option is on, act for it |
 | `EVE_MCP_SECRET_KEY` | `.env` on the home server, offline backup | Opens every file and every EVE login in any copy of the data. If it is lost, so is everything |
 | Live location and current ship | The user's encrypted file, MCP responses | Hunters find and kill my ships; the most dangerous leak in practice |
 | Assets, wallet, journal, orders, blueprints, net worth | The user's encrypted file, MCP responses | Reveals wealth and where it is stored; makes me a target |
@@ -22,8 +22,10 @@ Companion documents: `security-architecture.md` (the controls) and
 | EVE app client secret | `.env` | Lets someone impersonate the app at SSO (no data by itself) |
 | Audit log, people and Discord IDs | The shared encrypted file | Reveals who uses this, what they asked and when |
 
-ESI is read-only for every scope we request, so no attacker can move ISK, items or
-ships through this system. Every threat below is a confidentiality threat.
+ESI can't move ISK, items or ships, so no attacker can do that through this system. Unless a
+user turns on an `act_*` option, the token can only read, with one exception in name:
+`esi-planets.manage_planets.v1`, which EVE needs for reading planets. With such an option on,
+somebody who holds the token could send mail or change contacts, fittings or fleets.
 
 ## Who might attack
 

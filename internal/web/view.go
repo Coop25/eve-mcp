@@ -38,6 +38,7 @@ var notes = map[string]string{
 	"sync_failed":  "Not everything could be fetched. It is tried again by itself.",
 	"removed_char": "The character and its data were removed.",
 	"labeled":      "The label was saved.",
+	"options":      "The options were saved.",
 	"disconnected": "Disconnected. That program has to log in again.",
 
 	"user_added":     "Added. They can sign in with Discord now.",
@@ -212,7 +213,14 @@ func funcs(now func() time.Time) template.FuncMap {
 				Here     bool
 			}{to, text, path == to}
 		},
-		"tone":    itemState.tone,
+		"tone": itemState.tone,
+		// option adds whether a row can't be turned on, on the local door.
+		"option": func(o optionRow, local bool) any {
+			return struct {
+				optionRow
+				Off bool
+			}{o, local && !o.On && o.Lacks}
+		},
 		"ban":     banReason,
 		"deed":    deed,
 		"outcome": outcome,

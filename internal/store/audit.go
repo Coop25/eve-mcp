@@ -66,7 +66,7 @@ var auditKinds = map[string]string{
 // others. Changes to members' characters are never among them: they would tell
 // how many there are.
 func (s *Shared) FindAudit(ctx context.Context, f AuditFilter, limit, skip int) ([]AuditEntry, error) {
-	where, args := []string{`(tool NOT IN ('(character_added)', '(character_removed)')
+	where, args := []string{`(tool NOT GLOB '(character_*'
 		OR user_id IN (SELECT id FROM users WHERE admin = 1))`}, []any{}
 	add := func(cond string, a ...any) { where, args = append(where, cond), append(args, a...) }
 	if f.UserID != "" {

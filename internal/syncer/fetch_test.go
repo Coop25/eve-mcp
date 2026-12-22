@@ -196,3 +196,20 @@ func TestAffiliation_NewCorporationDropsTheOldOnesData(t *testing.T) {
 		t.Errorf("still there: %v", err)
 	}
 }
+
+// A corporation's 403 is about a role, so it says nothing about permissions.
+func TestWorker_MissingScopesClearsDespiteAMissingRole(t *testing.T) {
+	f := setup(t)
+	f.w.endpoints = slices.Concat(basicEndpoints, []Endpoint{{Name: "wallets", Option: perms.Corporation, Scope: perms.Core[0]}})
+	f.status = 403
+	_ = f.w.EnsureFresh(ctx, f.sp, 7, "skills")
+	if err := f.st.PutSyncState(ctx, store.SyncState{CharacterID: 7, Endpoint: "wallets", LastError: refused, Failures: 1}); err != nil {
+		t.Fatal(err)
+	}
+	f.status = 0
+	f.advance(time.Minute)
+	_ = f.w.EnsureFresh(ctx, f.sp, 7, "skills")
+	if f.status7() != store.TokenOK {
+		t.Errorf("status %q", f.status7())
+	}
+}

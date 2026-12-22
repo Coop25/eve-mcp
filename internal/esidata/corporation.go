@@ -1,4 +1,3 @@
-// Package esidata has the types of what ESI sends, as far as it is used.
 package esidata
 
 import "time"
@@ -37,99 +36,11 @@ type CorpWallet struct {
 	Balance  float64 `json:"balance"`
 }
 
-// CorpJournalEntry is one change of a wallet's balance.
-type CorpJournalEntry struct {
-	ID            int64     `json:"id"`
-	Date          time.Time `json:"date"`
-	Type          string    `json:"ref_type"`
-	Amount        float64   `json:"amount,omitempty"`
-	Balance       float64   `json:"balance,omitempty"`
-	Description   string    `json:"description"`
-	Reason        string    `json:"reason,omitempty"`
-	FirstPartyID  int64     `json:"first_party_id,omitempty"`
-	SecondPartyID int64     `json:"second_party_id,omitempty"`
-}
-
-// CorpTransaction is a trade on the market.
-type CorpTransaction struct {
-	ID         int64     `json:"transaction_id"`
-	Date       time.Time `json:"date"`
-	TypeID     int32     `json:"type_id"`
-	Quantity   int64     `json:"quantity"`
-	UnitPrice  float64   `json:"unit_price"`
-	IsBuy      bool      `json:"is_buy"`
-	ClientID   int64     `json:"client_id"`
-	LocationID int64     `json:"location_id"`
-}
-
-// CorpAsset is one stack or assembled item.
-type CorpAsset struct {
-	ItemID       int64  `json:"item_id"`
-	TypeID       int32  `json:"type_id"`
-	LocationID   int64  `json:"location_id"`
-	LocationFlag string `json:"location_flag"`
-	Quantity     int64  `json:"quantity"`
-	Singleton    bool   `json:"is_singleton"`
-	Copy         bool   `json:"is_blueprint_copy,omitempty"`
-}
-
-// CorpAssets are all assets, and the names people gave ships and containers.
-type CorpAssets struct {
-	Items []CorpAsset      `json:"items"`
-	Names map[int64]string `json:"names"`
-}
-
-// CorpItemName is the name of a ship or container.
-type CorpItemName struct {
-	ItemID int64  `json:"item_id"`
-	Name   string `json:"name"`
-}
-
-// CorpOrder is a market order. State is only there when it is over.
+// CorpOrder is an Order of a corporation.
 type CorpOrder struct {
-	ID           int64     `json:"order_id"`
-	TypeID       int32     `json:"type_id"`
-	LocationID   int64     `json:"location_id"`
-	IsBuy        bool      `json:"is_buy_order,omitempty"`
-	Price        float64   `json:"price"`
-	Escrow       float64   `json:"escrow,omitempty"`
-	VolumeRemain int64     `json:"volume_remain"`
-	VolumeTotal  int64     `json:"volume_total"`
-	Issued       time.Time `json:"issued"`
-	Duration     int       `json:"duration"` // days
-	IssuedBy     int64     `json:"issued_by,omitempty"`
-	Division     int       `json:"wallet_division"`
-	State        string    `json:"state,omitempty"`
-}
-
-// CorpContract is a contract the corporation takes part in.
-type CorpContract struct {
-	ID              int64      `json:"contract_id"`
-	Type            string     `json:"type"`
-	Status          string     `json:"status"`
-	Title           string     `json:"title,omitempty"`
-	IssuerID        int64      `json:"issuer_id"`
-	IssuerCorpID    int64      `json:"issuer_corporation_id"`
-	ForCorporation  bool       `json:"for_corporation"`
-	AssigneeID      int64      `json:"assignee_id"`
-	AcceptorID      int64      `json:"acceptor_id"`
-	StartLocationID int64      `json:"start_location_id,omitempty"`
-	EndLocationID   int64      `json:"end_location_id,omitempty"`
-	Price           float64    `json:"price,omitempty"`
-	Reward          float64    `json:"reward,omitempty"`
-	Collateral      float64    `json:"collateral,omitempty"`
-	Volume          float64    `json:"volume,omitempty"`
-	Issued          time.Time  `json:"date_issued"`
-	Expires         time.Time  `json:"date_expired"`
-	Accepted        *time.Time `json:"date_accepted,omitempty"`
-	Completed       *time.Time `json:"date_completed,omitempty"`
-}
-
-// CorpContractItem is one line of a contract; not Included is asked for.
-type CorpContractItem struct {
-	TypeID   int32 `json:"type_id"`
-	Quantity int64 `json:"quantity"`
-	Included bool  `json:"is_included"`
+	Order
+	IssuedBy int64 `json:"issued_by,omitempty"`
+	Division int   `json:"wallet_division"`
 }
 
 // CorpJob is an industry job.

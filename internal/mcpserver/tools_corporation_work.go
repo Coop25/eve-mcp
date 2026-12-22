@@ -277,11 +277,11 @@ func (d *deps) corpStructures(ctx context.Context, in corpStructuresIn) (corpStr
 		}
 	}
 	var n [5]int
-	out.Structures, n[0] = corpCut(out.Structures, limit)
-	out.Starbases, n[1] = corpCut(out.Starbases, limit)
-	out.Customs, n[2] = corpCut(out.Customs, limit)
-	out.Skyhooks, n[3] = corpCut(out.Skyhooks, limit)
-	out.Hubs, n[4] = corpCut(out.Hubs, limit)
+	out.Structures, n[0] = capped(out.Structures, limit)
+	out.Starbases, n[1] = capped(out.Starbases, limit)
+	out.Customs, n[2] = capped(out.Customs, limit)
+	out.Skyhooks, n[3] = capped(out.Skyhooks, limit)
+	out.Hubs, n[4] = capped(out.Hubs, limit)
 	for _, x := range n {
 		out.Omitted += x
 	}
@@ -403,8 +403,8 @@ func (d *deps) corpIndustry(ctx context.Context, in corpIndustryIn) (corpIndustr
 		}
 		return cmp.Or(corpFirst(active(a), active(b)), b.End.Compare(a.End))
 	})
-	jobs, out.OmittedJobs = corpCut(jobs, corpRows(in.Limit))
-	facilities, more := corpCut(facilities, corpMaxFacilities)
+	jobs, out.OmittedJobs = capped(jobs, corpRows(in.Limit))
+	facilities, more := capped(facilities, corpMaxFacilities)
 	if more > 0 {
 		v.note("%d more facilities are left out", more)
 	}
@@ -442,7 +442,7 @@ func (d *deps) corpIndustry(ctx context.Context, in corpIndustryIn) (corpIndustr
 	slices.SortFunc(out.Blueprints, func(a, b corpBlueprintOut) int {
 		return cmp.Or(corpFirst(!a.Copy, !b.Copy), cmp.Compare(a.Name, b.Name), cmp.Compare(b.ME, a.ME), cmp.Compare(b.TE, a.TE), cmp.Compare(b.Runs, a.Runs))
 	})
-	out.Blueprints, out.OmittedBlueprints = corpCut(out.Blueprints, corpRows(in.Limit))
+	out.Blueprints, out.OmittedBlueprints = capped(out.Blueprints, corpRows(in.Limit))
 	out.corpHead, err = v.finish(ctx)
 	return out, err
 }
@@ -530,7 +530,7 @@ func (d *deps) corpMining(ctx context.Context, in corpMiningIn) (corpMiningOut, 
 		return out, err
 	}
 	name := v.names(ids)
-	extractions, more := corpCut(extractions, corpDefaultRows)
+	extractions, more := capped(extractions, corpDefaultRows)
 	if more > 0 {
 		v.note("%d more extractions are left out", more)
 	}
@@ -576,24 +576,24 @@ func (d *deps) corpMining(ctx context.Context, in corpMiningIn) (corpMiningOut, 
 		out.Quantity, out.Value = out.Quantity+m.Quantity, out.Value+value
 	}
 	for _, m := range miners {
-		m.Value = corpISK(m.Value)
-		m.Ores, _ = corpCut(corpOres(m.ores), corpMaxOres)
+		m.Value = isk(m.Value)
+		m.Ores, _ = capped(corpOres(m.ores), corpMaxOres)
 		out.Miners = append(out.Miners, m.corpMinerOut)
 	}
 	slices.SortFunc(out.Miners, func(a, b corpMinerOut) int {
 		return cmp.Or(cmp.Compare(b.Value, a.Value), cmp.Compare(b.Quantity, a.Quantity), cmp.Compare(a.Miner, b.Miner))
 	})
-	out.Miners, out.Omitted = corpCut(out.Miners, corpRows(in.Limit))
-	out.ByOre, _ = corpCut(corpOres(ores), corpDefaultRows)
+	out.Miners, out.Omitted = capped(out.Miners, corpRows(in.Limit))
+	out.ByOre, _ = capped(corpOres(ores), corpDefaultRows)
 	for _, p := range places {
-		p.Value = corpISK(p.Value)
+		p.Value = isk(p.Value)
 		out.ByStructure = append(out.ByStructure, *p)
 	}
 	slices.SortFunc(out.ByStructure, func(a, b corpPlaceMinedOut) int {
 		return cmp.Or(cmp.Compare(b.Value, a.Value), cmp.Compare(a.Structure, b.Structure))
 	})
-	out.ByStructure, _ = corpCut(out.ByStructure, corpDefaultRows)
-	out.Value = corpISK(out.Value)
+	out.ByStructure, _ = capped(out.ByStructure, corpDefaultRows)
+	out.Value = isk(out.Value)
 	out.corpHead, err = v.finish(ctx)
 	return out, err
 }
@@ -601,7 +601,7 @@ func (d *deps) corpMining(ctx context.Context, in corpMiningIn) (corpMiningOut, 
 func corpOres(m map[int32]*corpOreOut) []corpOreOut {
 	out := make([]corpOreOut, 0, len(m))
 	for _, o := range m {
-		o.Value = corpISK(o.Value)
+		o.Value = isk(o.Value)
 		out = append(out, *o)
 	}
 	slices.SortFunc(out, func(a, b corpOreOut) int {

@@ -302,7 +302,7 @@ func corpRecords[T any](ctx context.Context, v *corpView, endpoint, kind string,
 
 // names looks up characters, corporations, systems, stations and structures.
 func (v *corpView) names(ids []int64) func(int64) string {
-	got, _ := v.d.esi.Names(v.fresh, v.chars[0].ID, ids) // what is known, on failure
+	got := v.d.lookUp(v.fresh, v.chars[0].ID, ids)
 	return func(id int64) string {
 		if n := got[id].Name; n != "" {
 			return security.Sanitize(n)
@@ -316,8 +316,8 @@ func (v *corpView) names(ids []int64) func(int64) string {
 
 // prices are EVE's estimates.
 func (v *corpView) prices() map[int32]float64 {
-	p, err := v.d.market.Averages(v.fresh)
-	if err != nil {
+	p := v.d.averages(v.fresh)
+	if p == nil {
 		v.note("prices: EVE did not answer, so values are 0")
 	}
 	return p
@@ -343,39 +343,18 @@ func (v *corpView) finish(ctx context.Context) (corpHead, error) {
 	return h, nil
 }
 
-func corpISK(x float64) float64 { return math.Round(x*100) / 100 }
-
 func corpRows(limit int) int {
-	if limit <= 0 {
-		return corpDefaultRows
-	}
-	return min(limit, corpMaxRows)
-}
-
-// corpCut shortens a list to n and says how many it left out. It never
-// returns nil, which would be null in the answer.
-func corpCut[T any](list []T, n int) ([]T, int) {
-	if len(list) > n {
-		return list[:n], len(list) - n
-	}
-	if list == nil {
-		list = []T{}
-	}
-	return list, 0
+	return within(limit, corpDefaultRows, corpMaxRows)
 }
 
 // corpDays is the time a number of days ago.
 func (v *corpView) corpDays(days int) (time.Time, int) {
-	if days <= 0 {
-		days = corpDefaultDays
-	}
-	days = min(days, corpMaxDays)
+	days = within(days, corpDefaultDays, corpMaxDays)
 	return v.d.now().AddDate(0, 0, -days), days
 }
 
 func corpMatches(filter string, texts ...string) bool {
-	filter = strings.ToLower(strings.TrimSpace(filter))
-	return filter == "" || slices.ContainsFunc(texts, func(s string) bool { return strings.Contains(strings.ToLower(s), filter) })
+	return strings.TrimSpace(filter) == "" || slices.ContainsFunc(texts, func(s string) bool { return contains(s, filter) })
 }
 
 func corpTime(t *time.Time) string {
@@ -501,7 +480,7 @@ func (d *deps) corpOverview(ctx context.Context, in corpOverviewIn) (corpOvervie
 		for _, w := range wallets {
 			sum += w.Balance
 		}
-		sum = corpISK(sum)
+		sum = isk(sum)
 		out.WalletTotal = &sum
 	}
 	structures, err := v.structures(ctx)
@@ -523,7 +502,7 @@ func (d *deps) corpOverview(ctx context.Context, in corpOverviewIn) (corpOvervie
 			out.Sections = map[string][]corpSectionRow{}
 		}
 		n := 0
-		out.Sections[s], n = corpCut(rows, corpDefaultRows)
+		out.Sections[s], n = capped(rows, corpDefaultRows)
 		out.Omitted += n
 	}
 	out.corpHead, err = v.finish(ctx)
