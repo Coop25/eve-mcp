@@ -37,7 +37,7 @@ const (
 
 // fakeESI is EVE as tools see it. Fresh data never arrives in time.
 type fakeESI struct {
-	mu    sync.Mutex
+	mu    sync.Mutex // tools ask several things at once
 	asked []string
 	names map[int64]store.Name
 	calls []syncer.Call
@@ -54,7 +54,9 @@ func (f *fakeESI) Names(_ context.Context, _ int64, ids []int64) (map[int64]stor
 }
 
 func (f *fakeESI) Call(ctx context.Context, _ int64, r syncer.Call) (esi.Meta, error) {
+	f.mu.Lock()
 	f.calls = append(f.calls, r)
+	f.mu.Unlock()
 	return f.Public(ctx, r.Method, r.Path, r.Body, r.Out)
 }
 
