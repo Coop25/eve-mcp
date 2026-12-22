@@ -11,8 +11,13 @@ import (
 	"time"
 )
 
-// ErrOptionOff is returned for data of an option the character does not have.
-var ErrOptionOff = errors.New("store: this option is off for the character")
+var (
+	// ErrOptionOff is returned for data of an option the character does not have.
+	ErrOptionOff = errors.New("store: this option is off for the character")
+	// ErrOtherCorporation is returned for data of a corporation the character
+	// is not in.
+	ErrOtherCorporation = errors.New("store: the character is in another corporation")
+)
 
 // Synced names stored data: endpoints, with their documents of the same name,
 // and kinds of records.
@@ -33,11 +38,6 @@ func (s *User) SetOptions(ctx context.Context, charID int64, options []string, g
 	})
 }
 
-// Forget deletes some of a character's data.
-func (s *User) Forget(ctx context.Context, charID int64, gone Synced) error {
-	return s.write(ctx, func(tx *sql.Tx) error { return forget(ctx, tx, charID, gone) })
-}
-
 func forget(ctx context.Context, tx *sql.Tx, charID int64, gone Synced) error {
 	for _, d := range []struct {
 		query string
@@ -55,28 +55,33 @@ func forget(ctx context.Context, tx *sql.Tx, charID int64, gone Synced) error {
 }
 
 // hasOption fails with ErrOptionOff unless the character has the option now, so
-// that a fetch under way cannot bring back what turning it off deleted.
-func hasOption(ctx context.Context, tx *sql.Tx, charID int64, option string) error {
+// that a fetch under way cannot bring back what turning it off deleted. With
+// ofCorp it also fails unless the character is in that corporation now.
+func hasOption(ctx context.Context, tx *sql.Tx, charID int64, option string, ofCorp []int64) error {
 	var options string
-	err := tx.QueryRowContext(ctx, "SELECT options FROM characters WHERE id = ?", charID).Scan(&options)
+	var corp int64
+	err := tx.QueryRowContext(ctx, "SELECT options, corporation_id FROM characters WHERE id = ?", charID).Scan(&options, &corp)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
 	if err == nil && option != "" && !slices.Contains(strings.Fields(options), option) {
 		return ErrOptionOff
 	}
+	if err == nil && len(ofCorp) > 0 && ofCorp[0] != corp {
+		return ErrOtherCorporation
+	}
 	return err
 }
 
 // PutDocument stores v as the newest state of one kind of data, which belongs
-// to an option ("" for none).
-func (s *User) PutDocument(ctx context.Context, charID int64, option, name string, v any, at time.Time) error {
+// to an option ("" for none), and with ofCorp to that corporation.
+func (s *User) PutDocument(ctx context.Context, charID int64, option, name string, v any, at time.Time, ofCorp ...int64) error {
 	b, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
 	return s.write(ctx, func(tx *sql.Tx) error {
-		if err := hasOption(ctx, tx, charID, option); err != nil {
+		if err := hasOption(ctx, tx, charID, option, ofCorp); err != nil {
 			return err
 		}
 		_, err := tx.ExecContext(ctx, "INSERT OR REPLACE INTO documents (character_id, name, body, updated_at) VALUES (?, ?, ?, ?)", charID, name, b, toMillis(at))
@@ -110,11 +115,12 @@ type Record struct {
 }
 
 // PutRecords adds records, replacing those with the same ID, and returns how
-// many of them are new. They belong to an option ("" for none).
-func (s *User) PutRecords(ctx context.Context, charID int64, option, kind string, list []Record) (added int, err error) {
+// many of them are new. They belong to an option ("" for none), and with
+// ofCorp to that corporation.
+func (s *User) PutRecords(ctx context.Context, charID int64, option, kind string, list []Record, ofCorp ...int64) (added int, err error) {
 	err = s.write(ctx, func(tx *sql.Tx) error {
 		added = 0
-		if err := hasOption(ctx, tx, charID, option); err != nil {
+		if err := hasOption(ctx, tx, charID, option, ofCorp); err != nil {
 			return err
 		}
 		for _, r := range list {

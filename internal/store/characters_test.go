@@ -204,3 +204,39 @@ func TestUpsertCharacter_ReauthEndsTheWait(t *testing.T) {
 		}
 	}
 }
+
+func TestSetAffiliation_OtherCorporationTakesDataAlong(t *testing.T) {
+	s := newUser(t)
+	addWith(t, s, 7, "corporation")
+	gone := Synced{Endpoints: []string{"corp_x"}, Kinds: []string{"corp_y"}}
+	has := func() bool {
+		_, err := s.Document(ctx, 7, "corp_x", new(int))
+		l, err2 := s.Records(ctx, 7, "corp_y", time.Time{}, 0)
+		_, ok, err3 := s.GetSyncState(ctx, 7, "corp_x")
+		must(t, errors.Join(err2, err3))
+		if (err == nil) != (len(l) == 1) || (err == nil) != ok {
+			t.Fatalf("only a part is there: %v %v %v", err, l, ok)
+		}
+		return err == nil
+	}
+	put := func(corp int64) error {
+		_, err := s.PutRecords(ctx, 7, "corporation", "corp_y", []Record{{ID: 1, Body: []byte("1")}}, corp)
+		return errors.Join(err, s.PutDocument(ctx, 7, "corporation", "corp_x", 1, t0, corp), s.PutSyncStateOf(ctx, SyncState{CharacterID: 7, Endpoint: "corp_x"}, "corporation", corp))
+	}
+	must(t, s.SetAffiliation(ctx, 7, 10, 0, "A", "", gone))
+	must(t, put(10))
+	must(t, s.SetAffiliation(ctx, 7, 10, 5, "A", "Alliance", gone))
+	if !has() {
+		t.Error("gone though the corporation is the same")
+	}
+	must(t, s.SetAffiliation(ctx, 7, 11, 0, "B", "", gone))
+	if has() {
+		t.Error("another corporation has the data")
+	}
+	if err := put(10); !errors.Is(err, ErrOtherCorporation) || has() {
+		t.Errorf("stored for the corporation it left: %v", err)
+	}
+	if err := s.SetAffiliation(ctx, 8, 10, 0, "A", ""); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown character: %v", err)
+	}
+}

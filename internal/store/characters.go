@@ -142,8 +142,27 @@ func (s *User) SetAccountLabel(ctx context.Context, id int64, label string) erro
 	return s.one(ctx, "UPDATE characters SET account_label = ? WHERE id = ?", label, id)
 }
 
-// SetAffiliation stores the corporation and alliance (allianceID 0 = none).
-func (s *User) SetAffiliation(ctx context.Context, id, corpID, allianceID int64, corpName, allianceName string) error {
-	return s.one(ctx, `UPDATE characters SET corporation_id = ?, alliance_id = ?, corporation_name = ?, alliance_name = ?
-		WHERE id = ?`, corpID, allianceID, corpName, allianceName, id)
+// SetAffiliation stores the corporation and alliance (allianceID 0 = none). In
+// another corporation than before, the character loses the data named by gone.
+func (s *User) SetAffiliation(ctx context.Context, id, corpID, allianceID int64, corpName, allianceName string, gone ...Synced) error {
+	return s.write(ctx, func(tx *sql.Tx) error {
+		var before int64
+		err := tx.QueryRowContext(ctx, "SELECT corporation_id FROM characters WHERE id = ?", id).Scan(&before)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if before != 0 && before != corpID {
+			for _, g := range gone {
+				if err := forget(ctx, tx, id, g); err != nil {
+					return err
+				}
+			}
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE characters SET corporation_id = ?, alliance_id = ?, corporation_name = ?, alliance_name = ?
+			WHERE id = ?`, corpID, allianceID, corpName, allianceName, id)
+		return err
+	})
 }

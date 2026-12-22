@@ -283,7 +283,13 @@ func (w *Worker) fetchLocked(ctx context.Context, j job) error {
 	}
 	st.CharacterID, st.Endpoint = charID, ep.Name
 
-	meta, grant, err := w.request(ctx, j, st.ETag)
+	meta, c, err := w.request(ctx, j, st.ETag)
+	save := func() error {
+		if c.ID == 0 { // it did not get as far as asking EVE
+			return db.PutSyncState(ctx, st)
+		}
+		return db.PutSyncStateOf(ctx, st, ep.Option, ofCorp(ep, c)...)
+	}
 	now := w.now()
 	var paused *esi.PausedError
 	switch {
@@ -295,11 +301,11 @@ func (w *Worker) fetchLocked(ctx context.Context, j job) error {
 		if earliest := now.Add(minInterval); st.ExpiresAt.Before(earliest) {
 			st.ExpiresAt = earliest
 		}
-		return errors.Join(db.PutSyncState(ctx, st), w.clearMissingScopes(ctx, j))
+		return errors.Join(save(), w.clearMissingScopes(ctx, j))
 	case errors.As(err, &paused): // for this character; the others go on
 		st.ExpiresAt = paused.Until
-		return errors.Join(ErrPaused, db.PutSyncState(ctx, st))
-	case errors.Is(err, tokens.ErrRevoked), errors.Is(err, store.ErrOptionOff), ctx.Err() != nil:
+		return errors.Join(ErrPaused, save())
+	case errors.Is(err, tokens.ErrRevoked), errors.Is(err, store.ErrOptionOff), errors.Is(err, store.ErrOtherCorporation), ctx.Err() != nil:
 		return err // not ESI's failure: nothing to back off from
 	}
 	st.Failures++
@@ -308,10 +314,10 @@ func (w *Worker) fetchLocked(ctx context.Context, j job) error {
 	if len(st.LastError) > maxErrorText {
 		st.LastError = st.LastError[:maxErrorText]
 	}
-	err = errors.Join(err, db.PutSyncState(ctx, st))
+	err = errors.Join(err, save())
 	var se *esi.StatusError
 	if errors.As(err, &se) && se.Status == http.StatusForbidden && ep.Scope != "" && ep.Option != perms.Corporation { // there it is about roles
-		err = errors.Join(err, db.ChangeTokenStatus(ctx, charID, grant, store.TokenOK, store.TokenMissingScopes))
+		err = errors.Join(err, db.ChangeTokenStatus(ctx, charID, c.RefreshTokenEnc, store.TokenOK, store.TokenMissingScopes))
 	}
 	return err
 }
@@ -342,18 +348,18 @@ func (w *Worker) clearMissingScopes(ctx context.Context, j job) error {
 	return db.ChangeTokenStatus(ctx, charID, c.RefreshTokenEnc, store.TokenMissingScopes, store.TokenOK)
 }
 
-// request runs the endpoint. grant is the sealed refresh token behind the
-// access token it used.
-func (w *Worker) request(ctx context.Context, j job, etag string) (meta esi.Meta, grant []byte, err error) {
+// request runs the endpoint. c is the character it asked for: with the sealed
+// refresh token behind the access token, and in the corporation at that time.
+func (w *Worker) request(ctx context.Context, j job, etag string) (meta esi.Meta, c store.Character, err error) {
 	f := &Fetch{Store: j.sp.Store, Now: w.now(), w: w, sp: j.sp, ep: j.ep, etag: etag}
 	if j.ep.Scope != "" {
 		if f.tok, err = w.tok.AccessToken(ctx, j.sp, j.charID); err != nil {
-			return meta, nil, err
+			return meta, c, err
 		}
 	}
 	if f.Char, err = j.sp.Store.GetCharacter(ctx, j.charID); err != nil { // after AccessToken, which may have rotated it
-		return meta, nil, err
+		return meta, c, err
 	}
 	meta, err = j.ep.Fetch(ctx, f)
-	return meta, f.Char.RefreshTokenEnc, err
+	return meta, f.Char, err
 }

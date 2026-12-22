@@ -121,12 +121,8 @@ var basicEndpoints = []Endpoint{
 				if err != nil {
 					return err
 				}
-				if f.Char.CorporationID != 0 && f.Char.CorporationID != c.CorporationID {
-					if err := f.Store.Forget(ctx, f.Char.ID, ofCorporation(f.w.endpoints)); err != nil {
-						return err
-					}
-				}
-				return f.Store.SetAffiliation(ctx, f.Char.ID, c.CorporationID, c.AllianceID, names[c.CorporationID].Name, names[c.AllianceID].Name)
+				return f.Store.SetAffiliation(ctx, f.Char.ID, c.CorporationID, c.AllianceID, names[c.CorporationID].Name, names[c.AllianceID].Name,
+					ofCorporation(f.w.endpoints))
 			})(ctx, f)
 		},
 	},
