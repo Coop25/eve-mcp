@@ -181,6 +181,20 @@ func usable(c store.Character, ep Endpoint) error {
 	return nil
 }
 
+// refused is the LastError of an endpoint ESI has no permission for.
+var refused = (&esi.StatusError{Status: http.StatusForbidden}).Error()
+
+// Allowed reports whether an endpoint of a character can be synced: false
+// means that the character has to be authorized again first.
+func Allowed(c store.Character, ep Endpoint, st store.SyncState) bool {
+	return usable(c, ep) == nil && (ep.Scope == "" || st.LastError != refused)
+}
+
+// Backoff is how long a pair waits after that many failures in a row.
+func Backoff(failures int) time.Duration {
+	return min(backoffBase<<min(max(failures, 1)-1, 10), backoffMax)
+}
+
 // SyncNow fetches every endpoint of a user's character that is due, one by one.
 func (w *Worker) SyncNow(ctx context.Context, sp *accounts.Space, charID int64) error {
 	ctx, cancel := sp.Bind(ctx)
@@ -280,7 +294,7 @@ func (w *Worker) fetchLocked(ctx context.Context, j job) error {
 		return err // not ESI's failure: nothing to back off from
 	}
 	st.Failures++
-	st.ExpiresAt = now.Add(min(backoffBase<<min(st.Failures-1, 10), backoffMax))
+	st.ExpiresAt = now.Add(Backoff(st.Failures))
 	st.LastError = err.Error()
 	if len(st.LastError) > maxErrorText {
 		st.LastError = st.LastError[:maxErrorText]
@@ -313,7 +327,6 @@ func (w *Worker) clearMissingScopes(ctx context.Context, j job) error {
 	if err != nil {
 		return err
 	}
-	refused := (&esi.StatusError{Status: http.StatusForbidden}).Error()
 	for _, e := range Milestone1 {
 		if e.Scope != "" && slices.ContainsFunc(states, func(s store.SyncState) bool { return s.Endpoint == e.Name && s.LastError == refused }) {
 			return nil
