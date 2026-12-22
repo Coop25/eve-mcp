@@ -28,9 +28,12 @@ const (
 	never      = "never"
 )
 
+// deps are what one user's tools work with: that user's data, and reference
+// data, which is nobody's.
 type deps struct {
-	st    *store.Store
-	fresh Fresher
+	st    *store.User
+	ref   RefData
+	fresh refresher
 	now   func() time.Time
 	log   *slog.Logger
 }
@@ -231,11 +234,11 @@ func (d *deps) getSkills(ctx context.Context, in skillsIn) (skillsOut, error) {
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return out, err
 	}
-	names, err := typeNames(ctx, d.st, set.Rows, func(r store.SkillRow) int32 { return r.SkillID })
+	names, err := typeNames(ctx, d.ref, set.Rows, func(r store.SkillRow) int32 { return r.SkillID })
 	if err != nil {
 		return out, err
 	}
-	groups, err := d.st.GroupNameOfSkills(ctx)
+	groups, err := d.ref.GroupNameOfSkills(ctx)
 	if err != nil {
 		return out, err
 	}
@@ -259,7 +262,7 @@ func (d *deps) getSkills(ctx context.Context, in skillsIn) (skillsOut, error) {
 
 // typeNames returns a lookup of the type names of rows, falling back to the
 // ID while reference data is missing.
-func typeNames[T any](ctx context.Context, st *store.Store, rows []T, id func(T) int32) (func(int32) string, error) {
+func typeNames[T any](ctx context.Context, st RefData, rows []T, id func(T) int32) (func(int32) string, error) {
 	ids := make([]int32, len(rows))
 	for i, r := range rows {
 		ids[i] = id(r)
@@ -311,7 +314,7 @@ func (d *deps) getSkillQueue(ctx context.Context, in queueIn) (queueOut, error) 
 	if err != nil {
 		return out, err
 	}
-	names, err := typeNames(ctx, d.st, queue, func(e store.QueueEntry) int32 { return e.SkillID })
+	names, err := typeNames(ctx, d.ref, queue, func(e store.QueueEntry) int32 { return e.SkillID })
 	if err != nil {
 		return out, err
 	}
@@ -370,7 +373,7 @@ type canFlyOut struct {
 
 func (d *deps) canFly(ctx context.Context, in canFlyIn) (canFlyOut, error) {
 	out := canFlyOut{TargetType: "ship", UnknownItems: []string{}, Results: []canFlyResult{}}
-	build, err := d.st.RefBuild(ctx)
+	build, err := d.ref.RefBuild(ctx)
 	if err != nil {
 		return out, err
 	}
@@ -401,7 +404,7 @@ func (d *deps) canFly(ctx context.Context, in canFlyIn) (canFlyOut, error) {
 			continue
 		}
 		seen[strings.ToLower(n)] = true
-		t, ok, err := d.st.TypeByName(ctx, n)
+		t, ok, err := d.ref.TypeByName(ctx, n)
 		if err != nil {
 			return out, err
 		}
@@ -424,18 +427,18 @@ func (d *deps) canFly(ctx context.Context, in canFlyIn) (canFlyOut, error) {
 
 	var lookupErr error
 	reqs := skilltrain.Expand(direct, func(id int32) map[int32]int {
-		t, _, err := d.st.TypeByID(ctx, id)
+		t, _, err := d.ref.TypeByID(ctx, id)
 		lookupErr = errors.Join(lookupErr, err)
 		return t.RequiredSkills
 	})
 	if lookupErr != nil {
 		return out, lookupErr
 	}
-	refSkills, err := d.st.RefSkills(ctx)
+	refSkills, err := d.ref.RefSkills(ctx)
 	if err != nil {
 		return out, err
 	}
-	skillName, err := typeNames(ctx, d.st, reqs, func(r skilltrain.Requirement) int32 { return r.SkillID })
+	skillName, err := typeNames(ctx, d.ref, reqs, func(r skilltrain.Requirement) int32 { return r.SkillID })
 	if err != nil {
 		return out, err
 	}

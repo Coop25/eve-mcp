@@ -67,3 +67,41 @@ func (l *Lockout) Clear() {
 	defer l.mu.Unlock()
 	l.failures, l.until = nil, time.Time{}
 }
+
+// UserLockouts are one Lockout per user, for failures behind that user's own
+// Access token: guessing at one user's MCP token does not stop the others.
+type UserLockouts struct {
+	now     func() time.Time
+	onStart func(userID string)
+
+	mu sync.Mutex
+	m  map[string]*Lockout
+}
+
+// NewUserLockouts builds a UserLockouts; onStart (may be nil) runs when a
+// user's lockout begins.
+func NewUserLockouts(now func() time.Time, onStart func(userID string)) *UserLockouts {
+	return &UserLockouts{now: now, onStart: onStart, m: map[string]*Lockout{}}
+}
+
+func (l *UserLockouts) of(userID string) *Lockout {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.m[userID] == nil {
+		l.m[userID] = NewLockout(l.now, func() {
+			if l.onStart != nil {
+				l.onStart(userID)
+			}
+		})
+	}
+	return l.m[userID]
+}
+
+// Fail counts one wrong MCP token for a user.
+func (l *UserLockouts) Fail(userID string) { l.of(userID).Fail() }
+
+// Locked reports whether MCP is locked for a user, and until when.
+func (l *UserLockouts) Locked(userID string) (bool, time.Time) { return l.of(userID).Locked() }
+
+// Clear ends a user's lockout.
+func (l *UserLockouts) Clear(userID string) { l.of(userID).Clear() }

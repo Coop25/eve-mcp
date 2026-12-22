@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -19,6 +18,8 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/Coop25/eve-mcp/internal/accounts"
+	"github.com/Coop25/eve-mcp/internal/accounts/accountstest"
 	"github.com/Coop25/eve-mcp/internal/security"
 	"github.com/Coop25/eve-mcp/internal/store"
 	"github.com/Coop25/eve-mcp/internal/testjwt"
@@ -26,7 +27,8 @@ import (
 
 type endpoint struct {
 	t       *testing.T
-	st      *store.Store
+	users   *accountstest.Fixture
+	st      *store.User // of Anna, who sends the requests
 	dbPath  string
 	h       http.Handler
 	iss     *testjwt.Issuer
@@ -61,12 +63,11 @@ func (u toIssuer) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 func newEndpoint(t *testing.T, extra ...tool) *endpoint {
-	path := filepath.Join(t.TempDir(), "t.db")
-	e := &endpoint{t: t, st: openStore(t, path), dbPath: path, logs: &bytes.Buffer{}, now: t0, token: strings.Repeat("5e", 32)}
+	e := &endpoint{t: t, users: accountstest.New(t), logs: &bytes.Buffer{}, now: t0}
+	e.st, e.dbPath, e.token = e.users.Of(e.users.A).Store, accounts.SharedPath(e.users.Options.Dir), e.users.Token(e.users.A)
 	now := func() time.Time { return e.now }
-	seedRef(t, e.st)
+	seedRef(t, e.users.Shared())
 	seedChar(t, e.st, 1, "Zed")
-	must(t, e.st.SetSetting(ctx, "mcp_token", e.token))
 	log := security.NewLogger(e.logs, 0)
 	e.hook = httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
@@ -76,20 +77,32 @@ func newEndpoint(t *testing.T, extra ...tool) *endpoint {
 	}))
 	t.Cleanup(e.hook.Close)
 	e.iss = testjwt.New(t, "cf")
-	e.audit = security.NewAudit(e.st)
+	e.audit = security.NewAudit(e.users.Shared())
 	e.lockout = security.NewLockout(now, nil)
 	e.alerts = security.NewAlerter(e.hook.URL, nil, log)
 	e.sec = Security{
-		Access:  security.NewAccessVerifier("team.cloudflareaccess.com", "aud", "abc.access", &http.Client{Transport: toIssuer(e.iss.Srv.URL)}, now),
-		Lockout: e.lockout, Bans: security.NewBans(e.st, e.alerts, now), Alerts: e.alerts, Audit: e.audit, Log: log, Now: now,
+		Access: security.NewAccessVerifier("team.cloudflareaccess.com", "aud", &http.Client{Transport: toIssuer(e.iss.Srv.URL)}, now),
+		Users:  e.users.Registry, UserLockouts: security.NewUserLockouts(now, nil),
+		Lockout: e.lockout, Bans: security.NewBans(e.users.Shared(), e.alerts, now), Alerts: e.alerts, Audit: e.audit, Log: log, Now: now,
 	}
-	d := &deps{st: e.st, fresh: &fakeFresher{}, now: now, log: log}
-	e.h = PublicMux(newHandler(e.st, append(d.tools(), extra...), false, e.sec), e.sec)
+	e.serve(&fakeFresher{}, func(*accounts.Space) []tool { return extra })
 	return e
 }
 
-func (e *endpoint) jwt() string {
-	return e.iss.Token(map[string]any{"aud": []string{"aud"}, "iss": "https://team.cloudflareaccess.com", "exp": e.now.Add(time.Minute).Unix(), "common_name": "abc.access"})
+// serve sets the handler up with extra tools beside the real ones.
+func (e *endpoint) serve(f refresher, extra func(*accounts.Space) []tool) *handler {
+	h := newHandler(func(sp *accounts.Space) []tool {
+		d := &deps{st: sp.Store, ref: e.users.Shared(), fresh: f, now: e.sec.Now, log: e.sec.Log}
+		return append(d.tools(), extra(sp)...)
+	}, e.sec)
+	e.h = PublicMux(h, e.sec)
+	return h
+}
+
+func (e *endpoint) jwt() string { return e.jwtOf(e.users.A.ClientID) }
+
+func (e *endpoint) jwtOf(clientID string) string {
+	return e.iss.Token(map[string]any{"aud": []string{"aud"}, "iss": "https://team.cloudflareaccess.com", "exp": e.now.Add(time.Minute).Unix(), "common_name": clientID})
 }
 
 func rpc(method string, params any) string {
@@ -151,7 +164,7 @@ func TestHandler_RequiresBearer(t *testing.T) {
 
 func TestHandler_NoTokenConfiguredDeniesAll(t *testing.T) {
 	e := newEndpoint(t)
-	must(t, e.st.SetSetting(ctx, "mcp_token", ""))
+	must(t, e.users.Shared().SetTokenHash(ctx, e.users.A.ID, nil))
 	for _, v := range []string{"Bearer ", "Bearer", ""} {
 		if w := e.request(listCall, header("Authorization", v)); w.Code != 401 {
 			t.Errorf("%q: %d", v, w.Code)
@@ -164,8 +177,7 @@ func TestHandler_RotationImmediate(t *testing.T) {
 	if w := e.request(listCall); w.Code != 200 {
 		t.Fatal(w.Code)
 	}
-	fresh := strings.Repeat("77", 32)
-	must(t, e.st.SetSetting(ctx, "mcp_token", fresh))
+	fresh := e.users.Token(e.users.A)
 	if w := e.request(listCall); w.Code != 401 {
 		t.Errorf("old token: %d", w.Code)
 	}
@@ -221,10 +233,7 @@ func TestPublic_OnlyMCP(t *testing.T) {
 func TestLockout_PublicListener(t *testing.T) {
 	e := newEndpoint(t)
 	for i := range 5 {
-		edit := header("Authorization", "Bearer wrong")
-		if i%2 == 0 {
-			edit = header("Cf-Access-Jwt-Assertion", "")
-		}
+		edit := header("Cf-Access-Jwt-Assertion", "")
 		// From five addresses: one alone is banned instead.
 		if w := e.request(listCall, edit, header("Cf-Connecting-Ip", fmt.Sprintf("198.51.100.%d", i))); w.Code != 401 && w.Code != 403 {
 			t.Fatalf("attempt %d: %d", i, w.Code)
@@ -263,7 +272,7 @@ func TestAudit_RecordsCalls(t *testing.T) {
 	if len(rows) != 1 {
 		t.Fatalf("%d rows: %+v", len(rows), rows)
 	}
-	want := security.AuditEntry{At: t0, Listener: "public", AccessName: "abc.access", SourceIP: "203.0.113.9", Country: "US",
+	want := security.AuditEntry{At: t0, Listener: "public", UserID: e.users.A.ID, AccessName: "a.access", SourceIP: "203.0.113.9", Country: "US",
 		Tool: "can_fly", Outcome: "ok", Args: `{"target":"Guardian"}`, ResponseBytes: w.Body.Len()}
 	if rows[0] != want {
 		t.Errorf("got  %+v\nwant %+v", rows[0], want)
@@ -290,7 +299,7 @@ func TestAudit_RecordsCalls(t *testing.T) {
 			t.Errorf("want %s/%s, got %d new rows, latest %+v", c.tool, c.outcome, len(rows)-before, rows[0])
 		}
 	}
-	if rows := e.auditRows(); rows[1].AccessName != "" || rows[2].AccessName != "abc.access" {
+	if rows := e.auditRows(); rows[1].AccessName != "" || rows[2].AccessName != "a.access" || rows[1].UserID != "" || rows[2].UserID != e.users.A.ID {
 		t.Errorf("access names of denied calls: %q %q", rows[1].AccessName, rows[2].AccessName)
 	}
 }
@@ -350,7 +359,7 @@ func TestBan_OutsideTheUS(t *testing.T) {
 
 func TestBan_StoreFailureRefuses(t *testing.T) {
 	e := newEndpoint(t)
-	_ = e.st.Close()
+	_ = e.users.Shared().Close()
 	if w := e.request(listCall); w.Code != 500 {
 		t.Errorf("status %d", w.Code)
 	}
@@ -491,10 +500,8 @@ func (s slowFresher) EnsureFresh(context.Context, int64, string) error {
 func TestHandler_TimeoutIsAnError(t *testing.T) {
 	for _, version := range []string{"2025-06-18", "2026-07-28"} {
 		e := newEndpoint(t)
-		d := &deps{st: e.st, fresh: slowFresher(100 * time.Millisecond), now: time.Now}
-		h := newHandler(e.st, d.tools(), false, e.sec)
+		h := e.serve(slowFresher(100*time.Millisecond), func(*accounts.Space) []tool { return nil })
 		h.timeout = 50 * time.Millisecond
-		e.h = h
 		body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_characters","arguments":{},"_meta":{"io.modelcontextprotocol/protocolVersion":"` + version +
 			`","io.modelcontextprotocol/clientInfo":{"name":"t","version":"1"},"io.modelcontextprotocol/clientCapabilities":{}}}}`
 		w := e.request(body, header("Mcp-Protocol-Version", version), header("Mcp-Method", "tools/call"), header("Mcp-Name", "list_characters"))
@@ -523,6 +530,7 @@ func TestHandler_NeedsEveryCheck(t *testing.T) {
 	e := newEndpoint(t)
 	for name, drop := range map[string]func(*Security){
 		"Access": func(s *Security) { s.Access = nil }, "lockout": func(s *Security) { s.Lockout = nil }, "bans": func(s *Security) { s.Bans = nil },
+		"users": func(s *Security) { s.Users = nil }, "user lockouts": func(s *Security) { s.UserLockouts = nil },
 	} {
 		sec := e.sec
 		drop(&sec)
@@ -532,7 +540,7 @@ func TestHandler_NeedsEveryCheck(t *testing.T) {
 					t.Errorf("built without %s", name)
 				}
 			}()
-			Handler(e.st, &fakeFresher{}, sec)
+			Handler(e.users.Shared(), nil, sec)
 		}()
 	}
 }

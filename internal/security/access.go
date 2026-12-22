@@ -9,7 +9,6 @@ import (
 	"errors"
 	"net/http"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/Coop25/eve-mcp/internal/jwtverify"
@@ -17,35 +16,21 @@ import (
 
 const accessHeader = "Cf-Access-Jwt-Assertion"
 
-// AccessIdentity is who Cloudflare Access let through.
-type AccessIdentity struct{ Name string } // a service token's client ID or a person's email
+// AccessIdentity is the service token Cloudflare Access let through.
+type AccessIdentity struct{ Name string } // its client ID
 
 // AccessVerifier checks the JWT Cloudflare Access adds to every request it
-// lets through. It accepts one service token (SEC-10) or one person (SEC-06).
+// lets through (SEC-10).
 type AccessVerifier struct {
-	issuer, aud     string
-	clientID, email string // exactly one is set
-	keys            *jwtverify.Keys
-	now             func() time.Time
+	issuer, aud string
+	keys        *jwtverify.Keys
+	now         func() time.Time
 }
 
-// NewAccessVerifier accepts only the service token clientID on the Access
-// application aud of the team at teamDomain.
-func NewAccessVerifier(teamDomain, aud, clientID string, hc *http.Client, now func() time.Time) *AccessVerifier {
-	v := newVerifier(teamDomain, aud, hc, now)
-	v.clientID = clientID
-	return v
-}
-
-// NewOwnerVerifier accepts only the person who signed in as email on the
-// Access application aud, and no service token.
-func NewOwnerVerifier(teamDomain, aud, email string, hc *http.Client, now func() time.Time) *AccessVerifier {
-	v := newVerifier(teamDomain, aud, hc, now)
-	v.email = strings.ToLower(email)
-	return v
-}
-
-func newVerifier(teamDomain, aud string, hc *http.Client, now func() time.Time) *AccessVerifier {
+// NewAccessVerifier accepts the service tokens of the Access application aud
+// of the team at teamDomain, and no people. Whose token it is, is for the
+// caller to find out.
+func NewAccessVerifier(teamDomain, aud string, hc *http.Client, now func() time.Time) *AccessVerifier {
 	issuer := "https://" + teamDomain
 	return &AccessVerifier{issuer: issuer, aud: aud, now: now, keys: jwtverify.New(issuer+"/cdn-cgi/access/certs", hc, now)}
 }
@@ -83,10 +68,8 @@ func (v *AccessVerifier) Verify(ctx context.Context, r *http.Request) (AccessIde
 		return AccessIdentity{}, errors.New("access: expired")
 	case p.Nbf > now+60:
 		return AccessIdentity{}, errors.New("access: not valid yet")
-	case v.clientID != "" && p.CommonName == v.clientID:
-		return AccessIdentity{Name: v.clientID}, nil
-	case v.email != "" && p.CommonName == "" && strings.ToLower(p.Email) == v.email:
-		return AccessIdentity{Name: v.email}, nil
+	case p.CommonName == "" || p.Email != "":
+		return AccessIdentity{}, errors.New("access: not a service token")
 	}
-	return AccessIdentity{}, errors.New("access: not the expected identity")
+	return AccessIdentity{Name: p.CommonName}, nil
 }

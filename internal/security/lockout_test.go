@@ -66,3 +66,26 @@ func TestLockout_Clear(t *testing.T) {
 		t.Error("Clear kept old failures")
 	}
 }
+
+func TestUserLockouts(t *testing.T) {
+	now := t0
+	var started []string
+	l := NewUserLockouts(func() time.Time { return now }, func(id string) { started = append(started, id) })
+	for range 5 {
+		l.Fail("a")
+	}
+	l.Fail("b")
+	if locked, until := l.Locked("a"); !locked || !until.Equal(t0.Add(15*time.Minute)) {
+		t.Errorf("a: %v %v", locked, until)
+	}
+	if locked, _ := l.Locked("b"); locked {
+		t.Error("one user's failures locked another")
+	}
+	if len(started) != 1 || started[0] != "a" {
+		t.Errorf("started %v", started)
+	}
+	l.Clear("a")
+	if locked, _ := l.Locked("a"); locked {
+		t.Error("still locked after Clear")
+	}
+}

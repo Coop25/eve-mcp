@@ -42,7 +42,7 @@ func (r *toIssuer) RoundTrip(req *http.Request) (*http.Response, error) {
 func accessVerifier(t *testing.T) (*AccessVerifier, *testjwt.Issuer, *toIssuer) {
 	iss := testjwt.New(t, "cf1")
 	rt := &toIssuer{target: iss.Srv.URL}
-	return NewAccessVerifier(team, aud, clientID, &http.Client{Transport: rt}, func() time.Time { return t0 }), iss, rt
+	return NewAccessVerifier(team, aud, &http.Client{Transport: rt}, func() time.Time { return t0 }), iss, rt
 }
 
 func accessClaims(kv ...any) map[string]any {
@@ -86,7 +86,6 @@ func TestAccess_Rejects(t *testing.T) {
 		"expired":            request(iss.Token(accessClaims("exp", t0.Unix()))),
 		"no exp":             request(iss.Token(accessClaims("exp", nil))),
 		"not yet valid":      request(iss.Token(accessClaims("nbf", t0.Add(time.Hour).Unix()))),
-		"wrong common_name":  request(iss.Token(accessClaims("common_name", "other.access"))),
 		"no common_name":     request(iss.Token(accessClaims("common_name", ""))),
 		"bad signature":      request(good[:strings.LastIndexByte(good, '.')+1] + strings.Repeat("A", 342)),
 		"signed by stranger": request(testjwt.New(t, "cf1").Token(accessClaims())),
@@ -100,7 +99,7 @@ func TestAccess_Rejects(t *testing.T) {
 
 func TestAccess_EmptyConfigNeverMatches(t *testing.T) {
 	iss := testjwt.New(t, "cf1")
-	v := NewAccessVerifier(team, "", "", &http.Client{Transport: &toIssuer{target: iss.Srv.URL}}, func() time.Time { return t0 })
+	v := NewAccessVerifier(team, "", &http.Client{Transport: &toIssuer{target: iss.Srv.URL}}, func() time.Time { return t0 })
 	if _, err := v.Verify(ctx, request(iss.Token(accessClaims("aud", []string{""}, "common_name", "")))); err == nil {
 		t.Error("empty aud and common_name accepted")
 	}
@@ -114,31 +113,21 @@ func TestAccess_KeysUnavailable(t *testing.T) {
 	}
 }
 
-func TestAccess_Owner(t *testing.T) {
-	iss := testjwt.New(t, "cf1")
-	verifier := func(aud, email string) *AccessVerifier {
-		return NewOwnerVerifier(team, aud, email, &http.Client{Transport: &toIssuer{target: iss.Srv.URL}}, func() time.Time { return t0 })
-	}
-	owner := func(kv ...any) *http.Request {
-		return request(iss.Token(accessClaims(append([]any{"common_name", nil, "sub", "user-id", "email", "Me@example.com"}, kv...)...)))
-	}
-	if id, err := verifier(aud, "me@Example.com").Verify(ctx, owner()); err != nil || id.Name != "me@example.com" {
-		t.Errorf("%+v %v", id, err)
-	}
-	for name, r := range map[string]*http.Request{
-		"no assertion":        request(),
-		"somebody else":       owner("email", "you@example.com"),
-		"no email":            owner("email", nil),
-		"service token":       request(iss.Token(accessClaims())),
-		"service token+email": owner("common_name", clientID),
-		"MCP application":     owner("aud", []string{"mcp-aud"}),
-		"expired":             owner("exp", t0.Unix()),
-	} {
-		if id, err := verifier(aud, "me@example.com").Verify(ctx, r); err == nil || id.Name != "" {
-			t.Errorf("%s: accepted (%+v)", name, id)
+// Which service token it is decides who the user is, so any one of this
+// application is let through by name. People have no business here.
+func TestAccess_AnyServiceTokenByName(t *testing.T) {
+	v, iss, _ := accessVerifier(t)
+	for _, name := range []string{clientID, "other.access"} {
+		if id, err := v.Verify(ctx, request(iss.Token(accessClaims("common_name", name)))); err != nil || id.Name != name {
+			t.Errorf("%s: %+v %v", name, id, err)
 		}
 	}
-	if _, err := verifier(aud, "").Verify(ctx, owner("email", "")); err == nil {
-		t.Error("empty email accepted")
+	for what, r := range map[string]*http.Request{
+		"a person":                  request(iss.Token(accessClaims("common_name", nil, "email", "me@example.com"))),
+		"a person named like token": request(iss.Token(accessClaims("email", "me@example.com"))),
+	} {
+		if id, err := v.Verify(ctx, r); err == nil || id.Name != "" {
+			t.Errorf("%s: accepted (%+v)", what, id)
+		}
 	}
 }

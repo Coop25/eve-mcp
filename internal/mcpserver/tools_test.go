@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -12,6 +11,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/Coop25/eve-mcp/internal/accounts/accountstest"
 	"github.com/Coop25/eve-mcp/internal/store"
 )
 
@@ -43,16 +43,7 @@ func must(t *testing.T, err error) {
 	}
 }
 
-func newStore(t *testing.T) *store.Store { return openStore(t, filepath.Join(t.TempDir(), "t.db")) }
-
-func openStore(t *testing.T, path string) *store.Store {
-	st, err := store.Open(path)
-	must(t, err)
-	t.Cleanup(func() { _ = st.Close() })
-	return st
-}
-
-func seedRef(t *testing.T, st *store.Store) {
+func seedRef(t *testing.T, st *store.Shared) {
 	skill := func(id int32, name, group string, req map[int32]int) store.RefType {
 		return store.RefType{ID: id, Name: name, GroupName: group, CategoryID: 16, Published: true, RequiredSkills: req}
 	}
@@ -72,7 +63,7 @@ func seedRef(t *testing.T, st *store.Store) {
 }
 
 // seedChar adds a character with skills synced at t0 and attributes 1 h earlier.
-func seedChar(t *testing.T, st *store.Store, id int64, name string, rows ...store.SkillRow) {
+func seedChar(t *testing.T, st *store.User, id int64, name string, rows ...store.SkillRow) {
 	must(t, st.UpsertCharacter(ctx, store.Character{ID: id, Name: name, TokenStatus: store.TokenOK, RefreshTokenEnc: []byte("sealed"), AddedAt: t0}))
 	must(t, st.ReplaceSkills(ctx, id, store.SkillSet{TotalSP: 5000000, UnallocatedSP: 1000, Rows: rows, UpdatedAt: t0}))
 	must(t, st.SetAttributes(ctx, id, store.Attributes{Charisma: 17, Intelligence: 18, Memory: 19, Perception: 27, Willpower: 21, UpdatedAt: t0}))
@@ -94,15 +85,17 @@ func connect(t *testing.T, srv *mcp.Server) *mcp.ClientSession {
 }
 
 type caller struct {
-	t  *testing.T
-	st *store.Store
-	f  *fakeFresher
-	cs *mcp.ClientSession
+	t   *testing.T
+	st  *store.User
+	ref *store.Shared
+	f   *fakeFresher
+	cs  *mcp.ClientSession
 }
 
 func setup(t *testing.T) *caller {
-	c := &caller{t: t, st: newStore(t), f: &fakeFresher{}}
-	c.cs = connect(t, buildServer((&deps{st: c.st, fresh: c.f, now: func() time.Time { return t0 }}).tools(), false))
+	users := accountstest.New(t)
+	c := &caller{t: t, st: users.Of(users.A).Store, ref: users.Shared(), f: &fakeFresher{}}
+	c.cs = connect(t, buildServer((&deps{st: c.st, ref: c.ref, fresh: c.f, now: func() time.Time { return t0 }}).tools(), false))
 	return c
 }
 
@@ -166,7 +159,7 @@ func TestListCharacters(t *testing.T) {
 
 func TestGetSkills_FilterAndCap(t *testing.T) {
 	c := setup(t)
-	seedRef(t, c.st)
+	seedRef(t, c.ref)
 	rows := []store.SkillRow{{SkillID: amarrCruiser, TrainedLevel: 4, ActiveLevel: 4, SP: 226275}, {SkillID: smallHybrid, TrainedLevel: 5, ActiveLevel: 3, SP: 256000}, {SkillID: gunnery, TrainedLevel: 1, ActiveLevel: 1, SP: 250}}
 	seedChar(t, c.st, 1, "Zed", rows...)
 	out := c.ok("get_skills", map[string]any{"character": "zed", "filter": "GUNNERY"})
@@ -210,7 +203,7 @@ func TestGetSkills_NeedsOneCharacter(t *testing.T) {
 
 func TestGetSkillQueue_Flags(t *testing.T) {
 	c := setup(t)
-	seedRef(t, c.st)
+	seedRef(t, c.ref)
 	seedChar(t, c.st, 1, "Zed")
 	at := func(d time.Duration) *time.Time { v := t0.Add(d); return &v }
 	cases := []struct {
@@ -239,7 +232,7 @@ func TestGetSkillQueue_Flags(t *testing.T) {
 
 func TestCanFly_Ship(t *testing.T) {
 	c := setup(t)
-	seedRef(t, c.st)
+	seedRef(t, c.ref)
 	seedChar(t, c.st, 1, "Zed", store.SkillRow{SkillID: amarrCruiser, TrainedLevel: 4, ActiveLevel: 4, SP: 226275}, store.SkillRow{SkillID: logiCruisers, TrainedLevel: 1, ActiveLevel: 1, SP: 1500})
 	seedChar(t, c.st, 2, "Ace", store.SkillRow{SkillID: amarrCruiser, TrainedLevel: 5, ActiveLevel: 5, SP: 1280000}, store.SkillRow{SkillID: logiCruisers, TrainedLevel: 1, ActiveLevel: 1, SP: 1500})
 	out := c.ok("can_fly", map[string]any{"target": "guardian"})
@@ -263,7 +256,7 @@ func TestCanFly_Ship(t *testing.T) {
 
 func TestCanFly_UnknownItemsReported(t *testing.T) {
 	c := setup(t)
-	seedRef(t, c.st)
+	seedRef(t, c.ref)
 	seedChar(t, c.st, 1, "Zed")
 	out := c.ok("can_fly", map[string]any{"target": "[Guardian, Logi]\nLarge Remote Armor Repairr II\nLarge Remote Armor Repairr II\nLarge Remote Armor Repairer II /OFFLINE\n[Empty Med slot]\n"})
 	if out["target_type"] != "fit" || !slices.Equal(out["unknown_items"].([]any), []any{"Large Remote Armor Repairr II"}) {
@@ -281,7 +274,7 @@ func TestCanFly_UnknownItemsReported(t *testing.T) {
 
 func TestCanFly_AlphaLimited(t *testing.T) {
 	c := setup(t)
-	seedRef(t, c.st)
+	seedRef(t, c.ref)
 	seedChar(t, c.st, 1, "Zed", store.SkillRow{SkillID: amarrCruiser, TrainedLevel: 5, ActiveLevel: 4, SP: 1280000}, store.SkillRow{SkillID: logiCruisers, TrainedLevel: 1, ActiveLevel: 1, SP: 1500})
 	r := list(c.ok("can_fly", map[string]any{"target": "Guardian"})["results"])[0]
 	if r["alpha_limited"] != true || r["can_fly"] != false || r["total_training_time"] != "0m" {
@@ -299,7 +292,7 @@ func TestCanFly_NoRefData(t *testing.T) {
 
 func TestResolve_AccountLabel(t *testing.T) {
 	c := setup(t)
-	seedRef(t, c.st)
+	seedRef(t, c.ref)
 	for id, name := range map[int64]string{1: "Zed", 2: "Abe", 3: "Main"} {
 		seedChar(t, c.st, id, name)
 		label := "Alts"
@@ -323,7 +316,7 @@ func TestResolve_AccountLabel(t *testing.T) {
 
 func TestToolsRefreshBeforeReading(t *testing.T) {
 	c := setup(t)
-	seedRef(t, c.st)
+	seedRef(t, c.ref)
 	seedChar(t, c.st, 1, "Zed")
 	for tool, want := range map[string][]string{
 		"list_characters": {"affiliation", "skillqueue", "skills"}, "get_skills": {"attributes", "skills"},
@@ -374,8 +367,7 @@ func toolNames(t *testing.T, cs *mcp.ClientSession) []string {
 }
 
 func TestPublic_ToolSet(t *testing.T) {
-	st := newStore(t)
-	d := &deps{st: st, fresh: &fakeFresher{}, now: time.Now}
+	d := &deps{fresh: &fakeFresher{}, now: time.Now}
 	type none struct{}
 	extra := func(name string, e Exposure) tool {
 		return newTool(name, "Test.", e, func(context.Context, none) (none, error) { return none{}, nil })
@@ -398,7 +390,7 @@ func TestPublic_ToolSet(t *testing.T) {
 func TestToolOutput_Sanitized(t *testing.T) {
 	c := setup(t)
 	const evil = "Bad\u202e\u200b\x1b"
-	must(t, c.st.ReplaceRefData(ctx, "b", []store.RefType{
+	must(t, c.ref.ReplaceRefData(ctx, "b", []store.RefType{
 		{ID: 1, Name: evil + "Skill", GroupName: evil + "Group", CategoryID: 16},
 		{ID: 2, Name: "Ship", RequiredSkills: map[int32]int{1: 5}},
 	}, []store.RefSkill{{ID: 1, PrimaryAttr: 167, SecondaryAttr: 168, Rank: 1}}))
@@ -430,6 +422,7 @@ func TestToolOutput_Sanitized(t *testing.T) {
 
 func TestToolErrors_HideInternals(t *testing.T) {
 	c := setup(t)
+	seedRef(t, c.ref)
 	seedChar(t, c.st, 1, "Zed")
 	_ = c.st.Close()
 	for tool, args := range map[string]map[string]any{"list_characters": nil, "get_skills": nil, "get_skill_queue": nil, "can_fly": {"target": "Guardian"}} {
@@ -441,7 +434,7 @@ func TestToolErrors_HideInternals(t *testing.T) {
 
 func TestCanFly_UnknownItemsCapped(t *testing.T) {
 	c := setup(t)
-	seedRef(t, c.st)
+	seedRef(t, c.ref)
 	fit := "[Guardian, x]\n"
 	for i := range maxUnknownItems + 7 {
 		fit += fmt.Sprintf("No Such Module %d\n", i)
