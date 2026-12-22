@@ -3,42 +3,45 @@
 How the controls in `threat-model.md` are built. Requirements are numbered in
 `security-requirements.md`; this document explains them.
 
-## 1. Two listeners, two Access applications
+## 1. Two listeners
 
-The binary opens two HTTP listeners. They share the database and nothing else. Both
+The binary opens two HTTP listeners. They share the databases and nothing else. Both
 are reached only through Cloudflare. The one exception is the local door (section 6),
 which is shut unless opened by hand.
 
 | Listener | Bind | Reached through | Who gets in | Serves |
 | --- | --- | --- | --- | --- |
-| Panel | `127.0.0.1:8090` | cloudflared, `https://eve.<domain>` | One person, by Access login and then Discord login | Admin panel, SSO callback |
-| MCP | `127.0.0.1:8091` | cloudflared, `https://eve-mcp.<domain>` | One service token plus the bearer token | `/mcp` with reviewed tools; every other path 404 |
+| Panel | `127.0.0.1:8090` | cloudflared, `https://eve.<domain>` | Users the admin added, by Discord login | Each user's pages, the admin's, SSO callback |
+| MCP | `127.0.0.1:8091` | cloudflared, `https://eve-mcp.<domain>` | A user's service token plus the same user's MCP token | `/mcp` with reviewed tools; every other path 404 |
 
-- Each hostname has its own Access application, so each has its own AUD tag. The app
-  refuses to start when both are the same: the MCP service token must never be good for
-  the panel, nor the panel login for `/mcp`.
+- Only the MCP hostname has an Access application. The panel had one too; the owner dropped
+  it for the Discord login alone when members came in.
 - The tunnel has two rules, `eve.<domain>` → `http://127.0.0.1:8090` and
   `eve-mcp.<domain>` → `http://127.0.0.1:8091`, then `http_status:404`. Swapped by
   mistake, each listener still refuses the other's credentials, and the panel also the
   other's `Host`.
-- Another process on the home server can reach both ports but has no Access JWT.
+- Another process on the home server can reach both ports but has no Access JWT for the
+  one and no session for the other.
 
 ## 2. MCP: three independent checks, in this order
 
 1. **Cloudflare Access** (edge). A self-hosted Access application on
-   `eve-mcp.<domain>` with a single policy, action **Service Auth**, allowing one
-   service token. No identity-provider login, no bypass rules. Cloudflare drops
+   `eve-mcp.<domain>` with a single policy, action **Service Auth**, naming one service
+   token per user. No identity-provider login, no bypass rules. Cloudflare drops
    everything else before it reaches the home server.
 2. **Access JWT check** (app). Cloudflare adds `Cf-Access-Jwt-Assertion`. The app
    verifies the RS256 signature against
    `https://<team>.cloudflareaccess.com/cdn-cgi/access/certs` (cached, re-fetched on
    unknown `kid`), `aud` equal to the application's AUD tag, `iss` equal to the team
-   URL, `exp` in the future, and `common_name` equal to the expected service-token
-   client ID. Missing or invalid → 403. This stops anything that reaches port 8091
+   URL, `exp` in the future, and `common_name`, which must be the client ID of a user. That
+   settles whose data the request can be about; nothing in the request itself can. Missing or invalid → 403. This stops anything that reaches port 8091
    without going through Access.
-3. **App bearer token**. `Authorization: Bearer <token>`, compared in constant time
-   against the current token in settings. Rotation from the panel applies on the next
-   request.
+3. **App bearer token**. `Authorization: Bearer <token>`, its SHA-256 compared in
+   constant time with that user's. Another user's token is as wrong as none. A new token
+   made on the panel applies on the next request.
+
+Then the user's state decides: suspended or cut off means 403. It is read again after the
+tool has run, so nothing leaves for somebody stopped during the call.
 
 Before any of those, the listener rejects every request, on any path, from a banned
 address or from outside the US (section 3). It also rejects a request with an `Origin`
@@ -47,7 +50,8 @@ header (no browser should ever call it), a body over 1 MiB, and anything but
 
 ## 3. Lockout, rate limits, alerts
 
-- Cloudflare WAF rate-limit rule on `eve-mcp.<domain>/mcp`: 120 requests per minute.
+- Cloudflare WAF rate-limit rule on `eve-mcp.<domain>/mcp`: 120 requests per minute, and
+  the same on the panel's `/login`.
 - Cloudflare WAF custom rule: block both hostnames for every country but the US.
   The app checks the same thing again.
 - Bans and the country check hold for both listeners.
@@ -58,27 +62,37 @@ header (no browser should ever call it), a body over 1 MiB, and anything but
   the request is refused and alerted on, but nobody is banned: a changed Cloudflare
   setting must not ban the owner.
 - Bans answer 403, survive restarts, and are lifted only on the panel's Audit page.
-  For that reason the owner's Access login works on the panel from a banned address.
+  A browser where the admin is already signed in works on the panel from a banned
+  address. Signing in from one does not: before the login nobody can tell who it is.
+- Right credentials of somebody suspended or cut off never count, so their client is not
+  banned for retrying.
 - App lockout, for failures spread over several addresses: 5 failed checks within 10
-  minutes → the public listener answers 503 to everything for 15 minutes. A failure
+  minutes → 503 for 15 minutes. Without a valid Access JWT that is for everybody; with
+  one, only for the user it names, so a member can't lock out the others. A failure
   that bans its address does not count. The panel shows the lockout with a **Clear**
   button.
 - Alerts (Discord webhook in `ALERT_DISCORD_WEBHOOK`, required by the compose file):
   - `wrong_bearer`: Access let the caller in but the bearer token was wrong, so the
     service token is probably stolen
   - `ip_banned`, `lockout_started`, `unknown_origin`
-  - `panel_login_denied`: somebody else's Discord account at the panel. On the normal
-    address they already passed the Access login, so that account is compromised
+  - `unknown_service_token`: Access let in a service token that belongs to no user, so its
+    policy is too wide or somebody removed still has theirs
+  - `user_lockout_started`: one user's MCP is locked
+  - `panel_login_denied`: a Discord account that is not a user, or a made-up code
+  - `character_claimed`, `character_claim_conflict`: a user signed in with a character that
+    another one has
+  - `user_file_unusable`, `user_file_unknown`: a user's database can't be opened, or belongs
+    to nobody
   - `local_door_opened`, `local_door_denied`
-  - `panel_denied`: a request reached the panel without the owner's login. Access should
-    have stopped it, so its application is misconfigured or something on the home server
-    is probing
-  - every sensitive panel action: `panel_login`, `token_revealed`, `token_rotated`,
-    `character_added`, `character_removed`, `ip_unbanned`, `lockout_cleared`
+  - every sensitive panel action: `panel_login`, `token_created`,
+    `character_added`, `character_removed`, `ip_unbanned`, `lockout_cleared`, `user_added`,
+    `user_edited`, `user_suspended`, `user_restored`, `user_removed`, `cut_off`,
+    `let_back_in`
   - `character_revoked`
 
   Those an attacker can cause at will are sent once per kind in 10 minutes, and the
-  next one says how many were left out. Alerts never include tokens or tool results.
+  next one says how many were left out. Alerts never include tokens or tool results. About
+  members they name the user, never the character.
 
 ## 4. What the public endpoint may return
 
@@ -86,7 +100,7 @@ header (no browser should ever call it), a body over 1 MiB, and anything but
   on the listener.
 - Milestone 1 tools (`list_characters`, `get_skills`, `get_skill_queue`, `can_fly`)
   are `public`. Tools returning live location or current ship are tagged `location`:
-  served only with the setting `public_location` (default off). Turning it on raises an
+  served only with the user's own setting `public_location` (default off). Turning it on raises an
   alert.
 - Strings that other players control (names of characters, corporations, alliances,
   structures, fittings, items) are stripped of control characters and zero-width
@@ -99,29 +113,29 @@ header (no browser should ever call it), a body over 1 MiB, and anything but
 
 | Secret | Stored | Never |
 | --- | --- | --- |
-| Refresh tokens | SQLite, AES-256-GCM, key `EVE_MCP_SECRET_KEY` | Logged, returned by any endpoint, written unsealed |
+| Refresh tokens | SQLite, AES-256-GCM, a key per user derived from `EVE_MCP_SECRET_KEY` (HKDF) | Logged, returned by any endpoint, written unsealed |
 | `EVE_MCP_SECRET_KEY` | `.env` (mode 600), offline copy in the password manager | In the database, in backups, in git |
-| MCP bearer token | SQLite settings, shown once per reveal on the panel | In logs, in URLs |
-| Access service token | Cloudflare, and desktop env vars | In config files that get synced or committed |
+| MCP tokens | SHA-256 only, shown once when made | In logs, in URLs, in clear in the database |
+| Access service tokens | Cloudflare, and each user's desktop env vars; the app knows only the client ID | In config files that get synced or committed |
 | EVE and Discord client secrets | `.env` | Logged |
 
 - The logger is a `slog` handler that redacts any attribute named like a secret and
   any string matching a JWT or a 64-hex token.
-- Backups: nightly `sqlite3 .backup` → `age`-encrypted to a public key whose private
+- Backups: nightly `sqlite3 .backup` of every database → one archive, `age`-encrypted to a public key whose private
   half is offline. The secret key is backed up separately.
 
 ## 6. Panel
 
-- Cloudflare Access application on `eve.<domain>`: one Allow policy for one email
-  address, one login method, and that account protected by a hardware key.
-- The app checks the Access JWT itself on every request and path: signature, `iss`,
-  expiry, `aud` = `CF_ACCESS_PANEL_AUD`, `email` = `PANEL_EMAIL`, and no service token.
-  Anything else is 403. If Access is ever switched off or misconfigured, the panel
-  closes rather than opens.
-- Then a Discord login (`identify` scope only), and only the user ID
-  `DISCORD_OWNER_ID`. So taking over the Cloudflare account alone does not open the
-  panel. The app keeps no Discord token. Sessions last 12 hours, live in memory only and
-  use a `__Host-` cookie.
+- The only login is Discord (`identify` scope only). The account must be one the admin
+  added, not suspended or cut off, and have two-factor authentication on. The app keeps no
+  Discord token.
+- Sessions last 12 hours, live in memory only and use a `__Host-` cookie. Each holds the
+  user and a counter that rises when the user is suspended, edited, cut off or removed;
+  user and counter are checked on every request.
+- One table lists every page with who it is for. Pages for users are handed that user's
+  data and nothing that leads to another's. The admin's answer 404 to members.
+- A sign-in at EVE works only in the panel session that started it, so nobody can slip a
+  character into somebody else's account.
 - Sensitive actions are put in the audit log before they happen. If that fails, they
   don't happen.
 - `Host` must equal the panel hostname; anything else 421.
@@ -131,9 +145,10 @@ header (no browser should ever call it), a body over 1 MiB, and anything but
   https://images.evetech.net; frame-ancestors 'none'`, `X-Content-Type-Options:
   nosniff`, `Referrer-Policy: no-referrer`, `Strict-Transport-Security`.
 - Audit page: banned addresses, and the last 1,000 MCP calls and panel actions with
-  time, listener, Access identity, source IP and country (`Cf-Connecting-IP`,
+  time, listener, user, service token, source IP and country (`Cf-Connecting-IP`,
   `Cf-IPCountry`), tool, outcome, response size.
-  Arguments are stored; results are not. Kept 90 days.
+  Arguments are stored; results are not. Kept 90 days. The admin alone sees this page,
+  without the arguments of members' calls. Everybody sees their own calls under Activity.
 
 ### Local door
 
@@ -145,13 +160,29 @@ A second way in for when Cloudflare is down or misconfigured. Off unless
   the lockout to get the door.
 - Listens on that one private address. Serves LAN addresses only and refuses anything
   forwarded. The unusual port keeps it out of the way; it protects nothing.
-- Same Discord login, with sessions of its own that end when the door shuts.
+- Same Discord login, for the admin only, with sessions of its own that end when the door shuts.
 - Plain HTTP, so somebody on the LAN could read the traffic and take over the session
-  while the door is open. The bearer token cannot be revealed there. Characters cannot be
-  added either, since EVE sends sign-ins only to the normal address.
+  while the door is open. MCP tokens cannot be made there, nor users
+  added, edited or removed. Characters cannot be added either, since EVE sends sign-ins only to the normal address.
 - Needs Discord, and so a working internet connection.
 
-## 7. Host and container
+## 7. Users
+
+- One SQLite file per user under `users/`, named by a random ID, with everything about
+  their characters. Users, claims, bans, audit log and EVE's reference data are in the
+  shared `eve-mcp.db`. A query over one user's file can't return another's rows.
+- Code that serves a user gets a *space*: that file, the key for its tokens, and nothing
+  else. Only the package `accounts` knows more than one user. A file says whose it is and is
+  refused under another name.
+- A character belongs to one user. Somebody else signing in with it gets a refusal that
+  doesn't say why, and the admin an alert.
+- Suspending keeps the data and stops everything. Removing revokes the EVE tokens and
+  deletes the file; if that is interrupted, it is finished at the next start.
+- **Cut off everyone** suspends all members and closes MCP for the admin too. It is a flag in
+  the shared database, so `eve-mcp cut-off` works while the panel doesn't, and before a
+  restored backup is started.
+
+## 8. Host and container
 
 - Image: distroless `static-debian12:nonroot`, pinned by digest, built with
   `CGO_ENABLED=0 -trimpath`.
@@ -163,7 +194,7 @@ A second way in for when Cloudflare is down or misconfigured. Off unless
   forwarded.
 - The home server runs unattended security updates; SSH is key-only.
 
-## 8. Code and supply chain
+## 9. Code and supply chain
 
 - Private GitHub repository.
 - `.gitignore` covers `.env*` except `.env.example`, `*.db*`, `*.age`.
@@ -173,10 +204,11 @@ A second way in for when Cloudflare is down or misconfigured. Off unless
 - Dependencies limited to: MCP Go SDK, `modernc.org/sqlite`, `ulikunitz/xz`,
   `golang.org/x/sync`. Adding one needs a line in the PR saying why.
 
-## 9. Accounts and desktop
+## 10. Accounts and desktop
 
 - Hardware-key 2FA (YubiKey) on Cloudflare, GitHub, the EVE account that owns the
-  developer application, the account used for the panel's Access login, and Discord.
+  developer application, and Discord. Members need Discord's two-factor authentication;
+  the panel refuses them without.
 - Cloudflare notification for Access policy changes, to email.
 - Claude Code: `claude mcp add --transport http eve https://eve-mcp.<domain>/mcp
   --header "Authorization: Bearer ${EVE_MCP_TOKEN}" --header
@@ -185,11 +217,14 @@ A second way in for when Cloudflare is down or misconfigured. Off unless
   `bearer_token_env_var` plus `env_http_headers` for the two Access headers (check
   the current Codex docs for the exact key names before setup).
 
-## 10. If something leaks
+## 11. If something leaks
 
-1. Panel → **Rotate token** (bearer) and Cloudflare → rotate the service token.
+0. Not sure what is going on: **Cut off everyone** on the Admin page, or `eve-mcp cut-off`
+   on the server.
+1. The user it is about: Connect → **New token**, and Cloudflare → a new service token for
+   them, whose client ID goes on the Admin page.
 2. Revoke every character at <https://community.eveonline.com/support/third-party-applications/>
    and re-add them, which issues new refresh tokens.
 3. If the database or key may be out: generate a new `EVE_MCP_SECRET_KEY`, delete
-   the database, re-add characters.
+   the databases, add the users and characters again.
 4. Read the audit log for what was accessed and from where.

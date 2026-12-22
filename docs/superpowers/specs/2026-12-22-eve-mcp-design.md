@@ -1,7 +1,8 @@
 # eve-mcp design
 
 > Changed after this was written: the panel is no longer LAN-only behind Caddy. It is
-> reached through Cloudflare, like the MCP endpoint. `docs/security` is current.
+> reached through Cloudflare, like the MCP endpoint. The server has several users, see
+> `2026-12-22-multi-user-design.md`. `docs/security` is current.
 
 Living design doc: https://claude.ai/artifact/3ERZKR8XNHvQqnLu5PNM2W (this file is the
 repo copy of its decisions as of 2026-12-22; the doc wins where they differ).

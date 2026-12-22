@@ -1,9 +1,10 @@
 # eve-mcp
 
-A self-hosted server that keeps my EVE Online characters' data synced from ESI and
-serves it to Claude Code and Codex as an MCP server. Characters are signed in on an
-admin panel. Panel and MCP endpoint are both reached through Cloudflare Tunnel, behind
-Cloudflare Access. Everything it asks ESI for is read-only.
+A self-hosted server that keeps EVE Online characters' data synced from ESI and serves it
+to Claude Code and Codex as an MCP server. It has one admin and any number of members the
+admin adds. Each signs in to the panel with Discord, adds their own characters and gets
+their own MCP token, which reaches those characters and no others. Everything is reached
+through Cloudflare Tunnel, and everything it asks ESI for is read-only.
 
 MCP tools so far: `list_characters`, `get_skills`, `get_skill_queue`, `can_fly`.
 
@@ -16,18 +17,21 @@ Read these before changing anything; they win over every other document:
 
 | Listener | Bind | Address | Who gets in |
 | --- | --- | --- | --- |
-| Panel | `127.0.0.1:8090` | `https://eve.<domain>` | me, by Cloudflare Access login and then Discord login |
-| MCP | `127.0.0.1:8091` | `https://eve-mcp.<domain>/mcp` | the Access service token plus the app's bearer token |
+| Panel | `127.0.0.1:8090` | `https://eve.<domain>` | users the admin added, by Discord login with two-factor authentication |
+| MCP | `127.0.0.1:8091` | `https://eve-mcp.<domain>/mcp` | a user's Access service token plus the same user's MCP token |
 
-The app checks Cloudflare's signature on every request itself, so it stays closed if
-Access is ever misconfigured. Everything must come from the US: any other country bans
-the address on sight. Five failed sign-ins from one address in a day ban it too. Bans
-last until you lift them on the panel's Audit page, which your own login can open even
-from a banned address. Five failures in 10 minutes spread over several addresses lock
-the MCP endpoint for 15 minutes.
+The app checks Cloudflare's signature on every MCP request itself, so that endpoint
+stays closed if Access is ever misconfigured. The panel has no Access login in front of
+it: Discord is its only lock, so protect that account well. Everything must come from
+the US: any other country bans the address on sight. Five failed sign-ins from one
+address in a day ban it too. Bans last until the admin lifts them on the Audit page. A
+browser where the admin is already signed in can open it from a banned address; signing
+in from one doesn't work, so use another network or the local door then. Five failures
+in 10 minutes spread over several addresses lock the MCP endpoint for 15 minutes: for
+one user if their service token was used, otherwise for everybody.
 
-After rotating the bearer token, update `EVE_MCP_TOKEN` and restart the clients before
-using them, or their old token gets your own address banned.
+After making a new MCP token, update `EVE_MCP_TOKEN` and restart the clients before
+using them, or the old token gets your own address banned.
 
 Security alerts go to Discord; the
 [architecture](docs/security/security-architecture.md#3-lockout-rate-limits-alerts)
@@ -55,28 +59,23 @@ esi-fittings.read_fittings.v1 esi-characters.read_loyalty.v1
 
 ### 2. Cloudflare
 
-Create both Access applications *before* the tunnel, so neither hostname is ever
-reachable without one.
+Create the Access application *before* the tunnel, so the MCP hostname is never reachable
+without it.
 
-1. **Login method** (Zero Trust > Integrations or Settings > Authentication, depending on
-   the dashboard version): add one for an account that has a YubiKey, such as GitHub.
-2. **Panel application**, self-hosted, on `eve.<domain>` (the whole host, no path):
-   - exactly one policy: action **Allow**, include **Emails** with only your address
-   - only the login method from step 1; turn off one-time PIN, which is only as safe as
-     your mailbox
-   - session duration 24 hours or less, cookie SameSite **Lax** if you set it
-   - its AUD tag goes into `CF_ACCESS_PANEL_AUD`, your address into `PANEL_EMAIL`
-3. **Service token** (Access > Service credentials). Keep the client ID and secret; the
-   secret is shown once.
-4. **MCP application**, self-hosted, on `eve-mcp.<domain>`, with exactly one policy:
-   action **Service Auth**, include that one service token. No login methods, no bypass.
-   Its AUD tag goes into `CF_ACCESS_AUD`.
-5. **Tunnel** with two public hostnames: `eve.<domain>` → `http://127.0.0.1:8090` and
+1. **Service token** (Access > Service credentials) for yourself. Keep the client ID and
+   secret; the secret is shown once. The client ID goes into `CF_ACCESS_CLIENT_ID`.
+2. **MCP application**, self-hosted, on `eve-mcp.<domain>`, with exactly one policy:
+   action **Service Auth**, include that service token and later one per member, each by
+   name. Never "any service token". No login methods, no bypass. Its AUD tag goes into
+   `CF_ACCESS_AUD`.
+3. **Tunnel** with two public hostnames: `eve.<domain>` → `http://127.0.0.1:8090` and
    `eve-mcp.<domain>` → `http://127.0.0.1:8091`. The catch-all stays `http_status:404`.
    Copy the tunnel token.
-6. **WAF rate limit** on `eve-mcp.<domain>/mcp`: block above 120 requests per minute
-   per IP. Plans that only offer 10-second periods: 20 per 10 seconds.
-7. **WAF custom rule**, action Block:
+4. **WAF rate limit** on the MCP endpoint and the panel's sign-in: requests where
+   `http.request.uri.path eq "/mcp" or starts_with(http.request.uri.path, "/login")`,
+   block above 120 per minute per IP. Plans that only offer 10-second periods: 20 per 10
+   seconds.
+5. **WAF custom rule**, action Block:
    `(http.host in {"eve.<domain>" "eve-mcp.<domain>"} and ip.src.country ne "US")`. The
    app bans those addresses itself; this stops them before they reach the house. Keep
    **Network > IP Geolocation** on: without the country header the app refuses everyone.
@@ -109,20 +108,22 @@ Put an offline copy of `EVE_MCP_SECRET_KEY` in the password manager. Then open
 
 - [ ] SEC-30: the tunnel has the two hostnames above, then 404. The router forwards no
       ports.
-- [ ] SEC-31: each Access application has its one policy. In a private window
-      `https://eve.<domain>` shows Cloudflare's login, and another account is refused.
+- [ ] SEC-31: the Access application has its one policy. In a private window
+      `https://eve.<domain>` shows the panel's Discord sign-in, and a Discord account
+      that is not a user is refused.
       `curl -i https://eve-mcp.<domain>/mcp` without headers is refused by Cloudflare.
       Both WAF rules are on.
 - [ ] SEC-32: `docker inspect -f '{{.Config.User}} {{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}} {{.HostConfig.PidsLimit}} {{.HostConfig.Memory}}' eve-mcp-app-1`
       prints `65532:65532 true [ALL] [no-new-privileges:true] 128 536870912`.
 - [ ] `sudo ss -ltnp` on the home server shows 8090, 8091 and 20241 (cloudflared metrics)
       on 127.0.0.1 only, and nothing on 47615.
-- [ ] Reveal the token on the panel: a `token_revealed` alert arrives in Discord.
+- [ ] Make a token on the panel: a `token_created` alert arrives in Discord.
+- [ ] With a second user: neither sees the other's characters on the panel or through MCP.
 
 ### Accounts (SEC-60, SEC-61)
 
 - [ ] Hardware-key 2FA (YubiKey) on Cloudflare, GitHub, the EVE account that owns the
-      developer application, the account you sign in to the panel with, and Discord.
+      developer application, and Discord. Discord is the panel's only login.
 - [ ] Cloudflare notification for Access policy changes, by email.
 - [ ] MCP credentials only in environment variables on the desktop, as below.
 
@@ -136,15 +137,17 @@ docker compose --env-file .env -f deploy/compose.yml exec app /eve-mcp local-acc
 docker compose --env-file .env -f deploy/compose.yml exec app /eve-mcp local-access off   # shut it now
 ```
 
-Then open that address from the LAN and sign in with Discord. The connection is not
-encrypted, so revealing the token and adding characters work only at the normal address.
+Then open that address from the LAN and sign in with Discord. Only the admin can. The
+connection is not encrypted, so making a token, adding characters and adding, editing or
+removing users work only at the normal address.
 A lockout is no reason to use it: that closes the MCP endpoint, not the panel. If the
 server runs a firewall, allow the port from the LAN only.
 
 ## Connect Claude Code and Codex
 
 Set three user environment variables on the desktop: `EVE_MCP_TOKEN` (panel >
-Connect > Reveal token), `EVE_CF_ID` and `EVE_CF_SECRET` (the Access service token).
+Connect > New token, shown once), `EVE_CF_ID` and `EVE_CF_SECRET` (your
+Access service token; members get theirs from the admin).
 The Connect page has these snippets with the real URLs filled in.
 
 Claude Code. Keep the **single** quotes: in double quotes the shell replaces the
@@ -165,10 +168,34 @@ bearer_token_env_var = "EVE_MCP_TOKEN"
 env_http_headers = { "CF-Access-Client-Id" = "EVE_CF_ID", "CF-Access-Client-Secret" = "EVE_CF_SECRET" }
 ```
 
+## Users
+
+To add somebody:
+
+1. They send you their Discord ID (Settings > Advanced > Developer Mode, right-click their
+   own name, **Copy User ID**) and turn on two-factor authentication in Discord.
+2. In Cloudflare make a service token for them and add it to the MCP application's policy.
+3. On the panel's Admin page add them: name, Discord ID, the token's client ID.
+4. Send them the token's ID and secret privately. The app never stores the secret.
+5. They sign in at `https://eve.<domain>`, add their characters, make an MCP token and set
+   up their client as above.
+
+What you can do about a user, on the Admin page:
+
+- **Suspend** stops their panel, MCP and syncing at the next request and keeps their data.
+- **Remove** deletes their data and revokes their EVE tokens. Afterwards delete their
+  service token in Cloudflare too. Backups keep their data until they expire.
+- **Cut off everyone** stops all members, and MCP for you as well. If the panel is out of
+  reach, run it on the server:
+  `docker compose --env-file .env -f deploy/compose.yml exec app /eve-mcp cut-off`
+
+Members should know: the panel doesn't show you their characters or what they ask, but
+whoever runs the server holds the keys and could read all of it.
+
 ## Backups
 
-`scripts/backup.sh` writes an `age`-encrypted copy of the database and never touches
-`.env` (SEC-42). It needs `sqlite3` and `age` on the home server. Create the key pair
+`scripts/backup.sh` writes one `age`-encrypted archive with all users' data and never
+touches `.env` (SEC-42). It needs `sqlite3` and `age` on the home server. Create the key pair
 with `age-keygen` on another machine, keep the private key offline, and run it nightly
 as root:
 
@@ -179,19 +206,27 @@ as root:
 To restore, on the home server as root, from the repository root:
 
 ```sh
-age -d -i key.txt -o eve-mcp.db <file>.age
-docker compose --env-file .env -f deploy/compose.yml stop app
+new=$(mktemp -d) old=$(mktemp -d)
+age -d -i key.txt <file>.tar.age | tar -x -C "$new"
+ls "$new"                                # eve-mcp.db and users; if not, stop here
+compose="docker compose --env-file .env -f deploy/compose.yml"
+$compose stop app
 dir=$(docker volume inspect -f '{{.Mountpoint}}' eve-mcp_eve-mcp-data)
-rm -f "$dir"/eve-mcp.db-wal "$dir"/eve-mcp.db-shm   # they belong to the old database
-install -o 65532 -g 65532 -m 600 eve-mcp.db "$dir/eve-mcp.db" && rm eve-mcp.db
-docker compose --env-file .env -f deploy/compose.yml start app
+mv "$dir"/* "$old"/                      # all of it: -wal files belong to their database
+cp -R "$new"/. "$dir"/ && chown -R 65532:65532 "$dir" && chmod -R go= "$dir"
+$compose run --rm app cut-off            # nobody gets in before you looked
+$compose start app
 ```
+
+A backup brings back old decisions: people you removed since, suspensions you made since,
+MCP tokens that were replaced. So sign in, put the users right on the Admin page, and only
+then choose **Let everyone back in**. Then delete `$new` and `$old`.
 
 `EVE_MCP_SECRET_KEY` must be the one the backup was made with. Take the private key
 off the server again afterwards.
 
 If something leaked, follow
-[section 10 of the architecture](docs/security/security-architecture.md#10-if-something-leaks).
+[section 11 of the architecture](docs/security/security-architecture.md#11-if-something-leaks).
 
 ## Development
 
