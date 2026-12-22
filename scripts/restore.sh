@@ -4,7 +4,7 @@
 #   scripts/restore.sh KEY_FILE BACKUP.tar.age
 # The app checks the backup before anything changes, and keeps the data from
 # before. It comes up cut off, because a backup brings back removed users: check
-# the users, then let everyone back in on the Admin page.
+# the users, then let everyone back in on the People page.
 #
 #   EVE_MCP_CONTAINER  the app's container (default eve-mcp-app)
 set -eu
@@ -22,5 +22,5 @@ docker exec -i "$container" /eve-mcp restore < "$tmp/data.tar" || {
   echo "restore: The app did not take the backup; see the message above. Nothing was changed. The container $container must be running." >&2; exit 1; }
 docker restart -t 45 "$container" >/dev/null || {
   echo "restore: The backup lies ready, but $container did not restart. Restart it yourself to start using the backup." >&2; exit 1; }
-echo "restore: Done. Everybody is cut off until you let them back in on the Admin page."
+echo "restore: Done. Everybody is cut off until you let them back in on the People page."
 echo "The data from before is in the volume, in before-restore-<time>. Delete it once all is well."

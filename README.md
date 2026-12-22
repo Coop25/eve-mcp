@@ -267,8 +267,8 @@ not which one.
 Everything private is encrypted on disk, with a different key for each person. That protects a
 stolen disk or backup. **It does not protect anybody from the person who runs the server.** The
 server fetches data while you sleep, so it has the key. Whoever controls the server has it too
-and could get at all the data. The container's log also contains the EVE IDs of characters. Only
-join a server whose admin you trust.
+and could get at all the data. Only join a server
+whose admin you trust.
 
 ## Backups
 
@@ -304,8 +304,18 @@ data, **cut off**. A backup also brings back old decisions, such as people you r
 sign in, put the People page right, and only then choose **Let everyone back in**. Every
 Claude Code and Codex has to log in again.
 
-The data from before stays in the volume as `before-restore-<time>`. Delete it once all is well,
-and take `key.txt` off the server again.
+Take `key.txt` off the server again. The data from before stays in the volume as
+`before-restore-<time>`, removed people's data included. Once all is well, delete it. In this
+command put in the name from the first line's output:
+
+```sh
+docker run --rm -v eve-mcp-data:/data alpine ls /data
+docker run --rm -v eve-mcp-data:/data alpine rm -r /data/before-restore-<time>
+```
+
+If the app doesn't start any more because its main file is damaged, it can't restore either. Stop
+the project, change both `eve-mcp-data` names at the end of the compose file and the one under
+`volumes:` of `eve-mcp-app` to a new name such as `eve-mcp-data2`, start it, and restore there.
 
 Without the scripts, the same by hand:
 

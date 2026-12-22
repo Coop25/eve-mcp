@@ -53,7 +53,7 @@ func restore(ctx context.Context, args []string, getenv func(string) string, in 
 	}
 	_, err = fmt.Fprintf(out, `The backup is good and lies ready, with %d users.%s
 Nothing has changed yet. To start using it: docker restart -t 45 eve-mcp-app
-Everybody is cut off then. Sign in as the admin, check the users, and choose Let everyone back in on the Admin page. MCP clients have to log in again.
+Everybody is cut off then. Sign in as the admin, check the users, and choose Let everyone back in on the People page. MCP clients have to log in again.
 `, r.Users, removed)
 	return err
 }

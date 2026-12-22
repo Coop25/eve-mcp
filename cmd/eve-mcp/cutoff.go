@@ -29,6 +29,6 @@ func cutOff(args []string, getenv func(string) string, out io.Writer) error {
 	if err := st.SetCutOff(context.Background(), true); err != nil {
 		return err
 	}
-	_, err = fmt.Fprintln(out, "Everybody is cut off: members from the panel, everybody from MCP.\nTo undo it, sign in to the panel as the admin and choose Let everyone back in on the Admin page.")
+	_, err = fmt.Fprintln(out, "Everybody is cut off: members from the panel, everybody from MCP.\nTo undo it, sign in to the panel as the admin and choose Let everyone back in on the People page.")
 	return err
 }
