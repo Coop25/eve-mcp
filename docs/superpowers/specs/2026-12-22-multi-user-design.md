@@ -1,6 +1,6 @@
 # Several users on one eve-mcp
 
-Status: draft, waiting for the owner's approval. Builds on milestone 1
+Status: approved by the owner on 2026-12-22. Builds on milestone 1
 (`Cooper/milestone-1`). The `docs/security` files win over this one on any conflict; the
 changes to them that this design needs are listed under "Security documents".
 
