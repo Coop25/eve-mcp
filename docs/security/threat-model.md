@@ -51,7 +51,8 @@ eve-mcp sync worker ──► ESI / EVE SSO / EVE Ref (outbound only)
 Crossing into the MCP listener requires: a Cloudflare Access service token, a valid
 Access JWT the app verifies itself, and the app's own bearer token. Crossing into the
 panel requires signing in at Cloudflare Access as the owner, which the app verifies
-itself as well. Both require coming from the US.
+itself as well, and then through Discord. Both require coming from the US. The local
+door, while opened by hand, needs only the LAN and the Discord login.
 
 ## Threats and answers
 
@@ -78,12 +79,17 @@ Each row names the requirement(s) in `security-requirements.md` that close it.
 | T17 | Unnoticed abuse | Audit log of every MCP call with Access identity and source IP, visible on the panel; alerts on bans, wrong bearers and every sensitive panel action (SEC-14, SEC-16) |
 | T18 | Desktop config files hold credentials in plain text | Claude Code and Codex read both credentials from environment variables, not config files (SEC-61) |
 | T19 | Another process on the home server passes for the owner | It has no Access JWT (SEC-06, SEC-10) |
+| T20 | Attacker provokes the emergency access | Only a command on the server opens the local door, for 30 minutes, with an alert (SEC-09, SEC-14) |
 
 ## Accepted risks
 
-- **The panel depends on Cloudflare.** Whoever takes over the Cloudflare account or the
-  account used for the Access login can open the panel, reveal the bearer token and
-  remove characters. Refresh tokens stay sealed. A LAN-only panel did not have this risk.
+- **The panel is on the internet.** Opening it takes both the account used for the Access
+  login (or the Cloudflare account) and my Discord account. Discord sessions are a common
+  target of malware.
+- **No Discord, no panel.** While Discord is down I can't sign in, on the local door
+  either. Syncing and the MCP endpoint go on.
+- **The local door is plain HTTP.** While it is open, somebody on the LAN who can listen in
+  can take over the session, though not read the bearer token.
 - **Bans go by address.** Somebody holding the Access service token on a network I
   share can get that network banned; I lift it on the panel. A VPN exit in the US passes
   the country check, and still needs both credentials.

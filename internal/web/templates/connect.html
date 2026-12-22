@@ -5,6 +5,8 @@
 {{if .Token}}
 <p><code class="token">{{.Token}}</code></p>
 <p class="hint">Store it in the environment variable <code>EVE_MCP_TOKEN</code>. Leave this page to hide it.</p>
+{{else if .Local}}
+<p class="hint">The token can only be revealed at the panel's normal address.</p>
 {{else}}
 <form method="post" action="/connect/reveal"><button>Reveal token</button></form>
 {{end}}

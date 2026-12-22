@@ -45,7 +45,8 @@ type SSO interface {
 type Deps struct {
 	Store   *store.Store
 	Box     *secret.Box
-	Access  *security.AccessVerifier // accepts the owner only
+	Access  *security.AccessVerifier // accepts the owner only; not used by the local door
+	Discord Discord
 	SSO     SSO
 	Audit   *security.Audit
 	Lockout *security.Lockout // of the public listener
@@ -59,21 +60,34 @@ type Deps struct {
 	PanelHost    string
 	PublicURL    string // the panel's origin, that of EVE_CALLBACK_URL
 	PublicMCPURL string
+	DiscordOwner string // the only Discord user ID that may sign in
+
+	// Local makes this the local door: reached over the LAN instead of
+	// through Cloudflare, over plain HTTP, so without anything secret.
+	Local bool
 }
 
 type server struct {
 	Deps
-	pages map[string]*template.Template
+	pages    map[string]*template.Template
+	sessions *sessions
 }
 
 // NewServer builds the panel. Every response carries the security headers;
-// every request must be for the panel's host name (SEC-04) and carry the
-// owner's Access login (SEC-06).
-func NewServer(d Deps) http.Handler {
-	s := &server{Deps: d, pages: map[string]*template.Template{}}
-	for _, p := range []string{"characters", "connect", "audit"} {
+// every request must be for the panel's host name (SEC-04), carry the owner's
+// Access login (SEC-06) or come from the LAN on the local door (SEC-09), and
+// belong to a browser signed in through Discord (SEC-08).
+func NewServer(d Deps) http.Handler { return newServer(d).handler() }
+
+func newServer(d Deps) *server {
+	s := &server{Deps: d, pages: map[string]*template.Template{}, sessions: newSessions(d.Now)}
+	for _, p := range []string{"characters", "connect", "audit", "login"} {
 		s.pages[p] = template.Must(template.New("layout.html").Funcs(funcs).ParseFS(files, "templates/layout.html", "templates/"+p+".html"))
 	}
+	return s
+}
+
+func (s *server) handler() http.Handler {
 	static, err := fs.Sub(files, "static")
 	if err != nil {
 		panic(err)
@@ -81,20 +95,30 @@ func NewServer(d Deps) http.Handler {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", s.characters)
-	mux.HandleFunc("GET /callback", s.callback)
 	mux.HandleFunc("GET /connect", s.connect)
 	mux.HandleFunc("GET /audit", s.audit)
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(static)))
-	mux.HandleFunc("POST /characters/add", s.addCharacter)
 	mux.HandleFunc("POST /characters/{id}/remove", s.removeCharacter)
 	mux.HandleFunc("POST /characters/{id}/sync", s.syncCharacter)
 	mux.HandleFunc("POST /characters/{id}/label", s.labelCharacter)
-	mux.HandleFunc("POST /connect/reveal", s.reveal)
 	mux.HandleFunc("POST /connect/rotate", s.rotate)
 	mux.HandleFunc("POST /lockout/clear", s.clearLockout)
 	mux.HandleFunc("POST /bans/remove", s.removeBan)
 
-	return securityHeaders(s.requireHost(s.requireOwner(s.requireOrigin(mux))))
+	mux.HandleFunc("GET /login", s.loginPage)
+	mux.HandleFunc("POST /login", s.startLogin)
+	mux.HandleFunc("GET "+loginPath, s.finishLogin)
+	mux.HandleFunc("POST /logout", s.logout)
+	door := s.requireLAN
+	if !s.Local {
+		door = s.requireOwner
+		// Not on the local door: the token would cross the LAN in clear, and
+		// EVE only sends a sign-in back to the panel's public address.
+		mux.HandleFunc("POST /connect/reveal", s.reveal)
+		mux.HandleFunc("POST /characters/add", s.addCharacter)
+		mux.HandleFunc("GET /callback", s.callback)
+	}
+	return securityHeaders(s.requireHost(door(s.requireOrigin(s.requireLogin(mux)))))
 }
 
 func securityHeaders(next http.Handler) http.Handler {
@@ -114,6 +138,22 @@ type callerKey struct{}
 // caller is who sent a request, as the audit log stores it.
 type caller struct{ name, ip, country string }
 
+func withCaller(r *http.Request, c caller) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), callerKey{}, c))
+}
+
+func callerOf(r *http.Request) caller {
+	c, _ := r.Context().Value(callerKey{}).(caller)
+	return c
+}
+
+func (s *server) listener() string {
+	if s.Local {
+		return security.ListenerLocal
+	}
+	return security.ListenerPanel
+}
+
 // requireOwner lets in the owner, signed in at Cloudflare Access, from the US
 // (SEC-06, SEC-18). Cloudflare turns everybody else away before they get
 // here, so whoever fails is worth an alert, and five times a ban (SEC-17). A
@@ -123,8 +163,7 @@ func (s *server) requireOwner(next http.Handler) http.Handler {
 		ip, country := security.Source(r)
 		id, err := s.Access.Verify(r.Context(), r)
 		if err == nil && security.Served(ip, country) {
-			c := caller{name: id.Name, ip: ip.String(), country: country}
-			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), callerKey{}, c)))
+			next.ServeHTTP(w, withCaller(r, caller{name: id.Name, ip: ip.String(), country: country}))
 			return
 		}
 		s.refuse(w, r, ip, country, err)
@@ -192,13 +231,15 @@ func (s *server) requireOrigin(next http.Handler) http.Handler {
 // page is what every template gets.
 type page struct {
 	Title       string
+	Local       bool
+	Login       bool      // the login page, which has no menu
 	LockedUntil time.Time // zero unless the public listener is locked
 	Data        any
 }
 
 func (s *server) render(w http.ResponseWriter, name, title string, data any) {
-	p := page{Title: title, Data: data}
-	if locked, until := s.Lockout.Locked(); locked {
+	p := page{Title: title, Local: s.Local, Login: name == "login", Data: data}
+	if locked, until := s.Lockout.Locked(); locked && !p.Login {
 		p.LockedUntil = until
 	}
 	var b bytes.Buffer
@@ -239,8 +280,8 @@ type auditData struct {
 // if it is not the owner acting, this is how they find out. false means it
 // could not be recorded, so it must not happen; the answer is already sent.
 func (s *server) sensitive(w http.ResponseWriter, r *http.Request, action, detail string) bool {
-	c, _ := r.Context().Value(callerKey{}).(caller)
-	err := s.Audit.Record(r.Context(), security.AuditEntry{At: s.Now(), Listener: security.ListenerPanel, AccessName: c.name, SourceIP: c.ip, Country: c.country,
+	c := callerOf(r)
+	err := s.Audit.Record(r.Context(), security.AuditEntry{At: s.Now(), Listener: s.listener(), AccessName: c.name, SourceIP: c.ip, Country: c.country,
 		Tool: "(" + action + ")", Outcome: "requested", Args: detail})
 	if err != nil {
 		s.fail(w, "audit "+action, err)

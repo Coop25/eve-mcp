@@ -1,0 +1,114 @@
+// Package discord finds out which Discord user is signing in. It keeps no
+// token: the user's ID is all the panel needs.
+package discord
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Coop25/eve-mcp/internal/config"
+)
+
+const (
+	defaultAuthorizeURL = "https://discord.com/oauth2/authorize"
+	defaultTokenURL     = "https://discord.com/api/oauth2/token"
+	defaultUserURL      = "https://discord.com/api/users/@me"
+
+	httpTimeout      = 15 * time.Second
+	maxResponseBytes = 1 << 20
+)
+
+// Options configure a Client. Empty URLs mean Discord's own.
+type Options struct {
+	ClientID, ClientSecret string
+	TokenURL, UserURL      string
+}
+
+// Client talks to Discord's OAuth2 API.
+type Client struct {
+	o    Options
+	http *http.Client
+}
+
+// New builds a Client.
+func New(o Options) *Client {
+	if o.TokenURL == "" {
+		o.TokenURL = defaultTokenURL
+	}
+	if o.UserURL == "" {
+		o.UserURL = defaultUserURL
+	}
+	return &Client{o: o, http: &http.Client{
+		Timeout: httpTimeout,
+		// A redirect could take the client secret elsewhere.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}}
+}
+
+// AuthorizeURL is where the browser signs in. It asks for nothing but who
+// the user is.
+func (c *Client) AuthorizeURL(state, redirect string) string {
+	return defaultAuthorizeURL + "?" + url.Values{
+		"client_id": {c.o.ClientID}, "redirect_uri": {redirect}, "response_type": {"code"}, "scope": {"identify"}, "state": {state},
+	}.Encode()
+}
+
+// UserID exchanges the code Discord sent back for the user's ID. Errors never
+// repeat what Discord answered.
+func (c *Client) UserID(ctx context.Context, code, redirect string) (string, error) {
+	form := url.Values{"grant_type": {"authorization_code"}, "code": {code}, "redirect_uri": {redirect}}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.o.TokenURL, strings.NewReader(form.Encode()))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.SetBasicAuth(url.QueryEscape(c.o.ClientID), url.QueryEscape(c.o.ClientSecret))
+	var tok struct {
+		AccessToken string `json:"access_token"`
+	}
+	if err := c.do(req, &tok); err != nil {
+		return "", fmt.Errorf("discord token: %w", err)
+	}
+	if tok.AccessToken == "" {
+		return "", errors.New("discord token: none in the answer")
+	}
+	if req, err = http.NewRequestWithContext(ctx, http.MethodGet, c.o.UserURL, nil); err != nil {
+		return "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+tok.AccessToken)
+	var user struct {
+		ID string `json:"id"`
+	}
+	if err := c.do(req, &user); err != nil {
+		return "", fmt.Errorf("discord user: %w", err)
+	}
+	if _, err := strconv.ParseUint(user.ID, 10, 64); err != nil {
+		return "", errors.New("discord user: no ID in the answer")
+	}
+	return user.ID, nil
+}
+
+func (c *Client) do(req *http.Request, out any) error {
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", config.UserAgent())
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	if json.NewDecoder(io.LimitReader(resp.Body, maxResponseBytes)).Decode(out) != nil {
+		return errors.New("malformed answer")
+	}
+	return nil
+}

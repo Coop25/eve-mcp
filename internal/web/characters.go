@@ -2,7 +2,6 @@ package web
 
 import (
 	"context"
-	"crypto/subtle"
 	"errors"
 	"net/http"
 	"slices"
@@ -45,7 +44,12 @@ func (s *server) characters(w http.ResponseWriter, r *http.Request) {
 		}
 		cards = append(cards, card)
 	}
-	s.render(w, "characters", "Characters", cards)
+	s.render(w, "characters", "Characters", charactersData{Local: s.Local, Cards: cards})
+}
+
+type charactersData struct {
+	Local bool
+	Cards []characterCard
 }
 
 func (s *server) card(ctx context.Context, c store.Character) (characterCard, error) {
@@ -70,22 +74,16 @@ func (s *server) card(ctx context.Context, c store.Character) (characterCard, er
 	return card, err
 }
 
-func setStateCookie(w http.ResponseWriter, value string, maxAge int) {
-	http.SetCookie(w, &http.Cookie{Name: stateCookie, Value: value, Path: "/callback", MaxAge: maxAge,
-		HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode})
-}
-
 func (s *server) addCharacter(w http.ResponseWriter, r *http.Request) {
 	state := randomState()
-	setStateCookie(w, state, int(stateLifetime/time.Second))
+	s.setCookie(w, stateCookie, state, "/callback", int(stateLifetime/time.Second))
 	http.Redirect(w, r, s.SSO.AuthorizeURL(state), http.StatusSeeOther)
 }
 
 func (s *server) callback(w http.ResponseWriter, r *http.Request) {
-	setStateCookie(w, "", -1) // a state works once
+	s.setCookie(w, stateCookie, "", "/callback", -1) // a state works once
 	q := r.URL.Query()
-	c, err := r.Cookie(stateCookie)
-	if err != nil || c.Value == "" || subtle.ConstantTimeCompare([]byte(c.Value), []byte(q.Get("state"))) != 1 {
+	if !stateMatches(r, stateCookie, q) {
 		http.Error(w, "This sign-in link is not valid or has expired. Start again from the panel.", http.StatusBadRequest)
 		return
 	}

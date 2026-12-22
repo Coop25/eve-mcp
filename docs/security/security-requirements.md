@@ -14,6 +14,8 @@ test that proves it, or the manual check where automation isn't possible.
 | SEC-04 | The panel answers only `Host` equal to the panel hostname (421 otherwise) | `TestPanel_HostCheck` |
 | SEC-05 | SSO state is a 32-byte random value bound to an `HttpOnly`, `Secure`, `SameSite=Lax` cookie scoped to `/callback`; a mismatch stores nothing | `TestCallback_RejectsBadState` |
 | SEC-06 | Every panel request carries a valid Access JWT: RS256, `aud` = `CF_ACCESS_PANEL_AUD`, `iss` as in SEC-10, unexpired, `email` = `PANEL_EMAIL`, no service token; else 403 | `TestAccess_Owner`, `TestPanel_OnlyTheOwner` |
+| SEC-08 | Every panel page but the login needs a session from a Discord login as `DISCORD_OWNER_ID`, on top of SEC-06; sessions are random, server-side, last 12 h | `TestLogin_*`, `TestSessions_Expire` |
+| SEC-09 | The local door is shut unless opened by command on the server, for at most 30 min; private address and LAN clients only, SEC-08 applies, and it neither reveals the bearer token nor adds characters | `TestLocalDoor`, `TestLocalDoor_Limits`, `TestLoad_LocalPanel` |
 
 ## Public MCP authentication
 
@@ -23,7 +25,7 @@ test that proves it, or the manual check where automation isn't possible.
 | SEC-11 | Every MCP request carries the bearer token, compared in constant time; else 401 | `TestHandler_RequiresBearer` |
 | SEC-12 | Rotating the bearer token invalidates the old one on the next request | `TestHandler_RotationImmediate` |
 | SEC-13 | 5 failed SEC-10/11 checks in 10 min on the public listener, spread over several addresses → 503 for 15 min; panel can clear it | `TestLockout_*` |
-| SEC-14 | These send an alert without secrets or tool results: lockout start, ban, unknown origin, wrong bearer behind a valid Access JWT, panel request without the owner's login, token reveal or rotation, character added, removed or revoked, ban or lockout lifted | `TestAlerts_*`, `TestAlert_WrongBearerBehindAccess`, `TestPanelActions_AlertedAndAudited`, `TestServe_LockoutAlertAndPrune` |
+| SEC-14 | These send an alert without secrets or tool results: lockout start, ban, unknown origin, wrong bearer behind a valid Access JWT, panel request without the owner's login, panel login (accepted or refused), local door opened or probed, token reveal or rotation, character added, removed or revoked, ban or lockout lifted | `TestAlerts_*`, `TestAlert_WrongBearerBehindAccess`, `TestPanelActions_AlertedAndAudited`, `TestServe_LockoutAlertAndPrune` |
 | SEC-15 | `/mcp` rejects requests with an `Origin` header (403), bodies over 1 MiB (413), and methods other than GET/POST/DELETE (405) | `TestMCP_RequestLimits` |
 | SEC-16 | Every MCP call is audit-logged: time, listener, Access `common_name`, source IP, country, tool, outcome, response bytes; arguments kept, results not; 90-day retention. Sensitive panel actions are logged first or refused | `TestAudit_*`, `TestReveal_WithheldWithoutAuditRow` |
 | SEC-17 | 5 failed SEC-06/10/11 checks from one address (IPv6: /64) in 24 h ban it from both listeners until the panel lifts the ban; the owner's login still opens the panel from there | `TestBans_*`, `TestPanel_FiveFailuresBan`, `TestBan_FiveFailuresFromOneAddress` |
@@ -67,5 +69,5 @@ test that proves it, or the manual check where automation isn't possible.
 
 | ID | Requirement | Test |
 | --- | --- | --- |
-| SEC-60 | Hardware-key 2FA on Cloudflare, GitHub, the EVE account owning the developer app and the panel login; Access policy-change notifications on | owner checklist in README |
+| SEC-60 | Hardware-key 2FA on Cloudflare, GitHub, the EVE account owning the developer app, the panel's Access login and Discord; Access policy-change notifications on | owner checklist in README |
 | SEC-61 | MCP clients read the bearer and Access credentials from environment variables, never from committed or synced config | README setup steps |

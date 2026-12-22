@@ -6,11 +6,12 @@ How the controls in `threat-model.md` are built. Requirements are numbered in
 ## 1. Two listeners, two Access applications
 
 The binary opens two HTTP listeners. They share the database and nothing else. Both
-are reached only through Cloudflare; nothing is served to the LAN.
+are reached only through Cloudflare. The one exception is the local door (section 6),
+which is shut unless opened by hand.
 
 | Listener | Bind | Reached through | Who gets in | Serves |
 | --- | --- | --- | --- | --- |
-| Panel | `127.0.0.1:8090` | cloudflared, `https://eve.<domain>` | One person, by Access login | Admin panel, SSO callback |
+| Panel | `127.0.0.1:8090` | cloudflared, `https://eve.<domain>` | One person, by Access login and then Discord login | Admin panel, SSO callback |
 | MCP | `127.0.0.1:8091` | cloudflared, `https://eve-mcp.<domain>` | One service token plus the bearer token | `/mcp` with reviewed tools; every other path 404 |
 
 - Each hostname has its own Access application, so each has its own AUD tag. The app
@@ -66,10 +67,13 @@ header (no browser should ever call it), a body over 1 MiB, and anything but
   - `wrong_bearer`: Access let the caller in but the bearer token was wrong, so the
     service token is probably stolen
   - `ip_banned`, `lockout_started`, `unknown_origin`
+  - `panel_login_denied`: somebody else's Discord account at the panel. On the normal
+    address they already passed the Access login, so that account is compromised
+  - `local_door_opened`, `local_door_denied`
   - `panel_denied`: a request reached the panel without the owner's login. Access should
     have stopped it, so its application is misconfigured or something on the home server
     is probing
-  - every sensitive panel action: `token_revealed`, `token_rotated`,
+  - every sensitive panel action: `panel_login`, `token_revealed`, `token_rotated`,
     `character_added`, `character_removed`, `ip_unbanned`, `lockout_cleared`
   - `character_revoked`
 
@@ -99,7 +103,7 @@ header (no browser should ever call it), a body over 1 MiB, and anything but
 | `EVE_MCP_SECRET_KEY` | `.env` (mode 600), offline copy in the password manager | In the database, in backups, in git |
 | MCP bearer token | SQLite settings, shown once per reveal on the panel | In logs, in URLs |
 | Access service token | Cloudflare, and desktop env vars | In config files that get synced or committed |
-| EVE client secret | `.env` | Logged |
+| EVE and Discord client secrets | `.env` | Logged |
 
 - The logger is a `slog` handler that redacts any attribute named like a secret and
   any string matching a JWT or a 64-hex token.
@@ -114,6 +118,10 @@ header (no browser should ever call it), a body over 1 MiB, and anything but
   expiry, `aud` = `CF_ACCESS_PANEL_AUD`, `email` = `PANEL_EMAIL`, and no service token.
   Anything else is 403. If Access is ever switched off or misconfigured, the panel
   closes rather than opens.
+- Then a Discord login (`identify` scope only), and only the user ID
+  `DISCORD_OWNER_ID`. So taking over the Cloudflare account alone does not open the
+  panel. The app keeps no Discord token. Sessions last 12 hours, live in memory only and
+  use a `__Host-` cookie.
 - Sensitive actions are put in the audit log before they happen. If that fails, they
   don't happen.
 - `Host` must equal the panel hostname; anything else 421.
@@ -127,6 +135,22 @@ header (no browser should ever call it), a body over 1 MiB, and anything but
   `Cf-IPCountry`), tool, outcome, response size.
   Arguments are stored; results are not. Kept 90 days.
 
+### Local door
+
+A second way in for when Cloudflare is down or misconfigured. Off unless
+`LOCAL_PANEL_URL` is set, for example `http://192.168.1.10:47615`.
+
+- Opened only by running `eve-mcp local-access` in the container, for 30 minutes.
+  Nothing on the network opens it, a lockout included: an attacker could otherwise cause
+  the lockout to get the door.
+- Listens on that one private address. Serves LAN addresses only and refuses anything
+  forwarded. The unusual port keeps it out of the way; it protects nothing.
+- Same Discord login, with sessions of its own that end when the door shuts.
+- Plain HTTP, so somebody on the LAN could read the traffic and take over the session
+  while the door is open. The bearer token cannot be revealed there. Characters cannot be
+  added either, since EVE sends sign-ins only to the normal address.
+- Needs Discord, and so a working internet connection.
+
 ## 7. Host and container
 
 - Image: distroless `static-debian12:nonroot`, pinned by digest, built with
@@ -135,7 +159,8 @@ header (no browser should ever call it), a body over 1 MiB, and anything but
   `security_opt: [no-new-privileges:true]`, `pids_limit: 128`, memory limit 512 MiB,
   data volume the only writable path.
 - `network_mode: host` for app and cloudflared, so the app can bind loopback only. No
-  container listens beyond loopback and no port is forwarded.
+  container listens beyond loopback, except while the local door is open, and no port is
+  forwarded.
 - The home server runs unattended security updates; SSH is key-only.
 
 ## 8. Code and supply chain
@@ -151,7 +176,7 @@ header (no browser should ever call it), a body over 1 MiB, and anything but
 ## 9. Accounts and desktop
 
 - Hardware-key 2FA (YubiKey) on Cloudflare, GitHub, the EVE account that owns the
-  developer application, and the account used for the panel's Access login.
+  developer application, the account used for the panel's Access login, and Discord.
 - Cloudflare notification for Access policy changes, to email.
 - Claude Code: `claude mcp add --transport http eve https://eve-mcp.<domain>/mcp
   --header "Authorization: Bearer ${EVE_MCP_TOKEN}" --header

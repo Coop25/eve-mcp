@@ -17,6 +17,9 @@ func validEnv() map[string]string {
 		"CF_ACCESS_CLIENT_ID":   "client.access",
 		"CF_ACCESS_PANEL_AUD":   "panel-aud",
 		"PANEL_EMAIL":           "me@example.com",
+		"DISCORD_CLIENT_ID":     "1",
+		"DISCORD_CLIENT_SECRET": "ds",
+		"DISCORD_OWNER_ID":      "80351110224678912",
 		"PUBLIC_MCP_URL":        "https://eve-mcp.example.com/mcp",
 	}
 }
@@ -142,5 +145,27 @@ func TestLoad_PanelHasItsOwnAccessApplication(t *testing.T) {
 	}
 	if _, err := load("PANEL_EMAIL", "everyone"); err == nil {
 		t.Error("PANEL_EMAIL without an address accepted")
+	}
+}
+
+func TestLoad_Discord(t *testing.T) {
+	for _, bad := range []string{"myname", "12 34", "-5"} {
+		if _, err := load("DISCORD_OWNER_ID", bad); err == nil {
+			t.Errorf("owner %q accepted", bad)
+		}
+	}
+}
+
+func TestLoad_LocalPanel(t *testing.T) {
+	if c, err := load("LOCAL_PANEL_URL", "http://192.168.1.10:47615"); err != nil || c.LocalPanelURL != "http://192.168.1.10:47615" || c.LocalPanelAddr() != "192.168.1.10:47615" {
+		t.Errorf("%+v %v", c.LocalPanelURL, err)
+	}
+	if c, err := load(); err != nil || c.LocalPanelURL != "" || c.LocalPanelAddr() != "" {
+		t.Errorf("on without being asked for: %v", err)
+	}
+	for _, bad := range []string{"http://0.0.0.0:47615", "http://8.8.8.8:47615", "http://server.lan:47615", "http://192.168.1.10", "https://192.168.1.10:47615", "http://192.168.1.10:47615/", "192.168.1.10:47615", "http://192.168.1.10:0"} {
+		if _, err := load("LOCAL_PANEL_URL", bad); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
 	}
 }

@@ -1,0 +1,63 @@
+package discord
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+)
+
+const redirect = "https://eve.example.com/login/callback"
+
+func fake(t *testing.T, tokenStatus int, token, user string) *Client {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/token":
+			_ = r.ParseForm()
+			id, secret, _ := r.BasicAuth()
+			if r.Method != "POST" || id != "cid" || secret != "cs" || r.PostForm.Get("code") != "the-code" ||
+				r.PostForm.Get("grant_type") != "authorization_code" || r.PostForm.Get("redirect_uri") != redirect {
+				t.Errorf("token request %s %v", r.Method, r.PostForm)
+			}
+			w.WriteHeader(tokenStatus)
+			_, _ = w.Write([]byte(token))
+		case "/me":
+			if r.Header.Get("Authorization") != "Bearer at-seed" {
+				t.Errorf("Authorization %q", r.Header.Get("Authorization"))
+			}
+			_, _ = w.Write([]byte(user))
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return New(Options{ClientID: "cid", ClientSecret: "cs", TokenURL: srv.URL + "/token", UserURL: srv.URL + "/me"})
+}
+
+func TestAuthorizeURL(t *testing.T) {
+	u, err := url.Parse(New(Options{ClientID: "cid"}).AuthorizeURL("st&ate", redirect))
+	q := u.Query()
+	if err != nil || u.Host != "discord.com" || q.Get("scope") != "identify" || q.Get("state") != "st&ate" || q.Get("redirect_uri") != redirect || q.Get("response_type") != "code" || q.Get("client_id") != "cid" {
+		t.Errorf("%v %v", u, err)
+	}
+}
+
+func TestUserID(t *testing.T) {
+	const token = `{"access_token":"at-seed","token_type":"Bearer","scope":"identify"}`
+	if id, err := fake(t, 200, token, `{"id":"80351110224678912","username":"x"}`).UserID(context.Background(), "the-code", redirect); err != nil || id != "80351110224678912" {
+		t.Errorf("%q %v", id, err)
+	}
+	for name, c := range map[string]*Client{
+		"refused":  fake(t, 400, `{"error":"invalid_grant","code":"the-code"}`, ""),
+		"no token": fake(t, 200, `{}`, ""),
+		"no id":    fake(t, 200, token, `{"message":"at-seed"}`),
+		"bad id":   fake(t, 200, token, `{"id":"<b>"}`),
+	} {
+		id, err := c.UserID(context.Background(), "the-code", redirect)
+		if err == nil || id != "" {
+			t.Errorf("%s: %q", name, id)
+		} else if strings.Contains(err.Error(), "the-code") || strings.Contains(err.Error(), "at-seed") {
+			t.Errorf("%s: error repeats a credential: %v", name, err)
+		}
+	}
+}

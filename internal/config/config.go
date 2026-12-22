@@ -5,7 +5,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
 )
 
@@ -31,6 +33,9 @@ type Config struct {
 	PanelListenAddr, PanelHost, MCPListenAddr         string
 	CFAccessTeamDomain, CFAccessAUD, CFAccessClientID string
 	CFAccessPanelAUD, PanelEmail                      string // the panel's Access application and its only user
+	DiscordClientID, DiscordClientSecret              string
+	DiscordOwnerID                                    string // the only Discord user the panel lets in
+	LocalPanelURL                                     string // of the local door; "" = there is none
 	PublicMCPURL                                      string // shown on the Connect page only
 	AlertDiscordWebhook                               string
 	DataDir, RefDataURL                               string
@@ -67,6 +72,10 @@ func Load(getenv func(string) string) (Config, error) {
 		CFAccessClientID:    required("CF_ACCESS_CLIENT_ID"),
 		CFAccessPanelAUD:    required("CF_ACCESS_PANEL_AUD"),
 		PanelEmail:          required("PANEL_EMAIL"),
+		DiscordClientID:     required("DISCORD_CLIENT_ID"),
+		DiscordClientSecret: required("DISCORD_CLIENT_SECRET"),
+		DiscordOwnerID:      required("DISCORD_OWNER_ID"),
+		LocalPanelURL:       optional("LOCAL_PANEL_URL", ""),
 		PublicMCPURL:        required("PUBLIC_MCP_URL"),
 		AlertDiscordWebhook: optional("ALERT_DISCORD_WEBHOOK", ""),
 		DataDir:             optional("DATA_DIR", defaultDataDir),
@@ -90,6 +99,17 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	if c.PanelEmail != "" && !strings.Contains(c.PanelEmail, "@") {
 		fail("PANEL_EMAIL is not an email address")
+	}
+	if c.DiscordOwnerID != "" {
+		if _, err := strconv.ParseUint(c.DiscordOwnerID, 10, 64); err != nil {
+			fail("DISCORD_OWNER_ID must be the numeric user ID, not a name")
+		}
+	}
+	if c.LocalPanelURL != "" {
+		a, err := netip.ParseAddrPort(c.LocalPanelAddr())
+		if err != nil || a.Port() == 0 || !(a.Addr().IsPrivate() || a.Addr().IsLoopback()) || c.LocalPanelURL != "http://"+a.String() {
+			fail("LOCAL_PANEL_URL must look like http://192.168.1.10:47615, with this machine's own LAN address")
+		}
 	}
 	if strings.ContainsAny(c.CFAccessTeamDomain, "/:") {
 		fail("CF_ACCESS_TEAM_DOMAIN must be a bare hostname such as myteam.cloudflareaccess.com")
@@ -116,6 +136,9 @@ func (c Config) PanelOrigin() string {
 	}
 	return u.Scheme + "://" + browserHost(u.Scheme, u.Host)
 }
+
+// LocalPanelAddr is the address the local door listens on, "" without one.
+func (c Config) LocalPanelAddr() string { return strings.TrimPrefix(c.LocalPanelURL, "http://") }
 
 // browserHost lowers a host's case and drops the scheme's default port.
 func browserHost(scheme, host string) string {

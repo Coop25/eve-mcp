@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -20,6 +21,7 @@ import (
 	"time"
 
 	"github.com/Coop25/eve-mcp/internal/config"
+	"github.com/Coop25/eve-mcp/internal/discord"
 	"github.com/Coop25/eve-mcp/internal/esi"
 	"github.com/Coop25/eve-mcp/internal/mcpserver"
 	"github.com/Coop25/eve-mcp/internal/refdata"
@@ -42,6 +44,17 @@ const (
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if len(os.Args) > 1 {
+		err := errors.New("usage: eve-mcp [local-access [off]]")
+		if os.Args[1] == "local-access" {
+			err = localAccess(os.Args[2:], os.Getenv, os.Stdout)
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "eve-mcp:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if err := run(ctx, os.Getenv, nil); err != nil {
 		security.NewLogger(os.Stderr, slog.LevelInfo).Error("eve-mcp stopped", "err", err)
 		os.Exit(1)
@@ -59,11 +72,13 @@ func run(ctx context.Context, getenv func(string) string, ready func(panelAddr, 
 
 // options are what tests replace.
 type options struct {
-	logTo   io.Writer
-	ready   func(panelAddr, publicAddr string)
-	esiBase string
-	sso     sso.Options  // URLs only
-	access  *http.Client // fetches the Access signing keys
+	logTo    io.Writer
+	ready    func(panelAddr, publicAddr string)
+	esiBase  string
+	sso      sso.Options     // URLs only
+	access   *http.Client    // fetches the Access signing keys
+	discord  discord.Options // URLs only
+	doorPoll time.Duration
 }
 
 func serve(ctx context.Context, cfg config.Config, o options) error {
@@ -112,12 +127,15 @@ func serve(ctx context.Context, cfg config.Config, o options) error {
 	}
 	worker := syncer.New(st, esi.NewClient(o.esiBase, config.UserAgent(), nil), source, time.Now, logf)
 
-	panel := web.NewServer(web.Deps{
+	o.discord.ClientID, o.discord.ClientSecret = cfg.DiscordClientID, cfg.DiscordClientSecret
+	panelDeps := web.Deps{
+		Discord: discord.New(o.discord), DiscordOwner: cfg.DiscordOwnerID,
 		Store: st, Box: box, SSO: eve, Audit: audit, Lockout: lockout, Bans: bans, Alerts: alerts, Log: log, Now: time.Now,
 		Access: security.NewOwnerVerifier(cfg.CFAccessTeamDomain, cfg.CFAccessPanelAUD, cfg.PanelEmail, o.access, time.Now),
 		Forget: source.Forget, SyncNow: worker.SyncNow,
 		PanelHost: cfg.PanelHost, PublicURL: cfg.PanelOrigin(), PublicMCPURL: cfg.PublicMCPURL,
-	})
+	}
+	panel := web.NewServer(panelDeps)
 	publicSec := mcpserver.Security{Access: security.NewAccessVerifier(cfg.CFAccessTeamDomain, cfg.CFAccessAUD, cfg.CFAccessClientID, o.access, time.Now),
 		Lockout: lockout, Bans: bans, Alerts: alerts, Audit: audit, Log: log, Now: time.Now}
 	public := mcpserver.PublicMux(mcpserver.Handler(st, worker, publicSec), publicSec)
@@ -138,6 +156,18 @@ func serve(ctx context.Context, cfg config.Config, o options) error {
 	bg.Go(func() { loadRefData(ctx, cfg.RefDataURL, st, log) })
 	bg.Go(func() { _ = worker.Run(ctx) })
 	bg.Go(func() { pruneAudit(ctx, audit, log) })
+	if cfg.LocalPanelURL != "" {
+		local := panelDeps
+		local.Local, local.Access = true, nil
+		local.PanelHost, local.PublicURL = cfg.LocalPanelAddr(), cfg.LocalPanelURL
+		d := &door{addr: cfg.LocalPanelAddr(), st: st, log: log, panel: func() http.Handler { return web.NewServer(local) }, opened: func() {
+			if err := audit.Record(ctx, security.AuditEntry{At: time.Now(), Listener: security.ListenerLocal, Tool: "(local_door_opened)", Outcome: "ok"}); err != nil {
+				log.Error("audit log write failed", "err", err)
+			}
+			bg.Go(func() { alerts.Send(ctx, "local_door_opened", nil) })
+		}}
+		bg.Go(func() { d.run(ctx, cmp.Or(o.doorPoll, doorPoll)) })
+	}
 
 	servers := []*http.Server{newHTTPServer(panel, log), newHTTPServer(public, log)}
 	failed := make(chan error, len(servers))

@@ -1,9 +1,10 @@
 {{define "content"}}
-<form method="post" action="/characters/add">
+{{if .Local}}<p class="hint">Characters can only be added at the panel's normal address.</p>
+{{else}}<form method="post" action="/characters/add">
 <button>Add character</button>
 <p class="hint">To add a character from another EVE account, choose “Log in with a different account” on the EVE page or use a private window.</p>
-</form>
-{{range .}}
+</form>{{end}}
+{{range .Cards}}
 <section class="card">
 <img src="https://images.evetech.net/characters/{{.ID}}/portrait?size=64" width="64" height="64" alt="">
 <div>
@@ -15,7 +16,7 @@
 {{range .Endpoints}}<tr><td>{{.Endpoint}}</td><td>{{utc .LastOK}}</td><td>{{utc .ExpiresAt}}</td><td>{{.LastError}}</td></tr>
 {{end}}</table>
 <div class="actions">
-{{if ne .TokenStatus "ok"}}<form method="post" action="/characters/add"><button>Re-authorize</button></form>{{end}}
+{{if and (ne .TokenStatus "ok") (not $.Local)}}<form method="post" action="/characters/add"><button>Re-authorize</button></form>{{end}}
 <form method="post" action="/characters/{{.ID}}/sync"><button>Sync now</button></form>
 <form method="post" action="/characters/{{.ID}}/label"><input name="label" value="{{.Label}}" maxlength="100" aria-label="Account label" placeholder="Account label"><button>Save label</button></form>
 <details><summary>Remove</summary>

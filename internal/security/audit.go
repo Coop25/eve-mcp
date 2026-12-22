@@ -12,6 +12,7 @@ import (
 const (
 	ListenerPanel  = "panel"
 	ListenerPublic = "public"
+	ListenerLocal  = "local" // the panel's local door
 )
 
 // AuditRetention is how long audit entries are kept.

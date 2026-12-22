@@ -20,6 +20,7 @@ func EnsureMCPToken(ctx context.Context, st *store.Store) (string, error) {
 }
 
 type connectData struct {
+	Local     bool
 	PublicURL string
 	Token     string // only on a reveal
 }
@@ -27,7 +28,7 @@ type connectData struct {
 func (s *server) connect(w http.ResponseWriter, _ *http.Request) { s.renderConnect(w, "") }
 
 func (s *server) renderConnect(w http.ResponseWriter, token string) {
-	s.render(w, "connect", "Connect", connectData{PublicURL: s.PublicMCPURL, Token: token})
+	s.render(w, "connect", "Connect", connectData{Local: s.Local, PublicURL: s.PublicMCPURL, Token: token})
 }
 
 func (s *server) reveal(w http.ResponseWriter, r *http.Request) {

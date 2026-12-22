@@ -53,7 +53,27 @@ func (f *fakeSSO) Revoke(_ context.Context, rt string) error {
 	return f.revokeErr
 }
 
+const discordOwner = "80351110224678912"
+
+type fakeDiscord struct {
+	user      string
+	err       error
+	redirects []string
+}
+
+func (f *fakeDiscord) AuthorizeURL(state, redirect string) string {
+	f.redirects = append(f.redirects, redirect)
+	return "https://discord.com/oauth2/authorize?state=" + url.QueryEscape(state)
+}
+func (f *fakeDiscord) UserID(_ context.Context, code, redirect string) (string, error) {
+	f.redirects = append(f.redirects, redirect)
+	return f.user, f.err
+}
+
 type fixture struct {
+	discord *fakeDiscord
+	local   bool
+	session *http.Cookie // sent by do unless nil
 	t       *testing.T
 	st      *store.Store
 	dbPath  string
@@ -85,7 +105,9 @@ func (f *fixture) login(email string) string {
 	return f.iss.Token(map[string]any{"iss": "https://team.cloudflareaccess.com", "aud": []string{"panel-aud"}, "email": email, "sub": "id", "exp": time.Now().Add(time.Minute).Unix()})
 }
 
-func setup(t *testing.T) *fixture {
+func setup(t *testing.T) *fixture { return setupPanel(t, false) }
+
+func setupPanel(t *testing.T, local bool) *fixture {
 	path := filepath.Join(t.TempDir(), "t.db")
 	st, err := store.Open(path)
 	if err != nil {
@@ -110,13 +132,17 @@ func setup(t *testing.T) *fixture {
 	f.alerter = alerts
 	f.lockout = security.NewLockout(time.Now, nil)
 	f.iss = testjwt.New(t, "cf")
-	f.h = NewServer(Deps{
+	f.local, f.discord = local, &fakeDiscord{user: discordOwner}
+	srv := newServer(Deps{
+		Discord: f.discord, DiscordOwner: discordOwner, Local: local,
 		Store: st, Box: box, SSO: f.sso, Log: log, Alerts: alerts, Audit: f.audit, Lockout: f.lockout, Bans: f.bans, Now: time.Now,
 		Access:    security.NewOwnerVerifier("team.cloudflareaccess.com", "panel-aud", ownerEmail, &http.Client{Transport: toIssuer(f.iss.Srv.URL)}, time.Now),
 		Forget:    func(id int64) { f.forgot = append(f.forgot, id) },
 		SyncNow:   func(_ context.Context, id int64) error { f.synced <- id; return nil },
 		PanelHost: panelHost, PublicURL: origin, PublicMCPURL: "https://eve-mcp.example.com/mcp",
 	})
+	f.h = srv.handler()
+	f.session = &http.Cookie{Name: srv.sessionCookie(), Value: srv.sessions.start()}
 	return f
 }
 
@@ -134,8 +160,18 @@ func newRequest(method, target string, form url.Values) *http.Request {
 
 // do sends r as the signed-in owner unless it says otherwise.
 func (f *fixture) do(r *http.Request) *httptest.ResponseRecorder {
-	if _, set := r.Header[assertion]; !set {
+	if _, set := r.Header[assertion]; !set && !f.local {
 		r.Header.Set(assertion, f.login(ownerEmail))
+	}
+	if f.local {
+		r.Header.Del("Cf-Connecting-Ip")
+		r.Header.Del("Cf-Ipcountry")
+		if r.RemoteAddr == "192.0.2.1:1234" { // httptest's default
+			r.RemoteAddr = "192.168.1.20:1234"
+		}
+	}
+	if f.session != nil {
+		r.AddCookie(f.session)
 	}
 	w := httptest.NewRecorder()
 	f.h.ServeHTTP(w, r)
@@ -624,5 +660,177 @@ func TestAuditPage_BansCanBeLifted(t *testing.T) {
 	}
 	if v, _ := f.bans.Admit(ctx, ip, "US"); v != security.Admitted {
 		t.Errorf("still banned: %v", v)
+	}
+}
+
+// Being let through by Access is not enough: Discord has to agree (SEC-08).
+func TestLogin_EveryPageNeedsIt(t *testing.T) {
+	for _, local := range []bool{false, true} {
+		f := setupPanel(t, local)
+		token, _ := EnsureMCPToken(ctx, f.st)
+		f.session = nil
+		for _, p := range []string{"/", "/connect", "/audit", "/callback", "/nope"} {
+			if w := f.get(p); w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/login" {
+				t.Errorf("local %v: %s: %d", local, p, w.Code)
+			}
+		}
+		for _, p := range []string{"/connect/reveal", "/connect/rotate", "/characters/add", "/bans/remove", "/lockout/clear"} {
+			if w := f.post(p); w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/login" {
+				t.Errorf("local %v: POST %s: %d", local, p, w.Code)
+			}
+		}
+		if now, _ := EnsureMCPToken(ctx, f.st); now != token {
+			t.Error("token rotated without a login")
+		}
+		f.session = &http.Cookie{Name: "__Host-eve_session", Value: "guess"}
+		if w := f.get("/"); w.Code != http.StatusSeeOther {
+			t.Errorf("made-up session: %d", w.Code)
+		}
+		for _, p := range []string{"/login", "/static/style.css"} {
+			if w := f.get(p); w.Code != 200 {
+				t.Errorf("%s: %d", p, w.Code)
+			}
+		}
+	}
+}
+
+func cookieNamed(w *httptest.ResponseRecorder, name string) *http.Cookie {
+	for _, c := range w.Result().Cookies() {
+		if strings.Contains(c.Name, name) && c.MaxAge >= 0 {
+			return c
+		}
+	}
+	return nil
+}
+
+func (f *fixture) discordLogin(state string, cookie *http.Cookie) *httptest.ResponseRecorder {
+	r := newRequest("GET", "/login/callback?code=c&state="+url.QueryEscape(state), nil)
+	if cookie != nil {
+		r.AddCookie(cookie)
+	}
+	return f.do(r)
+}
+
+func (f *fixture) startLogin() (string, *http.Cookie) {
+	f.t.Helper()
+	w := f.post("/login")
+	loc, _ := url.Parse(w.Header().Get("Location"))
+	c := cookieNamed(w, "login")
+	if w.Code != http.StatusSeeOther || loc.Host != "discord.com" || c == nil {
+		f.t.Fatalf("%d %v", w.Code, w.Header())
+	}
+	return loc.Query().Get("state"), c
+}
+
+func TestLogin_OwnerGetsASession(t *testing.T) {
+	for _, local := range []bool{false, true} {
+		f := setupPanel(t, local)
+		f.session = nil
+		state, c := f.startLogin()
+		w := f.discordLogin(state, c)
+		s := cookieNamed(w, "session")
+		if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/" || s == nil {
+			t.Fatalf("local %v: %d %v", local, w.Code, w.Header())
+		}
+		// The local door is plain HTTP, where a Secure cookie would not work.
+		if !s.HttpOnly || s.Secure == local || c.Secure == local || s.SameSite != http.SameSiteLaxMode || strings.HasPrefix(s.Name, "__Host-") == local {
+			t.Errorf("local %v: cookies %+v %+v", local, s, c)
+		}
+		for _, r := range f.discord.redirects {
+			if r != origin+"/login/callback" {
+				t.Errorf("redirect %q", r)
+			}
+		}
+		if len(*f.alerts) != 1 || !strings.Contains((*f.alerts)[0], "panel_login") {
+			t.Errorf("alerts %v", *f.alerts)
+		}
+		f.session = s
+		if w := f.get("/"); w.Code != 200 {
+			t.Errorf("with the session: %d", w.Code)
+		}
+		if w := f.post("/logout"); w.Code != http.StatusSeeOther {
+			t.Errorf("logout: %d", w.Code)
+		}
+		if w := f.get("/"); w.Code != http.StatusSeeOther {
+			t.Errorf("session outlived the logout: %d", w.Code)
+		}
+	}
+}
+
+func TestLogin_Refused(t *testing.T) {
+	f := setup(t)
+	f.session = nil
+	state, c := f.startLogin()
+	for name, try := range map[string]func() *httptest.ResponseRecorder{
+		"wrong state": func() *httptest.ResponseRecorder { return f.discordLogin("other", c) },
+		"no cookie":   func() *httptest.ResponseRecorder { return f.discordLogin(state, nil) },
+		"no state":    func() *httptest.ResponseRecorder { return f.discordLogin("", &http.Cookie{Name: c.Name}) },
+	} {
+		if w := try(); w.Code != 400 || cookieNamed(w, "session") != nil {
+			t.Errorf("%s: %d", name, w.Code)
+		}
+	}
+	f.discord.user, f.discord.err = "", errors.New("discord is down")
+	if w := f.discordLogin(state, c); w.Code != 502 || cookieNamed(w, "session") != nil {
+		t.Errorf("discord down: %d", w.Code)
+	}
+	f.discord.user, f.discord.err = "111111111111111111", nil
+	if w := f.discordLogin(state, c); w.Code != 403 || cookieNamed(w, "session") != nil {
+		t.Errorf("somebody else: %d", w.Code)
+	}
+	f.alerter.Wait()
+	if got := strings.Join(*f.alerts, ""); !strings.Contains(got, "panel_login_denied") || !strings.Contains(got, "111111111111111111") {
+		t.Errorf("alerts %v", got)
+	}
+	if rows, _ := f.audit.Recent(ctx, 5); len(rows) != 1 || rows[0].Outcome != "denied_discord" {
+		t.Errorf("audit %+v", rows)
+	}
+}
+
+func TestSessions_Expire(t *testing.T) {
+	now := time.Now()
+	s := newSessions(func() time.Time { return now })
+	v := s.start()
+	if !s.valid(v) || s.valid("") || s.valid(v+"x") {
+		t.Error("validity")
+	}
+	now = now.Add(sessionLifetime)
+	if s.valid(v) {
+		t.Error("never expires")
+	}
+}
+
+// The local door is plain HTTP on the LAN: nothing secret goes through it.
+func TestLocalDoor_Limits(t *testing.T) {
+	f := setupPanel(t, true)
+	token, _ := EnsureMCPToken(ctx, f.st)
+	f.addCharacter(7, "Zed")
+	for _, p := range []string{"/connect/reveal", "/characters/add"} {
+		if w := f.post(p); w.Code == 200 || w.Code == 303 || strings.Contains(w.Body.String(), token) {
+			t.Errorf("%s: %d", p, w.Code)
+		}
+	}
+	for _, p := range []string{"/", "/connect"} {
+		if b := f.get(p).Body.String(); strings.Contains(b, "/connect/reveal") || strings.Contains(b, "/characters/add") {
+			t.Errorf("%s offers what does not work", p)
+		}
+	}
+	if w := f.post("/connect/rotate"); w.Code != http.StatusSeeOther {
+		t.Errorf("rotate: %d", w.Code)
+	}
+	if rows, _ := f.audit.Recent(ctx, 1); rows[0].Listener != "local" || rows[0].SourceIP != "192.168.1.20" {
+		t.Errorf("audit %+v", rows)
+	}
+	for name, edit := range map[string]func(*http.Request){
+		"internet address": func(r *http.Request) { r.RemoteAddr = "203.0.113.9:1" },
+		"forwarded":        func(r *http.Request) { r.RemoteAddr = "203.0.113.9:1"; r.Header.Set("X-Forwarded-For", "192.168.1.20") },
+		"junk address":     func(r *http.Request) { r.RemoteAddr = "@" },
+		"via cloudflare":   func(r *http.Request) { r.Header.Set("Cf-Ray", "x") },
+	} {
+		r := newRequest("GET", "/", nil)
+		edit(r)
+		if w := f.do(r); w.Code != 403 {
+			t.Errorf("%s: %d", name, w.Code)
+		}
 	}
 }

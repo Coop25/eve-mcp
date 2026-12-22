@@ -16,7 +16,7 @@ Read these before changing anything; they win over every other document:
 
 | Listener | Bind | Address | Who gets in |
 | --- | --- | --- | --- |
-| Panel | `127.0.0.1:8090` | `https://eve.<domain>` | me, by Cloudflare Access login |
+| Panel | `127.0.0.1:8090` | `https://eve.<domain>` | me, by Cloudflare Access login and then Discord login |
 | MCP | `127.0.0.1:8091` | `https://eve-mcp.<domain>/mcp` | the Access service token plus the app's bearer token |
 
 The app checks Cloudflare's signature on every request itself, so it stays closed if
@@ -83,7 +83,17 @@ reachable without one.
 
 Never forward ports 80 or 443 to the home server; the tunnel only connects outwards.
 
-### 3. Start it
+### 3. Discord
+
+1. At <https://discord.com/developers/applications> create an application. Its client ID
+   and secret (OAuth2 page) go into `DISCORD_CLIENT_ID` and `DISCORD_CLIENT_SECRET`.
+2. On the same page add the redirects `https://eve.<domain>/login/callback` and, for the
+   local door, `http://<server LAN IP>:47615/login/callback`. They must match exactly.
+3. `DISCORD_OWNER_ID`: turn on Settings > Advanced > Developer Mode in Discord,
+   right-click your name, **Copy User ID**.
+4. A webhook in a private channel for `ALERT_DISCORD_WEBHOOK`.
+
+### 4. Start it
 
 ```sh
 cp .env.example .env && chmod 600 .env   # then fill it in
@@ -95,7 +105,7 @@ docker compose --env-file .env -f deploy/compose.yml logs app
 Put an offline copy of `EVE_MCP_SECRET_KEY` in the password manager. Then open
 `https://eve.<domain>`, sign in and add the characters.
 
-### 4. Check it (every time the deployment changes)
+### 5. Check it (every time the deployment changes)
 
 - [ ] SEC-30: the tunnel has the two hostnames above, then 404. The router forwards no
       ports.
@@ -106,15 +116,30 @@ Put an offline copy of `EVE_MCP_SECRET_KEY` in the password manager. Then open
 - [ ] SEC-32: `docker inspect -f '{{.Config.User}} {{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}} {{.HostConfig.PidsLimit}} {{.HostConfig.Memory}}' eve-mcp-app-1`
       prints `65532:65532 true [ALL] [no-new-privileges:true] 128 536870912`.
 - [ ] `sudo ss -ltnp` on the home server shows 8090, 8091 and 20241 (cloudflared metrics)
-      on 127.0.0.1 only.
+      on 127.0.0.1 only, and nothing on 47615.
 - [ ] Reveal the token on the panel: a `token_revealed` alert arrives in Discord.
 
 ### Accounts (SEC-60, SEC-61)
 
 - [ ] Hardware-key 2FA (YubiKey) on Cloudflare, GitHub, the EVE account that owns the
-      developer application, and the account you sign in to the panel with.
+      developer application, the account you sign in to the panel with, and Discord.
 - [ ] Cloudflare notification for Access policy changes, by email.
 - [ ] MCP credentials only in environment variables on the desktop, as below.
+
+## If Cloudflare is down: the local door
+
+Set `LOCAL_PANEL_URL=http://<server LAN IP>:47615` once (any unusual port will do; give
+the server a fixed address). When you need it, on the home server:
+
+```sh
+docker compose --env-file .env -f deploy/compose.yml exec app /eve-mcp local-access       # open for 30 minutes
+docker compose --env-file .env -f deploy/compose.yml exec app /eve-mcp local-access off   # shut it now
+```
+
+Then open that address from the LAN and sign in with Discord. The connection is not
+encrypted, so revealing the token and adding characters work only at the normal address.
+A lockout is no reason to use it: that closes the MCP endpoint, not the panel. If the
+server runs a firewall, allow the port from the LAN only.
 
 ## Connect Claude Code and Codex
 

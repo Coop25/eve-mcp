@@ -13,8 +13,10 @@
 <body>
 <header>
 <strong>eve-mcp</strong>
-<nav><a href="/">Characters</a> <a href="/connect">Connect</a> <a href="/audit">Audit</a></nav>
+{{if not .Login}}<nav><a href="/">Characters</a> <a href="/connect">Connect</a> <a href="/audit">Audit</a></nav>
+<form method="post" action="/logout"><button>Sign out</button></form>{{end}}
 </header>
+{{if .Local}}<p class="banner">Local door: this connection is not encrypted. It closes by itself after 30 minutes.</p>{{end}}
 {{if not .LockedUntil.IsZero}}
 <form class="banner" method="post" action="/lockout/clear">
 <span>The public MCP endpoint is locked until {{utc .LockedUntil}} after repeated failed sign-ins. Check the audit log before clearing.</span>

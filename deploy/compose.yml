@@ -5,7 +5,8 @@ name: eve-mcp
 
 x-hardened: &hardened
   restart: unless-stopped
-  # cloudflared reaches the app over loopback; nothing here listens beyond it.
+  # cloudflared reaches the app over loopback. Nothing listens beyond it, except
+  # the local door for the 30 minutes after somebody opens it.
   network_mode: host
   read_only: true
   tmpfs: [/tmp]
@@ -34,6 +35,10 @@ services:
       CF_ACCESS_CLIENT_ID: ${CF_ACCESS_CLIENT_ID:?}
       CF_ACCESS_PANEL_AUD: ${CF_ACCESS_PANEL_AUD:?}
       PANEL_EMAIL: ${PANEL_EMAIL:?}
+      DISCORD_CLIENT_ID: ${DISCORD_CLIENT_ID:?}
+      DISCORD_CLIENT_SECRET: ${DISCORD_CLIENT_SECRET:?}
+      DISCORD_OWNER_ID: ${DISCORD_OWNER_ID:?}
+      LOCAL_PANEL_URL: ${LOCAL_PANEL_URL:-}
       ALERT_DISCORD_WEBHOOK: ${ALERT_DISCORD_WEBHOOK:?}
       DATA_DIR: /data
     volumes:
