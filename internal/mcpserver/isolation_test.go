@@ -39,7 +39,7 @@ func TestIsolation_Tools(t *testing.T) {
 
 	// A call with these works for Anna; a new tool needs its line here.
 	valid := map[string]map[string]any{
-		"list_characters": {}, "get_skills": {"character": "Zed"}, "get_skill_queue": {"character": "Zed"}, "can_fly": {"target": "Guardian"},
+		"list_characters": {}, "daily_brief": {}, "get_skills": {"character": "Zed"}, "get_skill_queue": {"character": "Zed"}, "can_fly": {"target": "Guardian"},
 	}
 	maps.Copy(valid, moneyCalls)
 	maps.Copy(valid, characterToolCases)

@@ -15,6 +15,7 @@ var deeds = map[string]string{
 	"get_skills":      "Read a character's skills",
 	"get_skill_queue": "Read a skill queue",
 	"can_fly":         "Checked who can fly or use something",
+	"daily_brief":     "Asked for the daily brief",
 
 	"set_waypoint":             "Set a waypoint",
 	"open_in_game":             "Opened a window in the game",

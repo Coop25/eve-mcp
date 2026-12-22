@@ -448,7 +448,7 @@ func TestPublic_ToolSet(t *testing.T) {
 	}
 	var unset Exposure
 	all := append(d.tools(), extra("private", Private), extra("untagged", unset), extra("optional", Public).needs("test"))
-	want := slices.Concat([]string{"can_fly", "get_skill_queue", "get_skills", "list_characters", "optional"},
+	want := slices.Concat([]string{"can_fly", "daily_brief", "get_skill_queue", "get_skills", "list_characters", "optional"},
 		moneyToolNames, industryToolNames, characterToolNames, socialToolNames, actionToolNames, corporationToolNames)
 	slices.Sort(want)
 	cs := connect(t, buildServer(all, append(slices.Clone(perms.Options), "test")))

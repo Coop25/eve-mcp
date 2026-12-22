@@ -155,7 +155,7 @@ func TestWhereIsEveryone(t *testing.T) {
 	if z := got[1]; z["system"] != "Jita" || z["security"] != 0.9 || z["docked"] != "Hidden Keep" || z["ship"] != "Guardian" || z["ship_name"] != "Secret Ship" || z["online"] != true || z["last_login"] != "2026-12-22T10:00:00Z" {
 		t.Errorf("Zed %v", z)
 	}
-	if n := notes(out); !strings.Contains(n, "Abe does not have this turned on (location)") {
+	if n := notes(out); !strings.Contains(n, "Abe does not have this turned on (Location)") {
 		t.Errorf("notes %s", n)
 	}
 }

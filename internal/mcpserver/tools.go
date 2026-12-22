@@ -83,7 +83,7 @@ func (t tool) needs(options ...string) tool {
 }
 
 func (d *deps) tools() []tool {
-	return slices.Concat(d.basicTools(), d.moneyTools(), d.industryTools(), d.characterTools(), d.socialTools(), d.actionTools(), d.corporationTools())
+	return slices.Concat(d.basicTools(), d.briefTools(), d.moneyTools(), d.industryTools(), d.characterTools(), d.socialTools(), d.actionTools(), d.corporationTools())
 }
 
 func (d *deps) basicTools() []tool {

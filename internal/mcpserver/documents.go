@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"strings"
 
 	"golang.org/x/sync/errgroup"
 
@@ -61,7 +60,7 @@ func (d *deps) available(c store.Character, endpoint string) error {
 }
 
 func optionOff(c store.Character, option string) error {
-	return userErrorf("%s does not have this turned on (%s); its user can do that on the eve-mcp panel", security.Sanitize(c.Name), strings.ReplaceAll(option, "_", " "))
+	return userErrorf("%s does not have this turned on (%s); its user can do that on the eve-mcp panel", security.Sanitize(c.Name), perms.Name(option))
 }
 
 // missing says why an endpoint has no data of a character.
