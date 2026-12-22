@@ -1,58 +1,70 @@
-# Run from the repository root:
-#   docker compose --env-file .env -f deploy/compose.yml up -d
-# Every container gets only the variables listed for it.
+# eve-mcp: keeps your group's EVE Online characters up to date and lets each
+# person's Claude Code or Codex read their own. This file is all you need.
+#
+# In Arcane:
+#   1. Make a new project and paste this file into it.
+#   2. Paste .env.example from the repository into the project's .env and fill it in.
+#   3. Deploy, then open https://eve.<your domain> and sign in with Discord.
+#
+# Keep a copy of EVE_MCP_SECRET_KEY somewhere else: without it neither the data
+# nor any backup can be read.
 name: eve-mcp
 
-x-hardened: &hardened
-  restart: unless-stopped
-  # cloudflared reaches the app over loopback. Nothing listens beyond it, except
-  # the local door for the 30 minutes after somebody opens it.
-  network_mode: host
-  read_only: true
-  tmpfs: [/tmp]
-  cap_drop: [ALL]
-  security_opt: ["no-new-privileges:true"]
-  pids_limit: 128
-  mem_limit: 512m
-
 services:
-  app:
-    <<: *hardened
-    image: ghcr.io/coop25/eve-mcp:latest
-    # A token refresh under way may take 30 s; cut short, that character would have
-    # to be authorized again.
+  eve-mcp-app:
+    container_name: eve-mcp-app
+    image: ${EVE_MCP_IMAGE:-ghcr.io/coop25/eve-mcp:latest}
+    <<: &hardened
+      restart: unless-stopped
+      # The app and the tunnel talk over this machine's loopback address. Nothing
+      # else can reach them, except the local door on your LAN while it is open.
+      network_mode: host
+      read_only: true
+      tmpfs:
+        - /tmp
+      cap_drop:
+        - ALL
+      security_opt:
+        - no-new-privileges:true
+      pids_limit: 128
+      mem_limit: 512m
+    # Renewing an EVE login may take 30 s. Cut short, that character would have to
+    # be added again.
     stop_grace_period: 45s
-    build:
-      context: ..
+    volumes:
+      - eve-mcp-data:/data
     environment:
+      DATA_DIR: /data
+      EVE_MCP_SECRET_KEY: ${EVE_MCP_SECRET_KEY:?}
+
+      # Addresses
+      PANEL_HOST: eve.${EVE_DOMAIN:?}
+      PANEL_LISTEN_ADDR: 127.0.0.1:${EVE_MCP_PANEL_PORT:-8090}
+      PUBLIC_MCP_URL: https://eve-mcp.${EVE_DOMAIN:?}/mcp
+      MCP_LISTEN_ADDR: 127.0.0.1:${EVE_MCP_MCP_PORT:-8091}
+      LOCAL_PANEL_URL: ${LOCAL_PANEL_URL:-}
+
+      # EVE
       EVE_CLIENT_ID: ${EVE_CLIENT_ID:?}
       EVE_CLIENT_SECRET: ${EVE_CLIENT_SECRET:?}
       EVE_CALLBACK_URL: https://eve.${EVE_DOMAIN:?}/callback
-      EVE_MCP_SECRET_KEY: ${EVE_MCP_SECRET_KEY:?}
-      PANEL_LISTEN_ADDR: 127.0.0.1:8090
-      PANEL_HOST: eve.${EVE_DOMAIN:?}
-      MCP_LISTEN_ADDR: 127.0.0.1:8091
-      PUBLIC_MCP_URL: https://eve-mcp.${EVE_DOMAIN:?}/mcp
-      CF_ACCESS_TEAM_DOMAIN: ${CF_ACCESS_TEAM_DOMAIN:?}
-      CF_ACCESS_AUD: ${CF_ACCESS_AUD:?}
-      CF_ACCESS_CLIENT_ID: ${CF_ACCESS_CLIENT_ID:?}
+
+      # Discord
       DISCORD_CLIENT_ID: ${DISCORD_CLIENT_ID:?}
       DISCORD_CLIENT_SECRET: ${DISCORD_CLIENT_SECRET:?}
       DISCORD_OWNER_ID: ${DISCORD_OWNER_ID:?}
-      LOCAL_PANEL_URL: ${LOCAL_PANEL_URL:-}
       ALERT_DISCORD_WEBHOOK: ${ALERT_DISCORD_WEBHOOK:?}
-      DATA_DIR: /data
-    volumes:
-      - eve-mcp-data:/data
 
-  cloudflared:
-    <<: *hardened
+  # Cloudflare Tunnel. It gets its own token and none of the app's secrets.
+  eve-mcp-tunnel:
+    container_name: eve-mcp-tunnel
     image: cloudflare/cloudflared:2026.12.2@sha256:1984c699f48667554b8249e4f4953bf3d217ec20a9f6974a3770fb79712087e4
-    # In a container cloudflared serves its metrics on every interface unless told
-    # otherwise, and host networking would put that on the LAN.
-    command: tunnel --no-autoupdate --metrics 127.0.0.1:20241 run
+    <<: *hardened
+    # Without --metrics it would show its statistics to the whole LAN.
+    command: tunnel --no-autoupdate --metrics 127.0.0.1:${EVE_MCP_TUNNEL_METRICS_PORT:-20241} run
     environment:
       TUNNEL_TOKEN: ${TUNNEL_TOKEN:?}
 
 volumes:
   eve-mcp-data:
+    name: eve-mcp-data
