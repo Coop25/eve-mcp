@@ -16,6 +16,10 @@ type FitItem struct {
 type Fit struct {
 	Ship, Name string
 	Items      []FitItem
+	// The same items by where they are: in a slot, one entry each; loaded into
+	// one of those; or with a quantity, in a bay.
+	Fitted, Loaded []string
+	Carried        []FitItem
 }
 
 var (
@@ -52,15 +56,25 @@ func ParseEFT(text string) (fit Fit, ok bool) {
 			continue
 		}
 		line = mutatedSuffix.ReplaceAllString(offlineSuffix.ReplaceAllString(line, ""), "")
-		qty := 1
+		qty, carried := 1, false
 		if m := qtySuffix.FindStringSubmatch(line); m != nil {
 			qty, _ = strconv.Atoi(m[1])
-			line = strings.TrimSuffix(line, m[0])
+			line, carried = strings.TrimSuffix(line, m[0]), true
 		}
 		module, charge, _ := strings.Cut(line, ",")
-		for _, n := range []string{module, charge} {
-			if n = strings.TrimSpace(n); n != "" {
-				fit.Items = append(fit.Items, FitItem{Name: n, Qty: qty})
+		for i, n := range []string{module, charge} {
+			if n = strings.TrimSpace(n); n == "" {
+				continue
+			}
+			it := FitItem{Name: n, Qty: qty}
+			fit.Items = append(fit.Items, it)
+			switch {
+			case carried:
+				fit.Carried = append(fit.Carried, it)
+			case i == 0:
+				fit.Fitted = append(fit.Fitted, n)
+			default:
+				fit.Loaded = append(fit.Loaded, n)
 			}
 		}
 	}

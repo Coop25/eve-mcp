@@ -123,6 +123,15 @@ details[open] > summary.button { background: var(--accent-soft); border-color: v
 .inline label { flex: 1 1 16rem; }
 .inline p { flex: 1 1 100%; }
 
+/* Approvals. Everything that is sent has to be seen, so nothing is cut or folded. */
+.ask { margin-top: 1.25rem; padding: 1rem 1.1rem; background: var(--surface); border: 1px solid var(--line); border-top: 3px solid var(--accent); }
+.ask dl { display: grid; gap: .5rem; margin: .8rem 0 1rem; }
+.ask dl > div { display: grid; grid-template-columns: 9rem minmax(0, 1fr); gap: .2rem 1rem; }
+.ask dd { white-space: pre-wrap; unicode-bidi: isolate; }
+.ask .long { padding: .6rem .75rem; background: var(--raised); border: 1px solid var(--line); }
+.ask .careful { font-weight: 600; }
+.decide { display: flex; flex-wrap: wrap; gap: .6rem; }
+
 /* Connect */
 .pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr)); gap: 1rem; margin-top: 1.25rem; }
 .steps { margin: 0; padding: 1rem 1.1rem; background: var(--surface); border: 1px solid var(--line); }
@@ -194,7 +203,7 @@ table:not(.log) td { vertical-align: middle; }
   .char > img { width: 48px; height: 48px; }
   .facts, .data:not(#x), .data + .tools:not(#x) { grid-column: 1 / -1; justify-content: start; }
   .facts { text-align: left; flex-wrap: wrap; gap: .4rem 1.75rem; }
-  .fields, .filters, .deed, .everyone .deed, .forever { grid-template-columns: minmax(0, 1fr); }
+  .ask dl > div, .fields, .filters, .deed, .everyone .deed, .forever { grid-template-columns: minmax(0, 1fr); }
   .filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .filters button, .filters > a { grid-column: 1 / -1; text-align: center; }
   .fields > button, .deed > button { justify-self: start; }

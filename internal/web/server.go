@@ -15,10 +15,12 @@ import (
 	"time"
 
 	"github.com/Coop25/eve-mcp/internal/accounts"
+	"github.com/Coop25/eve-mcp/internal/esi"
 	"github.com/Coop25/eve-mcp/internal/oauth"
 	"github.com/Coop25/eve-mcp/internal/security"
 	"github.com/Coop25/eve-mcp/internal/sso"
 	"github.com/Coop25/eve-mcp/internal/store"
+	"github.com/Coop25/eve-mcp/internal/syncer"
 )
 
 const (
@@ -48,6 +50,8 @@ type Deps struct {
 	Now     func() time.Time
 	Forget  func(userID string, charID int64)
 	SyncNow func(ctx context.Context, sp *accounts.Space, charID int64) error
+	// Call sends an approved action to EVE.
+	Call func(ctx context.Context, sp *accounts.Space, charID int64, r syncer.Call) (esi.Meta, error)
 
 	// About the server, for the admin's pages only.
 	Ref      *store.Ref
@@ -71,6 +75,7 @@ type userPages struct {
 	sso     SSO
 	forget  func(userID string, charID int64)
 	syncNow func(ctx context.Context, sp *accounts.Space, charID int64) error
+	call    func(ctx context.Context, sp *accounts.Space, charID int64, r syncer.Call) (esi.Meta, error)
 	mcpURL  string
 	oauth   connector
 }
@@ -102,12 +107,12 @@ func NewServer(d Deps) http.Handler { return newServer(d).handler() }
 func newServer(d Deps) *server {
 	v := &view{local: d.Local, now: d.Now, log: d.Log, alerts: d.Alerts, record: d.Audit,
 		pages: map[string]*template.Template{}}
-	for _, p := range []string{"overview", "connect", "activity", "people", "security", "server", "login", "consent", "message"} {
+	for _, p := range []string{"overview", "approvals", "connect", "activity", "people", "security", "server", "login", "consent", "message"} {
 		v.pages[p] = template.Must(template.New("layout.html").Funcs(funcs(d.Now)).ParseFS(files, "templates/layout.html", "templates/shared.html", "templates/"+p+".html"))
 	}
 	o := &oauth.Server{Users: d.Users, Issuer: d.PublicURL, Resource: d.PublicMCPURL, Now: d.Now, Log: d.Log}
 	s := &server{view: v, Deps: d, sessions: newSessions(d.Now), oauth: o,
-		user: &userPages{view: v, sso: d.SSO, forget: d.Forget, syncNow: d.SyncNow, mcpURL: d.PublicMCPURL, oauth: o},
+		user: &userPages{view: v, sso: d.SSO, forget: d.Forget, syncNow: d.SyncNow, call: d.Call, mcpURL: d.PublicMCPURL, oauth: o},
 		admin: &adminPages{view: v, users: d.Users, state: d.Users.Shared(), audit: d.Audit, bans: d.Bans,
 			items: d.Ref, version: d.Version, alertsOn: d.AlertsOn}}
 	o.Forged = func(r *http.Request) { s.refused(r, "denied_token", "") }
@@ -152,6 +157,12 @@ func (s *server) routes() []route {
 		{pattern: "POST " + oauth.RevokePath, secret: true, anyone: s.oauth.Revoke},
 		{pattern: "GET " + oauth.AuthorizePath, secret: true, user: u.consent},
 		{pattern: "POST " + oauth.AuthorizePath, secret: true, user: u.decide},
+
+		// What is approved happens in the game, so not over plain HTTP, where
+		// somebody on the LAN could take the session over.
+		{pattern: "GET /approvals", secret: true, user: u.approvals},
+		{pattern: "POST /approvals/{id}/approve", secret: true, user: u.approve},
+		{pattern: "POST /approvals/{id}/reject", secret: true, user: u.reject},
 
 		// EVE only sends a sign-in back to the panel's public address.
 		{pattern: "POST /characters/add", secret: true, user: u.addCharacter},
@@ -231,7 +242,7 @@ func (s *server) forUser(h func(http.ResponseWriter, *http.Request, *accounts.Sp
 			s.fail(w, "open the user's database", err)
 			return
 		}
-		h(w, r, sp)
+		h(w, s.withWaiting(r, sp), sp)
 	})
 }
 

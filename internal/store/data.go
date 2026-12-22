@@ -19,7 +19,7 @@ var ErrOptionOff = errors.New("store: this option is off for the character")
 type Synced struct{ Endpoints, Kinds []string }
 
 // SetOptions replaces a character's options and deletes the data that only
-// the options turned off were for.
+// the options turned off were for, and the actions they allowed.
 func (s *User) SetOptions(ctx context.Context, charID int64, options []string, gone Synced) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx, "UPDATE characters SET options = ? WHERE id = ?", strings.Join(options, " "), charID)
@@ -28,6 +28,9 @@ func (s *User) SetOptions(ctx context.Context, charID int64, options []string, g
 		}
 		if n, err := res.RowsAffected(); err != nil || n == 0 {
 			return errors.Join(err, ErrNotFound)
+		}
+		if err := forgetActions(ctx, tx, charID, options); err != nil {
+			return err
 		}
 		return forget(ctx, tx, charID, gone)
 	})

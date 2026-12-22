@@ -8,6 +8,11 @@
 </div>
 </div>
 
+{{if and .Waiting (not .Local)}}<section class="line">
+<p>{{template "mark" "wait"}} {{.Waiting}} {{if eq .Waiting 1}}action waits{{else}}actions wait{{end}} for your decision</p>
+<a href="/approvals">Open Approvals</a>
+</section>{{end}}
+
 {{if .Todos}}<section>
 <h2>Needs attention</h2>
 <ul class="todos">
