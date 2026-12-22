@@ -108,21 +108,29 @@ func TestAudit_HidesMembersArguments(t *testing.T) {
 	}
 }
 
-func TestAlerts_MembersWithoutCharacterNames(t *testing.T) {
+func TestAdmin_NotToldOfMembersCharacters(t *testing.T) {
 	f := setup(t)
 	f.Character(f.A, 8, "Old Pilot")
 	f.as(f.A)
 	f.callback(f.signIn())
 	f.post("/characters/8/remove")
 	got := strings.Join(f.sent(), "")
-	for text, want := range map[string]bool{"character_added": true, "character_removed": true, "Anna": true, "Pilot": false} {
+	for text, want := range map[string]bool{"character_added": false, "character_removed": false, "Pilot": false} {
 		if strings.Contains(got, text) != want {
 			t.Errorf("%q in the alerts: %v\n%s", text, !want, got)
 		}
 	}
 	f.as(f.Admin)
-	if strings.Contains(f.get("/admin/security").Body.String()+f.get("/admin").Body.String(), "Pilot") {
-		t.Error("the admin sees a member's character")
+	pages := f.get("/admin/security").Body.String() + f.get("/admin/security?kind=actions").Body.String() + f.get("/admin").Body.String()
+	for _, text := range []string{"Pilot", "a character<"} { // nor how many they have
+		if strings.Contains(pages, text) {
+			t.Errorf("the admin sees %q", text)
+		}
+	}
+	f.post("/characters/add")
+	f.callback(f.signIn())
+	if !strings.Contains(f.get("/admin/security").Body.String(), "Added or authorized a character") {
+		t.Error("the admin's own characters are missing")
 	}
 }
 

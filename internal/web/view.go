@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Coop25/eve-mcp/internal/accounts"
@@ -172,6 +173,9 @@ func (s *view) sensitiveBy(w http.ResponseWriter, r *http.Request, u accounts.Us
 	if err != nil {
 		s.fail(w, "audit "+action, err)
 		return false
+	}
+	if !u.Admin && strings.HasPrefix(action, "character_") {
+		return true // which and how many they have is not the admin's business (SEC-73)
 	}
 	fields := map[string]string{"user": u.Name, "source_ip": c.ip}
 	if detail != "" && u.Admin {

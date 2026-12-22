@@ -314,8 +314,8 @@ docker run --rm -v eve-mcp-data:/data alpine rm -r /data/before-restore-<time>
 ```
 
 If the app doesn't start any more because its main file is damaged, it can't restore either. Stop
-the project, change both `eve-mcp-data` names at the end of the compose file and the one under
-`volumes:` of `eve-mcp-app` to a new name such as `eve-mcp-data2`, start it, and restore there.
+the project, change `name: eve-mcp-data` at the end of the compose file to `name: eve-mcp-data2`,
+start it, and restore there.
 
 Without the scripts, the same by hand:
 

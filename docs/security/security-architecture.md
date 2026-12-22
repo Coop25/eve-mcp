@@ -116,10 +116,11 @@ In this order:
     to nobody
   - `local_door_opened`, `local_door_denied`
   - every sensitive panel action: `panel_login`, `mcp_connected`, `mcp_disconnected`,
-    `mcp_disconnected_all`, `character_added`, `character_removed`, `ip_unbanned`,
+    `mcp_disconnected_all`, `ip_unbanned`,
     `user_added`, `user_edited`, `user_suspended`, `user_restored`, `user_removed`, `cut_off`,
     `let_back_in`
-  - `character_revoked`
+  - `character_added`, `character_removed`, `character_revoked`, for the admin's own
+    characters only
 
   Those an attacker can cause at will are sent once per kind in 10 minutes, and the
   next one says how many were left out. Alerts never include tokens or tool results. About

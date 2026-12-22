@@ -62,9 +62,12 @@ var auditKinds = map[string]string{
 	AuditFailed:  "(outcome IN ('error', 'tool_error', 'timeout', 'rejected', 'unfinished') OR outcome GLOB 'http_*')",
 }
 
-// FindAudit returns the newest entries f picks, newest first, after skip others.
+// FindAudit returns the newest entries f picks, newest first, after skip
+// others. Changes to members' characters are never among them: they would tell
+// how many there are.
 func (s *Shared) FindAudit(ctx context.Context, f AuditFilter, limit, skip int) ([]AuditEntry, error) {
-	where, args := []string{"1"}, []any{}
+	where, args := []string{`(tool NOT IN ('(character_added)', '(character_removed)')
+		OR user_id IN (SELECT id FROM users WHERE admin = 1))`}, []any{}
 	add := func(cond string, a ...any) { where, args = append(where, cond), append(args, a...) }
 	if f.UserID != "" {
 		add("user_id = ?", f.UserID)
