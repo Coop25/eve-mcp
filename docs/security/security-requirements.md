@@ -64,7 +64,7 @@ test that proves it, or the manual check where automation isn't possible.
 | --- | --- | --- |
 | SEC-40 | Logs never contain tokens, codes, the secret key, `Authorization` or `Cf-Access-*` values | `TestLog_Redaction` (drives SSO, refresh and MCP paths with a capturing handler) |
 | SEC-41 | Refresh tokens are sealed with AES-256-GCM before storage, under a key of their user's derived from `EVE_MCP_SECRET_KEY`, which is never stored in a database | `TestCallback_StoresCharacterSealed`, `TestForUser_KeysDiffer`, schema review |
-| SEC-42 | Backup script puts the shared database and every user's into one `age`-encrypted file and never includes `.env`; restoring starts cut off | `scripts/backup.sh` + README |
+| SEC-42 | Backup script puts the shared database and every user's into one `age`-encrypted file and never includes `.env`; restoring checks the backup first and starts cut off | `scripts/restore_test.sh` |
 
 ## Repository and supply chain
 

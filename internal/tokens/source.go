@@ -52,6 +52,8 @@ type Source struct {
 	mu     sync.Mutex
 	cache  map[key]sso.Tokens
 	forgot map[key]int // how often Forget ran per character
+	closed bool
+	active sync.WaitGroup // refreshes; added to under mu, unless closed
 }
 
 // New builds a Source.
@@ -70,6 +72,9 @@ func (s *Source) AccessToken(ctx context.Context, sp *accounts.Space, charID int
 	}
 	// The refresh outlives a caller that gives up: once EVE has answered,
 	// the old refresh token may be dead and the new one must be stored.
+	if !s.begin() {
+		return "", errClosed
+	}
 	ch := s.sf.DoChan(sp.UserID()+"/"+strconv.FormatInt(charID, 10), func() (any, error) {
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refreshTimeout)
 		defer cancel()
@@ -77,13 +82,35 @@ func (s *Source) AccessToken(ctx context.Context, sp *accounts.Space, charID int
 	})
 	select {
 	case <-ctx.Done():
+		go func() { <-ch; s.active.Done() }()
 		return "", ctx.Err()
 	case res := <-ch:
+		s.active.Done()
 		if res.Err != nil {
 			return "", res.Err
 		}
 		return res.Val.(string), nil
 	}
+}
+
+var errClosed = errors.New("tokens: shutting down")
+
+func (s *Source) begin() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.closed {
+		s.active.Add(1)
+	}
+	return !s.closed
+}
+
+// Close waits for refreshes under way, whose new refresh tokens would be lost
+// otherwise, and starts no more. Call it before the databases close.
+func (s *Source) Close() {
+	s.mu.Lock()
+	s.closed = true
+	s.mu.Unlock()
+	s.active.Wait()
 }
 
 func (s *Source) cached(k key) (string, bool) {

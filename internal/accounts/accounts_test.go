@@ -433,3 +433,59 @@ func TestWatch(t *testing.T) {
 	stop()
 	<-done
 }
+
+// A character removed and added again at the same moment keeps its owner.
+func TestAddCharacter_WhileRemoving(t *testing.T) {
+	f := accountstest.New(t)
+	sp := f.Of(f.A)
+	for range 50 {
+		f.Character(f.A, 7, "Zed")
+		var wg sync.WaitGroup
+		wg.Go(func() { _ = sp.RemoveCharacter(ctx, 7) })
+		wg.Go(func() {
+			_ = sp.AddCharacter(ctx, store.Character{ID: 7, Name: "Zed", TokenStatus: store.TokenOK, RefreshTokenEnc: []byte{1}})
+		})
+		wg.Wait()
+		claims, err := f.Shared().Claims(ctx, f.A.ID)
+		must(t, err)
+		if len(claims) != len(names(t, sp)) {
+			t.Fatalf("%d characters, %d claims", len(names(t, sp)), len(claims))
+		}
+	}
+}
+
+func TestRemove_ForgetsWhatTheyAsked(t *testing.T) {
+	f := accountstest.New(t)
+	record := func() {
+		for _, u := range []accounts.User{f.A, f.B} {
+			must(t, f.Shared().AddAudit(ctx, store.AuditEntry{At: time.Now(), UserID: u.ID, Tool: "can_fly", Outcome: "ok", Args: "asked by " + u.Name}))
+		}
+	}
+	record()
+	must(t, f.Remove(ctx, f.A.ID))
+	record() // a call that was still running
+	rows, err := f.Shared().RecentAudit(ctx, 10)
+	must(t, err)
+	if len(rows) != 4 {
+		t.Fatalf("%d rows", len(rows))
+	}
+	for _, r := range rows {
+		if want := map[string]string{f.A.ID: "", f.B.ID: "asked by Bert"}[r.UserID]; r.Args != want {
+			t.Errorf("args %q, want %q", r.Args, want)
+		}
+	}
+}
+
+func TestAdd_RefusesASecretAsClientID(t *testing.T) {
+	f := accountstest.New(t)
+	for name, n := range map[string]accounts.NewUser{
+		"client secret": {Name: "Cleo", DiscordID: "1004", ClientID: strings.Repeat("ab", 32)},
+		"leading zero":  {Name: "Dora", DiscordID: "01005", ClientID: "d.access"},
+		"plus sign":     {Name: "Emil", DiscordID: "+1006", ClientID: "e.access"},
+	} {
+		var in accounts.InputError
+		if err := f.Add(ctx, n); !errors.As(err, &in) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}

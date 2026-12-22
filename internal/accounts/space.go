@@ -22,6 +22,8 @@ type Space struct {
 	id     string
 	shared *store.Shared
 
+	chars sync.Mutex // held while a character and its claim change together
+
 	mu   sync.Mutex
 	life context.Context // ends when the user is stopped
 	stop context.CancelFunc
@@ -72,6 +74,8 @@ func (s *Space) revive() {
 // AddCharacter stores a character for the user, or its new authorization if
 // they have it already. store.ErrClaimed means it is another user's.
 func (s *Space) AddCharacter(ctx context.Context, c store.Character) error {
+	s.chars.Lock()
+	defer s.chars.Unlock()
 	added, err := s.shared.Claim(ctx, c.ID, s.id)
 	if err != nil {
 		return err
@@ -84,6 +88,8 @@ func (s *Space) AddCharacter(ctx context.Context, c store.Character) error {
 
 // RemoveCharacter deletes a character of the user and everything about it.
 func (s *Space) RemoveCharacter(ctx context.Context, id int64) error {
+	s.chars.Lock()
+	defer s.chars.Unlock()
 	if err := s.Store.DeleteCharacter(ctx, id); err != nil {
 		return err
 	}

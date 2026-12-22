@@ -100,8 +100,8 @@ header (no browser should ever call it), a body over 1 MiB, and anything but
   on the listener.
 - Milestone 1 tools (`list_characters`, `get_skills`, `get_skill_queue`, `can_fly`)
   are `public`. Tools returning live location or current ship are tagged `location`:
-  served only with the user's own setting `public_location` (default off). Turning it on raises an
-  alert.
+  served only with the user's own setting `public_location`. It is off, and nothing in the app
+  turns it on yet.
 - Strings that other players control (names of characters, corporations, alliances,
   structures, fittings, items) are stripped of control characters and zero-width
   characters, and capped at 100 characters. Every tool description says its results

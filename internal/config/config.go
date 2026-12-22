@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -102,6 +103,9 @@ func Load(getenv func(string) string) (Config, error) {
 			fail("LOCAL_PANEL_URL must look like http://192.168.1.10:47615, with this machine's own LAN address")
 		}
 	}
+	if c.CFAccessClientID != "" && !IsClientID(c.CFAccessClientID) {
+		fail("CF_ACCESS_CLIENT_ID must be the service token's Client ID, which ends in .access, not its secret")
+	}
 	if strings.ContainsAny(c.CFAccessTeamDomain, "/:") {
 		fail("CF_ACCESS_TEAM_DOMAIN must be a bare hostname such as myteam.cloudflareaccess.com")
 	}
@@ -156,3 +160,9 @@ func checkCallback(raw, panelHost string) error {
 	}
 	return nil
 }
+
+var clientIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,190}\.access$`)
+
+// IsClientID reports whether s looks like the client ID of an Access service
+// token. Its secret, which must not be stored, does not.
+func IsClientID(s string) bool { return clientIDPattern.MatchString(s) }

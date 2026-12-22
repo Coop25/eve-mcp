@@ -145,7 +145,12 @@ func (s *Shared) SetRemoving(ctx context.Context, id string) error {
 
 // DeleteUser deletes a user and their claims.
 func (s *Shared) DeleteUser(ctx context.Context, id string) error {
-	return s.oneUser(ctx, "DELETE FROM users WHERE id = ?", id)
+	return s.write(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, "UPDATE audit_log SET args = '' WHERE user_id = ?", id); err != nil {
+			return err
+		}
+		return one(tx.ExecContext(ctx, "DELETE FROM users WHERE id = ?", id))
+	})
 }
 
 // SetTokenHash replaces a user's MCP token.

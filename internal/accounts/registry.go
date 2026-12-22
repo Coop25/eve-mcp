@@ -14,12 +14,12 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
 
+	"github.com/Coop25/eve-mcp/internal/config"
 	"github.com/Coop25/eve-mcp/internal/secret"
 	"github.com/Coop25/eve-mcp/internal/security"
 	"github.com/Coop25/eve-mcp/internal/store"
@@ -375,7 +375,7 @@ func (r *Registry) Watch(ctx context.Context, every time.Duration) {
 	}
 }
 
-var clientIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,200}$`)
+var discordIDPattern = regexp.MustCompile(`^[1-9][0-9]{0,19}$`)
 
 func (n NewUser) checked() (NewUser, error) {
 	n.Name = strings.TrimSpace(security.Sanitize(n.Name))
@@ -383,11 +383,11 @@ func (n NewUser) checked() (NewUser, error) {
 	if n.Name == "" || utf8.RuneCountInString(n.Name) > maxNameLen {
 		return n, InputError(fmt.Sprintf("The name must have 1 to %d characters.", maxNameLen))
 	}
-	if id, err := strconv.ParseUint(n.DiscordID, 10, 64); err != nil || id == 0 {
+	if !discordIDPattern.MatchString(n.DiscordID) {
 		return n, InputError("The Discord ID must be the number from Copy User ID, not a name.")
 	}
-	if !clientIDPattern.MatchString(n.ClientID) {
-		return n, InputError("The Cloudflare client ID must be the service token's Client ID, such as 1a2b3c.access.")
+	if !config.IsClientID(n.ClientID) {
+		return n, InputError("The Cloudflare client ID must be the service token's Client ID, such as 1a2b3c.access, not its secret.")
 	}
 	return n, nil
 }

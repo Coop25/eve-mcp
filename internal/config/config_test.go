@@ -156,3 +156,9 @@ func TestLoad_LocalPanel(t *testing.T) {
 		}
 	}
 }
+
+func TestLoad_ClientIDIsNotTheSecret(t *testing.T) {
+	if _, err := load("CF_ACCESS_CLIENT_ID", strings.Repeat("ab", 32)); err == nil || !strings.Contains(err.Error(), "CF_ACCESS_CLIENT_ID") || strings.Contains(err.Error(), "abab") {
+		t.Errorf("err = %v", err)
+	}
+}

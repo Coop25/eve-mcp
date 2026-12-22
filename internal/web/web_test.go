@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -91,6 +92,7 @@ type fixture struct {
 	synced       chan string // user ID/character ID
 	forgot       []string
 	logs         *bytes.Buffer
+	log          *slog.Logger
 
 	mu     sync.Mutex
 	alerts []string
@@ -110,15 +112,22 @@ func setupPanel(t *testing.T, local bool) *fixture {
 		f.alerts = append(f.alerts, b.String())
 	}))
 	t.Cleanup(hook.Close)
-	log := security.NewLogger(f.logs, 0)
-	f.alerter = security.NewAlerter(hook.URL, nil, log)
+	f.log = security.NewLogger(f.logs, 0)
+	f.alerter = security.NewAlerter(hook.URL, nil, f.log)
 	t.Cleanup(f.alerter.Wait)
+	f.build()
+	f.as(f.Admin)
+	return f
+}
+
+// build makes the panel, for the registry as it is now.
+func (f *fixture) build() {
 	f.audit = security.NewAudit(f.Shared())
 	f.bans = security.NewBans(f.Shared(), f.alerter, time.Now)
 	f.lockout = security.NewLockout(time.Now, nil)
 	f.userLockouts = security.NewUserLockouts(time.Now, nil)
 	f.srv = newServer(Deps{
-		Users: f.Registry, Discord: f.discord, Local: local, SSO: f.sso, Log: log, Alerts: f.alerter, Audit: f.audit,
+		Users: f.Registry, Discord: f.discord, Local: f.local, SSO: f.sso, Log: f.log, Alerts: f.alerter, Audit: f.audit,
 		Lockout: f.lockout, UserLockouts: f.userLockouts, Bans: f.bans, Now: time.Now,
 		Forget: func(user string, id int64) { f.forgot = append(f.forgot, fmt.Sprint(user, "/", id)) },
 		SyncNow: func(_ context.Context, sp *accounts.Space, id int64) error {
@@ -128,8 +137,6 @@ func setupPanel(t *testing.T, local bool) *fixture {
 		PanelHost: panelHost, PublicURL: origin, PublicMCPURL: "https://eve-mcp.example.com/mcp",
 	})
 	f.h = f.srv.handler()
-	f.as(f.Admin)
-	return f
 }
 
 // as signs u in, in a new browser.

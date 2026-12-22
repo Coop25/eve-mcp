@@ -183,7 +183,8 @@ To add somebody:
 What you can do about a user, on the Admin page:
 
 - **Suspend** stops their panel, MCP and syncing at the next request and keeps their data.
-- **Remove** deletes their data and revokes their EVE tokens. Afterwards delete their
+- **Remove** deletes their data and what they asked for in the audit log, and revokes their
+  EVE tokens. Afterwards delete their
   service token in Cloudflare too. Backups keep their data until they expire.
 - **Cut off everyone** stops all members, and MCP for you as well. If the panel is out of
   reach, run it on the server:
@@ -203,24 +204,22 @@ as root:
 15 4 * * * root BACKUP_AGE_RECIPIENT=age1... /opt/eve-mcp/scripts/backup.sh
 ```
 
-To restore, on the home server as root, from the repository root:
+To restore, on the home server as root, from the repository root, with `.env` in place. It
+works on a new server too:
 
 ```sh
-new=$(mktemp -d) old=$(mktemp -d)
-age -d -i key.txt <file>.tar.age | tar -x -C "$new"
-ls "$new"                                # eve-mcp.db and users; if not, stop here
-compose="docker compose --env-file .env -f deploy/compose.yml"
-$compose stop app
-dir=$(docker volume inspect -f '{{.Mountpoint}}' eve-mcp_eve-mcp-data)
-mv "$dir"/* "$old"/                      # all of it: -wal files belong to their database
-cp -R "$new"/. "$dir"/ && chown -R 65532:65532 "$dir" && chmod -R go= "$dir"
-$compose run --rm app cut-off            # nobody gets in before you looked
-$compose start app
+scripts/restore.sh key.txt <file>.tar.age
 ```
 
-A backup brings back old decisions: people you removed since, suspensions you made since,
-MCP tokens that were replaced. So sign in, put the users right on the Admin page, and only
-then choose **Let everyone back in**. Then delete `$new` and `$old`.
+It checks the backup before touching anything, moves the current data to
+`/var/backups/eve-mcp/before-restore-<time>`, and starts the server **cut off**. A backup
+brings back old decisions: people you removed since, suspensions you made since, MCP
+tokens that were replaced. So sign in, put the users right on the Admin page, and only then
+choose **Let everyone back in**. Then delete the moved data.
+
+If a user's file is damaged, that user gets errors, everybody else carries on, and an alert
+says so. Restoring a backup is the way to repair it; a member can also be removed and added
+again.
 
 `EVE_MCP_SECRET_KEY` must be the one the backup was made with. Take the private key
 off the server again afterwards.

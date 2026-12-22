@@ -14,10 +14,11 @@ type AuditEntry struct {
 	ResponseBytes                                          int
 }
 
-// AddAudit appends one entry.
+// AddAudit appends one entry. What a user asked for is left out once they are
+// removed, such as during the call.
 func (s *Shared) AddAudit(ctx context.Context, e AuditEntry) error {
 	_, err := s.exec(ctx, `INSERT INTO audit_log (at, user_id, listener, access_name, source_ip, country, tool, outcome, args, response_bytes)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, CASE WHEN ?2 = '' OR EXISTS (SELECT 1 FROM users WHERE id = ?2) THEN ?9 ELSE '' END, ?10)`,
 		toMillis(e.At), e.UserID, e.Listener, e.AccessName, e.SourceIP, e.Country, e.Tool, e.Outcome, e.Args, e.ResponseBytes)
 	return err
 }

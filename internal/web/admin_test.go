@@ -2,6 +2,8 @@ package web
 
 import (
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -201,5 +203,37 @@ func TestLocalDoor_AdminOnly(t *testing.T) {
 	}
 	if bans, _ := f.bans.List(ctx); len(bans) != 0 {
 		t.Errorf("bans from the LAN: %+v", bans)
+	}
+}
+
+// The admin's own data being unreadable must not take the controls away.
+func TestAdmin_WorksWithoutTheirOwnFile(t *testing.T) {
+	f := setup(t)
+	f.Close()
+	if err := os.WriteFile(filepath.Join(f.Options.Dir, "users", f.Admin.ID+".db"), []byte("damaged"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range []string{"-wal", "-shm"} {
+		_ = os.Remove(filepath.Join(f.Options.Dir, "users", f.Admin.ID+".db"+x))
+	}
+	f.Reopen()
+	f.build()
+	f.as(f.Admin)
+	if w := f.get("/"); w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/admin" {
+		t.Errorf("/: %d", w.Code)
+	}
+	for _, p := range []string{"/admin", "/audit"} {
+		if w := f.get(p); w.Code != 200 {
+			t.Errorf("%s: %d", p, w.Code)
+		}
+	}
+	for _, p := range []string{"/admin/users/" + f.A.ID + "/suspend", "/admin/cut-off", "/admin/let-in", "/bans/remove"} {
+		if w := f.post(p); w.Code != http.StatusSeeOther {
+			t.Errorf("%s: %d", p, w.Code)
+		}
+	}
+	f.as(f.B)
+	if w := f.get("/"); w.Code != 200 {
+		t.Errorf("a member: %d", w.Code)
 	}
 }

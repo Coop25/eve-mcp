@@ -146,7 +146,7 @@ func (s *server) routes() []route {
 
 func (s *server) handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/", s.forUser(func(w http.ResponseWriter, r *http.Request, _ *accounts.Space) { http.NotFound(w, r) }))
+	mux.HandleFunc("/", s.signedIn(http.NotFound))
 	for _, rt := range s.routes() {
 		switch {
 		case rt.secret && s.Local:
@@ -155,7 +155,9 @@ func (s *server) handler() http.Handler {
 		case rt.user != nil:
 			mux.HandleFunc(rt.pattern, s.forUser(rt.user))
 		default:
-			mux.HandleFunc(rt.pattern, s.forUser(func(w http.ResponseWriter, r *http.Request, _ *accounts.Space) {
+			// Without opening the admin's own data: if that is damaged, they
+			// still need the controls.
+			mux.HandleFunc(rt.pattern, s.signedIn(func(w http.ResponseWriter, r *http.Request) {
 				if !who(r).Admin { // as if there were no such page
 					http.NotFound(w, r)
 					return
@@ -171,22 +173,32 @@ func (s *server) handler() http.Handler {
 	return securityHeaders(s.requireHost(s.identify(from(s.requireOrigin(mux)))))
 }
 
-// forUser serves a signed-in user from their space, and sends everybody else
-// to the login page.
-func (s *server) forUser(h func(http.ResponseWriter, *http.Request, *accounts.Space)) http.HandlerFunc {
+// signedIn sends whoever is not signed in to the login page.
+func (s *server) signedIn(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		u := who(r)
-		if u.ID == "" {
+		if who(r).ID == "" {
 			http.Redirect(w, r, "/login", http.StatusSeeOther)
 			return
 		}
-		sp, err := s.Users.Space(r.Context(), u.ID)
+		h(w, r)
+	}
+}
+
+// forUser serves a signed-in user from their space.
+func (s *server) forUser(h func(http.ResponseWriter, *http.Request, *accounts.Space)) http.HandlerFunc {
+	return s.signedIn(func(w http.ResponseWriter, r *http.Request) {
+		sp, err := s.Users.Space(r.Context(), who(r).ID)
+		if err != nil && who(r).Admin && r.URL.Path == "/" {
+			s.log.Error("panel: the admin's database cannot be opened", "err", err)
+			http.Redirect(w, r, "/admin", http.StatusSeeOther)
+			return
+		}
 		if err != nil {
 			s.fail(w, "open the user's database", err)
 			return
 		}
 		h(w, r, sp)
-	}
+	})
 }
 
 func securityHeaders(next http.Handler) http.Handler {

@@ -126,6 +126,7 @@ func serve(ctx context.Context, cfg config.Config, o options) error {
 	})
 
 	source := tokens.New(eve, time.Now)
+	defer source.Close()
 	source.OnRevoked = func(sp *accounts.Space, id int64) {
 		log.Warn("EVE revoked a character's grant; it has to be authorized again", "user", sp.UserID(), "character", id)
 		bg.Go(func() {

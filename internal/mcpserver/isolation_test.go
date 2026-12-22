@@ -144,6 +144,9 @@ func TestAuth_WhatCounts(t *testing.T) {
 		if row := e.auditRows()[0]; row.Outcome != c.outcome {
 			t.Errorf("%s: audited %+v", name, row)
 		}
+		if u := e.users.User("1002"); !u.LastMCP.IsZero() {
+			t.Errorf("%s: noted as a use of MCP", name)
+		}
 		undo(e)
 		if w := try(e, header("X", ""), "198.51.100.1"); (w.Code == 403) != c.banned {
 			t.Errorf("%s: %d afterwards, banned should be %v", name, w.Code, c.banned)

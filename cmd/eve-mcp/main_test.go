@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -244,6 +245,8 @@ func (r *running) mcp(clientID, token string) (int, string) {
 type fakeEVE struct {
 	options
 	calls atomic.Int64
+	hang  atomic.Bool  // ESI does not answer
+	gone  atomic.Int64 // requests given up while it did not
 }
 
 func newEVE(t *testing.T) *fakeEVE {
@@ -261,6 +264,14 @@ func newEVE(t *testing.T) *fakeEVE {
 	t.Cleanup(ssoSrv.Close)
 	esiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.calls.Add(1)
+		if f.hang.Load() {
+			select {
+			case <-r.Context().Done():
+				f.gone.Add(1)
+			case <-time.After(8 * time.Second):
+			}
+			return
+		}
 		id := strings.Split(r.URL.Path, "/")[2]
 		body := map[string]string{
 			"skills":     `{"skills":[],"total_sp":100` + id + `}`,
@@ -354,6 +365,80 @@ func TestCutOff_WhileServing(t *testing.T) {
 	}
 	if !works() {
 		t.Error("MCP does not work again")
+	}
+}
+
+func TestCutOff_EndsRunningSyncs(t *testing.T) {
+	eve := newEVE(t)
+	s := start(t, env(t), eve.options)
+	admin := s.browser(owner)
+	admin.addAnna()
+	member := s.browser(anna)
+	eve.hang.Store(true)
+	member.addCharacter("code.7")
+	member.addCharacter("code.8")
+	// Two from the panel and four from the sync loop: that is all it runs at a
+	// time, so it is stuck and does not notice a cut-off itself.
+	eventually(t, "every slot in use", func() bool { return eve.calls.Load() >= 6 })
+	time.Sleep(200 * time.Millisecond)
+	if err := cutOff(nil, s.getenv, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	began := time.Now()
+	eventually(t, "the request given up", func() bool { return eve.gone.Load() > 0 })
+	if d := time.Since(began); d > 4*time.Second {
+		t.Errorf("took %v", d)
+	}
+}
+
+// EVE may retire a refresh token the moment it hands out the next one, so
+// stopping waits until that is stored.
+func TestServe_StopKeepsTheNewRefreshToken(t *testing.T) {
+	eve := newEVE(t)
+	refreshing := make(chan struct{}, 10)
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		token, expires := "first.7", 1
+		if r.PostForm.Get("grant_type") == "refresh_token" {
+			refreshing <- struct{}{}
+			time.Sleep(700 * time.Millisecond)
+			token, expires = "second.7", 1200
+		}
+		resp, err := http.PostForm(eve.sso.RevokeURL, r.PostForm)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer resp.Body.Close()
+		var tok map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&tok)
+		tok["refresh_token"], tok["expires_in"] = token, expires
+		_ = json.NewEncoder(w).Encode(tok)
+	}))
+	defer slow.Close()
+	eve.sso.TokenURL = slow.URL
+	s := start(t, env(t), eve.options)
+	s.browser(owner).addCharacter("code.7")
+	<-refreshing
+	s.stop()
+
+	users, err := accounts.Open(context.Background(), accounts.Options{Dir: s.cfg.DataDir, Key: s.cfg.SecretKey, AdminDiscordID: owner,
+		AdminClientID: "abc.access", Alert: func(string, map[string]string) {}, Log: slog.New(slog.DiscardHandler)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer users.Close()
+	u, _, _ := users.ByDiscord(context.Background(), owner)
+	sp, err := users.Space(context.Background(), u.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := sp.Store.GetCharacter(context.Background(), 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rt, err := sp.Box.Open(c.RefreshTokenEnc); err != nil || string(rt) != "second.7" {
+		t.Errorf("stored %q, %v", rt, err)
 	}
 }
 

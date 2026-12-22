@@ -472,6 +472,7 @@ func TestWorker_StopsWhenStopped(t *testing.T) {
 	for name, stop := range map[string]func(f *fixture) error{
 		"suspend": func(f *fixture) error { return f.Suspend(ctx, f.A.ID) },
 		"cut-off": func(f *fixture) error { return f.CutOff(ctx, true) },
+		"remove":  func(f *fixture) error { return f.Remove(ctx, f.A.ID) },
 	} {
 		f := setup(t)
 		f.delay = 200 * time.Millisecond
@@ -486,7 +487,7 @@ func TestWorker_StopsWhenStopped(t *testing.T) {
 		if err := <-done; err == nil {
 			t.Errorf("%s: the fetch went on", name)
 		}
-		if _, err := f.st.Skills(ctx, 7); !errors.Is(err, store.ErrNotFound) {
+		if _, err := f.st.Skills(ctx, 7); name != "remove" && !errors.Is(err, store.ErrNotFound) { // removed: there is no file to look in
 			t.Errorf("%s: skills written, %v", name, err)
 		}
 		if _, ok, _ := f.st.GetSyncState(ctx, 7, "skills"); ok {

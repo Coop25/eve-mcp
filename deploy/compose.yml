@@ -19,6 +19,9 @@ services:
   app:
     <<: *hardened
     image: ghcr.io/coop25/eve-mcp:latest
+    # A token refresh under way may take 30 s; cut short, that character would have
+    # to be authorized again.
+    stop_grace_period: 45s
     build:
       context: ..
     environment:

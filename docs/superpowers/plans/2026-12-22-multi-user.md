@@ -1,6 +1,6 @@
 # Several users on one server: implementation plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** Invited Discord users each get their own characters, MCP token and data, cut off from each other, with one admin who can stop any of them.
 
@@ -44,8 +44,8 @@
 - `secret.ForUser(master [32]byte, userID string) (*Box, error)`: HKDF-SHA256, info `"eve-mcp user " + userID`.
 - Suspend, edit and cut-off raise `Epoch` (cut-off: of members only).
 
-- [ ] Tests first: `TestOpenShared_RefusesOldSchema`, `TestOpenUser_WrongOwner`, `TestOpenUser_Missing`, `TestLimit` (each mode against every writing method), `TestHide`, `TestUsers_UniqueKeys`, `TestUsers_EpochRises`, `TestClaim_OneOwner` (20 goroutines, two users, one wins), `TestCutOff_Persists`, `TestForUser_KeysDiffer` (sealed for A does not open for B). Existing tests move to the right type.
-- [ ] See them fail, implement, `go test -race ./internal/store ./internal/secret` passes, commit.
+- [x] Tests first: `TestOpenShared_RefusesOldSchema`, `TestOpenUser_WrongOwner`, `TestOpenUser_Missing`, `TestLimit` (each mode against every writing method), `TestHide`, `TestUsers_UniqueKeys`, `TestUsers_EpochRises`, `TestClaim_OneOwner` (20 goroutines, two users, one wins), `TestCutOff_Persists`, `TestForUser_KeysDiffer` (sealed for A does not open for B). Existing tests move to the right type.
+- [x] See them fail, implement, `go test -race ./internal/store ./internal/secret` passes, commit.
 
 ### Task 2: The accounts package
 
@@ -60,8 +60,8 @@
 - `Space`: `UserID() string`, `Store *store.User`, `Box *secret.Box`, `Bind(ctx) (context.Context, context.CancelFunc)` (ends with the caller or when the user is stopped), `AddCharacter(ctx, store.Character) error` (`store.ErrClaimed`), `RemoveCharacter(ctx, id) error`, `NewToken(ctx) (string, error)`, `Activity(ctx, limit)`.
 - `accountstest.New(t) *Fixture` with `Registry`, `Admin`, `A`, `B User`, `Dir`, and `Token(u)`.
 
-- [ ] Tests first: `TestOpen_CreatesAdminOnce`, `TestOpen_AdminSettingsChange` (same ID and characters), `TestOpen_AdminClashesWithMember`, `TestAdd_Input` (table), `TestAddCharacter_Claimed` (nothing stored; freed after removal), `TestAddCharacter_Again`, `TestAddCharacter_FailedWriteFreesClaim`, `TestSuspend_StopsAndRestoreRevives` (bound context ends, only a refresh token can be written), `TestRemove_DeletesEverything` (grants revoked, files gone, claim free), `TestRemove_FinishedAtStart`, `TestCutOff_FromAnotherProcess` (set through a second `OpenShared`; `Active` stops the spaces), `TestOpen_Reconciles` (orphan file, missing file, stray claim, stolen claim), `TestSpace_ConcurrentOpen`.
-- [ ] See them fail, implement, `go test -race ./internal/accounts/...`, commit.
+- [x] Tests first: `TestOpen_CreatesAdminOnce`, `TestOpen_AdminSettingsChange` (same ID and characters), `TestOpen_AdminClashesWithMember`, `TestAdd_Input` (table), `TestAddCharacter_Claimed` (nothing stored; freed after removal), `TestAddCharacter_Again`, `TestAddCharacter_FailedWriteFreesClaim`, `TestSuspend_StopsAndRestoreRevives` (bound context ends, only a refresh token can be written), `TestRemove_DeletesEverything` (grants revoked, files gone, claim free), `TestRemove_FinishedAtStart`, `TestCutOff_FromAnotherProcess` (set through a second `OpenShared`; `Active` stops the spaces), `TestOpen_Reconciles` (orphan file, missing file, stray claim, stolen claim), `TestSpace_ConcurrentOpen`.
+- [x] See them fail, implement, `go test -race ./internal/accounts/...`, commit.
 
 ### Task 3: Tokens and sync per user
 
@@ -69,8 +69,8 @@
 
 **Produces:** `tokens.New(r Refresher, now)`, `AccessToken(ctx, sp *accounts.Space, charID)`, `Forget(userID string, charID int64)`, `OnRevoked func(sp *accounts.Space, charID int64)`. `syncer.New(users Users, c, tok, now, logf)` with `Users interface{ Active(context.Context) ([]*accounts.Space, error) }`; `SyncNow(ctx, sp, charID)`, `EnsureFresh(ctx, sp, charID, endpoint)`. Keys hold user, character and endpoint. `tick` interleaves users: first due pair of each, then the second.
 
-- [ ] Tests first: `TestSource_RefreshSurvivesSuspend` (new token stored) and `TestSource_NothingAfterRemove`; `TestWorker_TakesTurns` (user with 30 due pairs, user with 1: the second's request is among the first two), `TestWorker_StopsWhenSuspended` (suspend while ESI answers: no data and no sync state written), `TestWorker_OtherUsersCharacter` (`EnsureFresh` with a foreign ID: `store.ErrNotFound`, no request).
-- [ ] See them fail, implement, `go test -race ./internal/tokens ./internal/syncer`, commit.
+- [x] Tests first: `TestSource_RefreshSurvivesSuspend` (new token stored) and `TestSource_NothingAfterRemove`; `TestWorker_TakesTurns` (user with 30 due pairs, user with 1: the second's request is among the first two), `TestWorker_StopsWhenSuspended` (suspend while ESI answers: no data and no sync state written), `TestWorker_OtherUsersCharacter` (`EnsureFresh` with a foreign ID: `store.ErrNotFound`, no request).
+- [x] See them fail, implement, `go test -race ./internal/tokens ./internal/syncer`, commit.
 
 ### Task 4: MCP per user
 
@@ -80,8 +80,8 @@
 
 Checks in order: lockout, request limits, Access JWT, user of the client ID, that user's lockout, token hash, `MayUseMCP`, the call, `MayUseMCP` again, audit, answer. Outcomes: `denied_access`, `denied_unknown_user`, `denied_bearer`, `denied_stopped`. Counting as in the spec's table. The per-user `public_location` setting is read per request.
 
-- [ ] Tests first: `TestIsolation_Tools` (every tool the server lists, called as A with B's names, labels and IDs in every string argument; the answer has none of B's marked values and equals the one for an unknown name; fails for a tool without a case), `TestAuth_Pairings` (all service token × token pairs), `TestAuth_WhatCounts` (the spec's table), `TestStopped_DuringCall` (suspend, remove, cut-off while a tool runs: no data), `TestLockout_OneUserOnly`. Existing tests adapted.
-- [ ] See them fail, implement, `go test -race ./internal/security ./internal/mcpserver`, commit.
+- [x] Tests first: `TestIsolation_Tools` (every tool the server lists, called as A with B's names, labels and IDs in every string argument; the answer has none of B's marked values and equals the one for an unknown name; fails for a tool without a case), `TestAuth_Pairings` (all service token × token pairs), `TestAuth_WhatCounts` (the spec's table), `TestStopped_DuringCall` (suspend, remove, cut-off while a tool runs: no data), `TestLockout_OneUserOnly`. Existing tests adapted.
+- [x] See them fail, implement, `go test -race ./internal/security ./internal/mcpserver`, commit.
 
 ### Task 5: Panel
 
@@ -96,8 +96,8 @@ Checks in order: lockout, request limits, Access JWT, user of the client ID, tha
 - Audit page: arguments only of the admin's own rows and rows without a user.
 - Copy: "This character can't be added. Ask the admin."; "Turn on two-factor authentication in Discord, then sign in again."; "This account is suspended."; "This Discord account may not use the panel."
 
-- [ ] Tests first: `TestIsolation_Routes` (every route in the table as A with B's character IDs: no marked value, same as an unknown ID, B unchanged), `TestAdmin_MembersGet404`, `TestLogin_Refused` (unknown, no 2FA, suspended, rejected code, outage; which of them count), `TestLogin_NoSessionNoPage`, `TestSession_EndsOnSuspendEditCutOff`, `TestCallback_OtherSession`, `TestCallback_Claimed`, `TestCallback_SuspendedMeanwhile`, `TestAdmin_AddEditSuspendRemove`, `TestAdmin_InputErrors`, `TestAudit_HidesMembersArguments`, `TestAlerts_MembersWithoutCharacterNames`, `TestBannedAddress_AdminSessionPasses`, `TestLocalDoor_AdminOnly`, `TestToken_ShownOnce`. Existing tests adapted.
-- [ ] See them fail, implement, `go test -race ./internal/discord ./internal/config ./internal/web`, commit.
+- [x] Tests first: `TestIsolation_Routes` (every route in the table as A with B's character IDs: no marked value, same as an unknown ID, B unchanged), `TestAdmin_MembersGet404`, `TestLogin_Refused` (unknown, no 2FA, suspended, rejected code, outage; which of them count), `TestLogin_NoSessionNoPage`, `TestSession_EndsOnSuspendEditCutOff`, `TestCallback_OtherSession`, `TestCallback_Claimed`, `TestCallback_SuspendedMeanwhile`, `TestAdmin_AddEditSuspendRemove`, `TestAdmin_InputErrors`, `TestAudit_HidesMembersArguments`, `TestAlerts_MembersWithoutCharacterNames`, `TestBannedAddress_AdminSessionPasses`, `TestLocalDoor_AdminOnly`, `TestToken_ShownOnce`. Existing tests adapted.
+- [x] See them fail, implement, `go test -race ./internal/discord ./internal/config ./internal/web`, commit.
 
 ### Task 6: Wire it up
 
@@ -105,19 +105,19 @@ Checks in order: lockout, request limits, Access JWT, user of the client ID, tha
 
 **Produces:** `eve-mcp cut-off` (sets the flag; prints how to undo it). `serve` opens the registry instead of the store.
 
-- [ ] Tests first: `TestServe_TwoUsers` (Discord login to MCP answer for admin and one member over real listeners with a fake ESI; each sees their own character only), `TestCutOff_WhileServing`, `TestCutOff_BeforeStart`; existing tests adapted, `TestLog_Redaction` with two users.
-- [ ] See them fail, implement, full gate (vet, race tests, staticcheck, govulncheck, tidy, gofmt), commit.
+- [x] Tests first: `TestServe_TwoUsers` (Discord login to MCP answer for admin and one member over real listeners with a fake ESI; each sees their own character only), `TestCutOff_WhileServing`, `TestCutOff_BeforeStart`; existing tests adapted, `TestLog_Redaction` with two users.
+- [x] See them fail, implement, full gate (vet, race tests, staticcheck, govulncheck, tidy, gofmt), commit.
 
 ### Task 7: Backup, deployment, documents
 
 **Files:** `scripts/backup.sh`, `deploy/compose.yml`, `.env.example`, `README.md`, `docs/security/*`, the first design's note.
 
-- [ ] Backup writes one `.tar.age` with the shared file and `users/*.db`; test by backing up, wiping and restoring two users in a container, then starting with a cut-off.
-- [ ] README: Cloudflare setup without the panel application, rate limit on the login addresses, adding and removing a person, what the host can see, cut-off, restore.
-- [ ] Security documents as listed in the spec, each requirement naming its test.
-- [ ] Image builds, container smoke test, commit.
+- [x] Backup writes one `.tar.age` with the shared file and `users/*.db`; test by backing up, wiping and restoring two users in a container, then starting with a cut-off.
+- [x] README: Cloudflare setup without the panel application, rate limit on the login addresses, adding and removing a person, what the host can see, cut-off, restore.
+- [x] Security documents as listed in the spec, each requirement naming its test.
+- [x] Image builds, container smoke test, commit.
 
 ### Task 8: Prove it
 
-- [ ] Mutants on a copy, each caught by a test: skip the second `MayUseMCP`; compare with any user's token; ignore the epoch; ignore 2FA; let members on admin routes; skip the claim; write in `WriteTokens` mode; one key for all users; count a suspended retry; skip the owner check on opening a file; show members' arguments.
-- [ ] One fresh whole-branch review of this change; Critical and Important findings fixed test-first; gitleaks on the history.
+- [x] Mutants on a copy, each caught by a test: skip the second `MayUseMCP`; compare with any user's token; ignore the epoch; ignore 2FA; let members on admin routes; skip the claim; write in `WriteTokens` mode; one key for all users; count a suspended retry; skip the owner check on opening a file; show members' arguments.
+- [x] One fresh whole-branch review of this change; Critical and Important findings fixed test-first; gitleaks on the history.
