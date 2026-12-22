@@ -61,6 +61,10 @@ type Worker struct {
 	tok   TokenSource
 	now   func() time.Time
 	logf  func(string, ...any)
+	// Set these before Run: Prices lets it record net worth, and Types tells
+	// ships and containers from other items. Either may be nil.
+	Prices Prices
+	Types  Types
 
 	endpoints []Endpoint // all; tests take fewer
 

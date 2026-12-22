@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -39,6 +40,7 @@ func TestIsolation_Tools(t *testing.T) {
 	valid := map[string]map[string]any{
 		"list_characters": {}, "get_skills": {"character": "Zed"}, "get_skill_queue": {"character": "Zed"}, "can_fly": {"target": "Guardian"},
 	}
+	maps.Copy(valid, moneyCalls)
 	var listed struct {
 		Result struct {
 			Tools []struct {
@@ -64,6 +66,9 @@ func TestIsolation_Tools(t *testing.T) {
 			t.Errorf("%s: %s", tool.Name, plain)
 		}
 		for arg, p := range tool.InputSchema.Properties {
+			if p.Type == "integer" {
+				continue // names nobody
+			}
 			if p.Type != "string" {
 				t.Errorf("%s: argument %s is a %v, which this test cannot fill", tool.Name, arg, p.Type)
 				continue

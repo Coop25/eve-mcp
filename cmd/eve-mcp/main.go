@@ -143,6 +143,8 @@ func serve(ctx context.Context, cfg config.Config, o options) error {
 	}
 	eveAPI := esi.NewClient(o.esiBase, config.UserAgent(), nil)
 	worker := syncer.New(users, eveAPI, source, time.Now, logf)
+	prices := market.New(eveAPI, time.Now)
+	worker.Prices, worker.Types = prices, ref
 
 	o.discord.ClientID, o.discord.ClientSecret = cfg.DiscordClientID, cfg.DiscordClientSecret
 	panelDeps := web.Deps{
@@ -157,7 +159,7 @@ func serve(ctx context.Context, cfg config.Config, o options) error {
 		return err
 	}
 	publicSec := mcpserver.Security{Users: users, Resource: resource, Bans: bans, Audit: audit, Log: log, Now: time.Now}
-	public := mcpserver.PublicMux(mcpserver.Handler(ref, worker, market.New(eveAPI, time.Now), publicSec), publicSec)
+	public := mcpserver.PublicMux(mcpserver.Handler(ref, worker, prices, publicSec), publicSec)
 
 	panelLn, err := net.Listen("tcp", cfg.PanelListenAddr)
 	if err != nil {
