@@ -1,5 +1,5 @@
-// Package refdata loads EVE Ref reference data (types, groups, skills) into
-// the store.
+// Package refdata loads EVE Ref reference data (types, skills, blueprints,
+// planets and so on) into the store.
 package refdata
 
 import (
@@ -43,7 +43,16 @@ type refType struct {
 	GroupID        int32         `json:"group_id"`
 	CategoryID     int32         `json:"category_id"`
 	Published      bool          `json:"published"`
+	Volume         float64       `json:"volume"`
+	Packaged       float64       `json:"packaged_volume"`
+	Capacity       float64       `json:"capacity"`
 	RequiredSkills map[int32]int `json:"required_skills"`
+	// Only one of hundreds, so that reading them all stays cheap.
+	Dogma struct {
+		JobTimePerLevel struct {
+			Value float64 `json:"value"`
+		} `json:"1982"` // manufactureTimePerLevel
+	} `json:"dogma_attributes"`
 }
 
 type refGroup struct {
@@ -55,6 +64,49 @@ type refSkill struct {
 	Secondary int32   `json:"secondary_dogma_attribute_id"`
 	Rank      float64 `json:"training_time_multiplier"`
 }
+
+type refItems map[int32]struct {
+	Quantity    int64    `json:"quantity"`
+	Probability *float64 `json:"probability"`
+}
+
+func (r refItems) quantities() map[int32]int64 {
+	m := make(map[int32]int64, len(r))
+	for id, i := range r {
+		m[id] = i.Quantity
+	}
+	return m
+}
+
+type refBlueprint struct {
+	MaxRuns    int64 `json:"max_production_limit"`
+	Activities map[string]struct {
+		Time      int64         `json:"time"`
+		Materials refItems      `json:"materials"`
+		Products  refItems      `json:"products"`
+		Skills    map[int32]int `json:"required_skills"`
+	} `json:"activities"`
+}
+
+type refSchematic struct {
+	Name      name     `json:"name"`
+	CycleTime int64    `json:"cycle_time"`
+	Materials refItems `json:"materials"`
+	Products  refItems `json:"products"`
+}
+
+type refSystem struct {
+	Name     name    `json:"name"`
+	Security float64 `json:"security_status"`
+}
+
+type refPlanet struct {
+	SystemID int64 `json:"solar_system_id"`
+	Number   int   `json:"celestial_index"`
+}
+
+// wanted are the files read. The archive has far bigger ones after them.
+var wanted = []string{"meta.json", "types.json", "groups.json", "skills.json", "blueprints.json", "schematics.json", "solar_systems.json", "planets.json"}
 
 // Load downloads the reference-data tar.xz from url and replaces the store's
 // reference data in one transaction. loaded is false when the archive's build
@@ -83,12 +135,12 @@ func Load(ctx context.Context, hc *http.Client, url, userAgent string, st *store
 	}
 
 	var build string
-	var types []store.RefType
-	var skills []store.RefSkill
+	var d store.RefData
+	jobTime := map[int32]float64{}
 	groups := map[int32]string{}
 	seen := map[string]bool{}
 	tr := tar.NewReader(xr)
-	for {
+	for len(seen) < len(wanted) {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
 			break
@@ -113,15 +165,44 @@ func Load(ctx context.Context, hc *http.Client, url, userAgent string, st *store
 		case "types.json":
 			err = streamEntries(tr, func(id int32, t refType) {
 				if t.Name.EN != "" {
-					types = append(types, store.RefType{ID: id, Name: t.Name.EN, GroupID: t.GroupID, CategoryID: t.CategoryID,
-						Published: t.Published, RequiredSkills: t.RequiredSkills})
+					d.Types = append(d.Types, store.RefType{ID: id, Name: t.Name.EN, GroupID: t.GroupID, CategoryID: t.CategoryID,
+						Published: t.Published, Volume: t.Volume, PackagedVolume: t.Packaged, Capacity: t.Capacity, RequiredSkills: t.RequiredSkills})
+				}
+				if v := t.Dogma.JobTimePerLevel.Value; v != 0 {
+					jobTime[id] = v
 				}
 			})
 		case "groups.json":
 			err = streamEntries(tr, func(id int32, g refGroup) { groups[id] = g.Name.EN })
 		case "skills.json":
 			err = streamEntries(tr, func(id int32, k refSkill) {
-				skills = append(skills, store.RefSkill{ID: id, PrimaryAttr: k.Primary, SecondaryAttr: k.Secondary, Rank: int(k.Rank)})
+				d.Skills = append(d.Skills, store.RefSkill{ID: id, PrimaryAttr: k.Primary, SecondaryAttr: k.Secondary, Rank: int(k.Rank)})
+			})
+		case "blueprints.json":
+			err = streamEntries(tr, func(id int32, b refBlueprint) {
+				for activity, a := range b.Activities {
+					r := store.RefBlueprint{ID: id, Activity: activity, Seconds: a.Time, MaxRuns: b.MaxRuns, Materials: a.Materials.quantities(), Skills: a.Skills}
+					for product, p := range a.Products {
+						chance := 1.0
+						if p.Probability != nil {
+							chance = *p.Probability
+						}
+						r.Products = append(r.Products, store.RefProduct{TypeID: product, Quantity: p.Quantity, Probability: chance})
+					}
+					d.Blueprints = append(d.Blueprints, r)
+				}
+			})
+		case "schematics.json":
+			err = streamEntries(tr, func(id int32, c refSchematic) {
+				d.Schematics = append(d.Schematics, store.RefSchematic{ID: id, Name: c.Name.EN, Seconds: c.CycleTime, Inputs: c.Materials.quantities(), Outputs: c.Products.quantities()})
+			})
+		case "solar_systems.json":
+			err = streamEntries(tr, func(id int32, y refSystem) {
+				d.Systems = append(d.Systems, store.RefSystem{ID: int64(id), Name: y.Name.EN, Security: y.Security})
+			})
+		case "planets.json":
+			err = streamEntries(tr, func(id int32, p refPlanet) {
+				d.Planets = append(d.Planets, store.RefPlanet{ID: int64(id), SystemID: p.SystemID, Number: p.Number})
 			})
 		default:
 			continue
@@ -131,13 +212,16 @@ func Load(ctx context.Context, hc *http.Client, url, userAgent string, st *store
 		}
 		seen[file] = true
 	}
-	if !seen["meta.json"] || len(types) == 0 || len(groups) == 0 || len(skills) == 0 {
-		return false, errors.New("reference data archive lacks meta.json, types, groups or skills")
+	if len(seen) < len(wanted) || min(len(d.Types), len(groups), len(d.Skills), len(d.Blueprints), len(d.Schematics), len(d.Systems), len(d.Planets)) == 0 {
+		return false, fmt.Errorf("reference data archive lacks one of %v, or it is empty", wanted)
 	}
-	for i := range types {
-		types[i].GroupName = groups[types[i].GroupID]
+	for i := range d.Types {
+		d.Types[i].GroupName = groups[d.Types[i].GroupID]
 	}
-	if err := st.ReplaceRefData(ctx, build, types, skills); err != nil {
+	for i := range d.Skills {
+		d.Skills[i].JobTimeBonus = jobTime[d.Skills[i].ID]
+	}
+	if err := st.ReplaceRef(ctx, build, d); err != nil {
 		return false, fmt.Errorf("store reference data: %w", err)
 	}
 	return true, nil

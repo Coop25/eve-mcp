@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -41,6 +42,7 @@ func TestIsolation_Tools(t *testing.T) {
 		"list_characters": {}, "get_skills": {"character": "Zed"}, "get_skill_queue": {"character": "Zed"}, "can_fly": {"target": "Guardian"},
 	}
 	maps.Copy(valid, moneyCalls)
+	maps.Copy(valid, industryCalls)
 	var listed struct {
 		Result struct {
 			Tools []struct {
@@ -66,7 +68,8 @@ func TestIsolation_Tools(t *testing.T) {
 			t.Errorf("%s: %s", tool.Name, plain)
 		}
 		for arg, p := range tool.InputSchema.Properties {
-			if p.Type == "integer" {
+			switch strings.Trim(fmt.Sprint(p.Type), "[]") {
+			case "integer", "number", "boolean", "null integer", "null number":
 				continue // names nobody
 			}
 			if p.Type != "string" {

@@ -17,6 +17,9 @@ type RefType struct {
 	GroupName      string
 	CategoryID     int32
 	Published      bool
+	Volume         float64
+	PackagedVolume float64 // as it is hauled; of ships far less than Volume
+	Capacity       float64
 	RequiredSkills map[int32]int
 }
 
@@ -25,42 +28,91 @@ type RefSkill struct {
 	ID                         int32
 	PrimaryAttr, SecondaryAttr int32
 	Rank                       int
+	// JobTimeBonus is by how many percent a level changes the time of the
+	// manufacturing jobs that require the skill: -1 or 0, mostly.
+	JobTimeBonus float64
 }
 
-// ReplaceRefData replaces all reference data in one transaction.
+// RefData is all reference data.
+type RefData struct {
+	Types      []RefType
+	Skills     []RefSkill
+	Blueprints []RefBlueprint
+	Schematics []RefSchematic
+	Systems    []RefSystem
+	Planets    []RefPlanet
+}
+
+// ReplaceRefData is ReplaceRef with types and skills only.
 func (s *Ref) ReplaceRefData(ctx context.Context, build string, types []RefType, skills []RefSkill) error {
+	return s.ReplaceRef(ctx, build, RefData{Types: types, Skills: skills})
+}
+
+// ReplaceRef replaces all reference data in one transaction.
+func (s *Ref) ReplaceRef(ctx context.Context, build string, d RefData) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
-		for _, q := range []string{"DELETE FROM ref_types", "DELETE FROM ref_skills"} {
-			if _, err := tx.ExecContext(ctx, q); err != nil {
+		for _, t := range []string{"ref_types", "ref_skills", "ref_blueprints", "ref_products", "ref_schematics", "ref_systems", "ref_planets"} {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM "+t); err != nil {
 				return err
 			}
 		}
-		ins, err := tx.PrepareContext(ctx, `INSERT INTO ref_types (id, name, group_id, group_name, category_id, published, required_skills)
-			VALUES (?, ?, ?, ?, ?, ?, ?)`)
-		if err != nil {
+		if err := errors.Join(
+			insert(ctx, tx, `INSERT INTO ref_types (id, name, group_id, group_name, category_id, published, volume, packaged_volume, capacity, required_skills)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, d.Types, func(t RefType) []any {
+				return []any{t.ID, t.Name, t.GroupID, t.GroupName, t.CategoryID, t.Published, t.Volume, t.PackagedVolume, t.Capacity, idJSON(t.RequiredSkills)}
+			}),
+			insert(ctx, tx, "INSERT INTO ref_skills (id, primary_attr, secondary_attr, rank, job_time_bonus) VALUES (?, ?, ?, ?, ?)", d.Skills,
+				func(k RefSkill) []any { return []any{k.ID, k.PrimaryAttr, k.SecondaryAttr, k.Rank, k.JobTimeBonus} }),
+			insert(ctx, tx, "INSERT INTO ref_blueprints (id, activity, seconds, max_runs, materials, skills) VALUES (?, ?, ?, ?, ?, ?)", d.Blueprints,
+				func(b RefBlueprint) []any {
+					return []any{b.ID, b.Activity, b.Seconds, b.MaxRuns, idJSON(b.Materials), idJSON(b.Skills)}
+				}),
+			insert(ctx, tx, "INSERT INTO ref_schematics (id, name, seconds, inputs, outputs) VALUES (?, ?, ?, ?, ?)", d.Schematics,
+				func(c RefSchematic) []any {
+					return []any{c.ID, c.Name, c.Seconds, idJSON(c.Inputs), idJSON(c.Outputs)}
+				}),
+			insert(ctx, tx, "INSERT INTO ref_systems (id, name, security) VALUES (?, ?, ?)", d.Systems,
+				func(y RefSystem) []any { return []any{y.ID, y.Name, y.Security} }),
+			insert(ctx, tx, "INSERT INTO ref_planets (id, system_id, number) VALUES (?, ?, ?)", d.Planets,
+				func(p RefPlanet) []any { return []any{p.ID, p.SystemID, p.Number} }),
+		); err != nil {
 			return err
 		}
-		defer ins.Close()
-		for _, t := range types {
-			req := []byte("{}")
-			if len(t.RequiredSkills) > 0 {
-				if req, err = json.Marshal(t.RequiredSkills); err != nil {
-					return err
-				}
-			}
-			if _, err := ins.ExecContext(ctx, t.ID, t.Name, t.GroupID, t.GroupName, t.CategoryID, t.Published, string(req)); err != nil {
+		for _, b := range d.Blueprints {
+			if err := insert(ctx, tx, "INSERT INTO ref_products (type_id, activity, blueprint_id, quantity, probability) VALUES (?, ?, ?, ?, ?)", b.Products,
+				func(p RefProduct) []any { return []any{p.TypeID, b.Activity, b.ID, p.Quantity, p.Probability} }); err != nil {
 				return err
 			}
 		}
-		for _, k := range skills {
-			if _, err := tx.ExecContext(ctx, "INSERT INTO ref_skills (id, primary_attr, secondary_attr, rank) VALUES (?, ?, ?, ?)",
-				k.ID, k.PrimaryAttr, k.SecondaryAttr, k.Rank); err != nil {
-				return err
-			}
-		}
-		_, err = tx.ExecContext(ctx, "INSERT OR REPLACE INTO ref_meta (id, build) VALUES (1, ?)", build)
+		_, err := tx.ExecContext(ctx, "INSERT OR REPLACE INTO ref_meta (id, build) VALUES (1, ?)", build)
 		return err
 	})
+}
+
+func insert[T any](ctx context.Context, tx *sql.Tx, query string, list []T, values func(T) []any) error {
+	if len(list) == 0 {
+		return nil
+	}
+	ins, err := tx.PrepareContext(ctx, query)
+	if err != nil {
+		return err
+	}
+	defer ins.Close()
+	for _, v := range list {
+		if _, err := ins.ExecContext(ctx, values(v)...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// idJSON writes what is counted by ID.
+func idJSON[N int | int64](m map[int32]N) string {
+	if len(m) == 0 {
+		return "{}"
+	}
+	b, _ := json.Marshal(m) // numbers cannot fail
+	return string(b)
 }
 
 // RefBuild is the loaded reference data's build, "" when none is loaded.
@@ -73,20 +125,23 @@ func (s *Ref) RefBuild(ctx context.Context) (string, error) {
 	return b, err
 }
 
-const refTypeQuery = "SELECT id, name, group_id, group_name, category_id, published, required_skills FROM ref_types "
+const refTypeQuery = "SELECT id, name, group_id, group_name, category_id, published, volume, packaged_volume, capacity, required_skills FROM ref_types "
+
+func scanType(row interface{ Scan(...any) error }) (RefType, error) {
+	var t RefType
+	var req []byte
+	err := row.Scan(&t.ID, &t.Name, &t.GroupID, &t.GroupName, &t.CategoryID, &t.Published, &t.Volume, &t.PackagedVolume, &t.Capacity, &req)
+	if err == nil {
+		err = json.Unmarshal(req, &t.RequiredSkills)
+	}
+	return t, err
+}
 
 func (s *Ref) refType(ctx context.Context, where string, arg any) (RefType, bool, error) {
-	var t RefType
-	var req string
-	err := s.db.QueryRowContext(ctx, refTypeQuery+where, arg).
-		Scan(&t.ID, &t.Name, &t.GroupID, &t.GroupName, &t.CategoryID, &t.Published, &req)
+	t, err := scanType(s.db.QueryRowContext(ctx, refTypeQuery+where, arg))
 	if errors.Is(err, sql.ErrNoRows) {
 		return RefType{}, false, nil
 	}
-	if err != nil {
-		return RefType{}, false, err
-	}
-	err = json.Unmarshal([]byte(req), &t.RequiredSkills)
 	return t, err == nil, err
 }
 
@@ -135,7 +190,7 @@ func (s *Ref) idText(ctx context.Context, query string, args ...any) (map[int32]
 
 // RefSkills returns every skill's training data by skill ID.
 func (s *Ref) RefSkills(ctx context.Context) (map[int32]RefSkill, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT id, primary_attr, secondary_attr, rank FROM ref_skills")
+	rows, err := s.db.QueryContext(ctx, "SELECT id, primary_attr, secondary_attr, rank, job_time_bonus FROM ref_skills")
 	if err != nil {
 		return nil, err
 	}
@@ -143,7 +198,7 @@ func (s *Ref) RefSkills(ctx context.Context) (map[int32]RefSkill, error) {
 	out := map[int32]RefSkill{}
 	for rows.Next() {
 		var k RefSkill
-		if err := rows.Scan(&k.ID, &k.PrimaryAttr, &k.SecondaryAttr, &k.Rank); err != nil {
+		if err := rows.Scan(&k.ID, &k.PrimaryAttr, &k.SecondaryAttr, &k.Rank, &k.JobTimeBonus); err != nil {
 			return nil, err
 		}
 		out[k.ID] = k
