@@ -139,6 +139,7 @@ func serve(ctx context.Context, cfg config.Config, o options) error {
 	panelDeps := web.Deps{
 		Users: users, Discord: discord.New(o.discord), SSO: eve, Audit: audit, Bans: bans, Alerts: alerts, Log: log, Now: time.Now,
 		Forget: source.Forget, SyncNow: worker.SyncNow,
+		Ref: ref, Version: config.Version, AlertsOn: cfg.AlertDiscordWebhook != "",
 		PanelHost: cfg.PanelHost, PublicURL: cfg.PanelOrigin(), PublicMCPURL: cfg.PublicMCPURL,
 	}
 	panel := web.NewServer(panelDeps)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strconv"
 	"time"
 )
 
@@ -34,7 +35,10 @@ type ErrInUse struct{ What string }
 
 func (e ErrInUse) Error() string { return "that " + e.What + " already belongs to a user" }
 
-const cutOffSetting = "cut_off"
+const (
+	cutOffSetting     = "cut_off"
+	lastBackupSetting = "last_backup" // Unix milliseconds
+)
 
 const userCols = "id, name, discord_id, admin, suspended, removing, epoch, mcp_epoch, added_at, last_mcp"
 
@@ -225,4 +229,19 @@ func (s *Shared) SetCutOff(ctx context.Context, on bool) error {
 func (s *Shared) CutOff(ctx context.Context) (bool, error) {
 	_, on, err := s.GetSetting(ctx, cutOffSetting)
 	return on, err
+}
+
+// SetLastBackup records that a complete backup was handed over at that time.
+func (s *Shared) SetLastBackup(ctx context.Context, at time.Time) error {
+	return s.SetSetting(ctx, lastBackupSetting, strconv.FormatInt(at.UnixMilli(), 10))
+}
+
+// LastBackup is when the last complete backup was made, zero if never.
+func (s *Shared) LastBackup(ctx context.Context) (time.Time, error) {
+	v, ok, err := s.GetSetting(ctx, lastBackupSetting)
+	if err != nil || !ok {
+		return time.Time{}, err
+	}
+	ms, err := strconv.ParseInt(v, 10, 64)
+	return fromMillis(ms), err
 }

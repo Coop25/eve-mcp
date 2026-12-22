@@ -18,6 +18,7 @@ import (
 	"github.com/Coop25/eve-mcp/internal/oauth"
 	"github.com/Coop25/eve-mcp/internal/security"
 	"github.com/Coop25/eve-mcp/internal/sso"
+	"github.com/Coop25/eve-mcp/internal/store"
 )
 
 const (
@@ -48,6 +49,11 @@ type Deps struct {
 	Now     func() time.Time
 	Forget  func(userID string, charID int64)
 	SyncNow func(ctx context.Context, sp *accounts.Space, charID int64) error
+
+	// About the server, for the admin's pages only.
+	Ref      *store.Ref
+	Version  string
+	AlertsOn bool // ALERT_DISCORD_WEBHOOK is set
 
 	PanelHost    string
 	PublicURL    string // the panel's origin, that of EVE_CALLBACK_URL
