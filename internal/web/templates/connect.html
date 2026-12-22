@@ -1,13 +1,39 @@
 {{define "content"}}
+<h1>Connect</h1>
+<p class="sub">Give Claude Code or Codex access to your characters. It can only read, and only your data.</p>
+
+<div class="pair">
+<section class="steps">
 <h2>Claude Code</h2>
-<pre>claude mcp add --scope user --transport http --client-id {{.ClientID}} eve {{.PublicURL}}
-claude mcp login eve</pre>
+<ol>
+<li><p>Run this in a terminal:</p>
+<div class="cmd"><pre id="claude-add">claude mcp add --scope user --transport http --client-id {{.ClientID}} eve {{.PublicURL}}</pre><button type="button" data-copy="claude-add" hidden>Copy</button></div></li>
+<li><p>Log in. Your browser opens this website; choose Connect there.</p>
+<div class="cmd"><pre id="claude-login">claude mcp login eve</pre><button type="button" data-copy="claude-login" hidden>Copy</button></div></li>
+<li><p>Ask it something, such as “What are my EVE characters training?”</p></li>
+</ol>
+</section>
+<section class="steps">
 <h2>Codex</h2>
-<pre>codex mcp add eve --url {{.PublicURL}} --oauth-client-id {{.ClientID}}</pre>
-<h2>Connected</h2>
-<table>
-<tr><th>Program</th><th>Connected</th><th>Last used</th><th></th></tr>
-{{range .Connections}}<tr><td>{{or .Client "Not used yet"}}</td><td>{{utc .AddedAt}}</td><td>{{utc .LastUsed}}</td><td><form method="post" action="/connections/{{.ID}}/disconnect"><button>Disconnect</button></form></td></tr>
-{{else}}<tr><td colspan="4">Nothing is connected.</td></tr>
-{{end}}</table>
+<ol>
+<li><p>Run this in a terminal:</p>
+<div class="cmd"><pre id="codex-add">codex mcp add eve --url {{.PublicURL}} --oauth-client-id {{.ClientID}}</pre><button type="button" data-copy="codex-add" hidden>Copy</button></div></li>
+<li><p>Log in, if your browser didn't open by itself. Choose Connect there.</p>
+<div class="cmd"><pre id="codex-login">codex mcp login eve</pre><button type="button" data-copy="codex-login" hidden>Copy</button></div></li>
+<li><p>Ask it something, such as “What are my EVE characters training?”</p></li>
+</ol>
+</section>
+</div>
+<p id="copied" class="unseen" role="status"></p>
+
+<section>
+<h2>Your connections</h2>
+{{if .Connections}}<p class="hint">Disconnect anything you don't recognise. It stops at once and has to log in again.</p>
+<table class="stack">
+<thead><tr><th>Program</th><th>Connected</th><th>Last used</th><th><span class="unseen">Action</span></th></tr></thead>
+<tbody>
+{{range .Connections}}<tr><td data-label="Program"><strong>{{or .Client "New program"}}</strong></td><td data-label="Connected">{{ago .AddedAt}}</td><td data-label="Last used">{{if .LastUsed.IsZero}}Not used yet{{else}}{{ago .LastUsed}}{{end}}</td><td class="act"><form method="post" action="/connections/{{.ID}}/disconnect"><button>Disconnect</button></form></td></tr>
+{{end}}</tbody></table>
+{{else}}<p class="empty">Nothing is connected yet.</p>{{end}}
+</section>
 {{end}}

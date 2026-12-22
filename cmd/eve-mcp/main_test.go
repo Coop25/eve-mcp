@@ -515,7 +515,7 @@ func TestServe_TwoListeners(t *testing.T) {
 	if _, body := do(t, "GET", s.panel, "/.well-known/oauth-authorization-server", "eve.test", "", us...); !strings.Contains(body, `"token_endpoint":"https://eve.test/oauth/token"`) {
 		t.Errorf("how to log in: %s", body)
 	}
-	for _, p := range []string{"/", "/login", "/connect", "/callback", "/audit", "/admin", "/oauth/authorize", "/.well-known/oauth-authorization-server"} {
+	for _, p := range []string{"/", "/login", "/connect", "/callback", "/admin", "/admin/security", "/admin/server", "/oauth/authorize", "/.well-known/oauth-authorization-server"} {
 		if r, body := do(t, "GET", s.public, p, "eve.test", "", append(us, "Cookie", admin.session)...); r.StatusCode != 404 || body != "" {
 			t.Errorf("public %s: %d %q", p, r.StatusCode, body)
 		}
@@ -595,7 +595,7 @@ func TestLog_Redaction(t *testing.T) {
 	// refreshes again and finds the character revoked.
 	eventually(t, "character revoked and an alert not delivered", func() bool {
 		_, body := member.get("/")
-		return strings.Contains(body, `class="badge revoked"`) && strings.Contains(logs.String(), "alert not delivered")
+		return strings.Contains(body, "Updates have stopped") && strings.Contains(logs.String(), "alert not delivered")
 	})
 	mcpCode, bearer, renew := member.connect()
 	if code, body := srv.mcp(bearer); code != 200 || !strings.Contains(body, "Zed") {
@@ -788,7 +788,7 @@ func TestLocalDoor(t *testing.T) {
 		t.Errorf("without a login: %d", r.StatusCode)
 	}
 	session := signIn(t, local, local, "http://"+local, owner)
-	if r, body := do(t, "GET", local, "/audit", local, "", "Cookie", session); r.StatusCode != 200 || !strings.Contains(body, "local_door_opened") {
+	if r, body := do(t, "GET", local, "/admin/security", local, "", "Cookie", session); r.StatusCode != 200 || !strings.Contains(body, "Local door opened") {
 		t.Errorf("with a login: %d", r.StatusCode)
 	}
 	if err := localAccess([]string{"off"}, getenv, io.Discard); err != nil {

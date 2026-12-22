@@ -1,0 +1,11 @@
+{{define "content"}}
+<h1>Server</h1>
+<p class="sub">Version {{.Version}}</p>
+<ul class="checks">
+{{range .Checks}}<li>{{template "mark" .Tone}}
+<h2>{{.Name}}</h2>
+<div><strong>{{.Text}}{{if not .At.IsZero}}: {{ago .At}}{{end}}</strong>{{if not .At.IsZero}} <span class="dim">{{at .At}}</span>{{end}}
+{{with .Detail}}<p>{{.}}</p>{{end}}</div>
+</li>
+{{end}}</ul>
+{{end}}

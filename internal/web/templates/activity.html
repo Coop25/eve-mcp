@@ -1,8 +1,12 @@
 {{define "content"}}
-<p>Your last 1,000 MCP calls. Results are never stored; entries are kept for 90 days. A call you don't recognise means somebody else is connected to your account: disconnect them under Connect and tell the admin.</p>
-<table>
-<tr><th>Time</th><th>Source</th><th>Country</th><th>Call</th><th>Outcome</th><th>Bytes</th><th>Arguments</th></tr>
-{{range .Rows}}<tr><td>{{utc .At}}</td><td>{{.SourceIP}}</td><td>{{.Country}}</td><td>{{.Tool}}</td><td>{{.Outcome}}</td><td>{{.ResponseBytes}}</td><td class="args">{{.Args}}</td></tr>
-{{else}}<tr><td colspan="7">No calls yet.</td></tr>
-{{end}}</table>
+<h1>Activity</h1>
+<p class="sub">What your connected programs asked for in the last 90 days. The answers are not kept.</p>
+<p class="hint">Something you don't recognise? Somebody else may be connected to your account. <a href="/connect">Disconnect them</a> and tell the admin.</p>
+{{if .Rows}}<table class="stack log">
+<thead><tr><th>Time</th><th>What</th><th>Asked for</th><th>Result</th><th>From</th></tr></thead>
+<tbody>
+{{range .Rows}}{{$o := outcome .Outcome}}<tr><td data-label="Time" class="nowrap">{{at .At}}</td><td data-label="What">{{deed .Tool}}</td><td data-label="Asked for" class="args">{{template "asked" (asked .Args)}}</td><td data-label="Result"><span class="state">{{template "mark" $o.Tone}}{{$o.Text}}</span></td><td data-label="From" class="from">{{.SourceIP}} <span class="dim">{{.Country}}</span></td></tr>
+{{end}}</tbody></table>
+{{else}}<p class="empty">{{if gt .Page 1}}Nothing older.{{else}}No calls yet.{{end}}</p>{{end}}
+{{template "pages" .}}
 {{end}}

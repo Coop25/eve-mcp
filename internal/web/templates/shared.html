@@ -1,0 +1,4 @@
+{{define "asked"}}{{if gt (len .) 200}}<details><summary>Show {{len .}} characters</summary>{{.}}</details>{{else}}{{or . "–"}}{{end}}{{end}}
+{{define "pages"}}{{if or .More (gt .Page 1)}}<nav class="pages" aria-label="More entries">
+{{if gt .Page 1}}<a class="button" href="{{.Newer}}">Newer</a>{{end}}<span>Page {{.Page}}</span>{{if .More}}<a class="button" href="{{.Older}}">Older</a>{{end}}
+</nav>{{end}}{{end}}

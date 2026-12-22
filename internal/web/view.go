@@ -3,6 +3,7 @@ package web
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"html/template"
 	"log/slog"
 	"net/http"
@@ -26,6 +27,36 @@ type view struct {
 	alerts *security.Alerter
 	record recorder
 	pages  map[string]*template.Template
+}
+
+// notes are what a page can say about the action that led to it. The browser
+// carries only the key, so nobody can make a page say something else.
+var notes = map[string]string{
+	"synced":       "Whatever was due has been fetched. EVE has new data only at the times shown.",
+	"syncing":      "Still fetching. Reload this page in a moment.",
+	"sync_failed":  "Not everything could be fetched. It is tried again by itself.",
+	"removed_char": "The character and its data were removed.",
+	"labeled":      "The label was saved.",
+	"disconnected": "Disconnected. That program has to log in again.",
+
+	"user_added":     "Added. They can sign in with Discord now.",
+	"user_edited":    "Saved. They have to sign in again.",
+	"user_suspended": "Suspended. Nothing works for them until you restore them.",
+	"user_restored":  "Restored. They can sign in again.",
+	"user_removed":   "Removed, with all their data.",
+	"mcp_ended":      "Disconnected. Their programs have to log in again.",
+	"mcp_ended_all":  "Everyone's programs are disconnected and have to log in again.",
+	"cut_off":        "Everyone is cut off.",
+	"let_in":         "Everyone can sign in again.",
+	"unbanned":       "The ban was lifted.",
+}
+
+const noteCookie = "eve_note"
+
+// back leads to a page after an action and has it say so.
+func (s *view) back(w http.ResponseWriter, r *http.Request, to, note string) {
+	s.setCookie(w, noteCookie, note, "/", 60)
+	http.Redirect(w, r, to, http.StatusSeeOther)
 }
 
 type (
@@ -71,10 +102,13 @@ func (s *view) listener() string {
 // page is what every template gets.
 type page struct {
 	Title    string
+	Path     string
 	Local    bool
-	SignedIn bool // false on the login page, which has no menu
+	SignedIn bool // false on the login page
+	Menu     bool
 	Admin    bool
 	User     string
+	Note     string
 	Data     any
 }
 
@@ -84,7 +118,11 @@ func (s *view) render(w http.ResponseWriter, r *http.Request, name, title string
 
 func (s *view) renderStatus(w http.ResponseWriter, r *http.Request, status int, name, title string, data any) {
 	u := who(r)
-	p := page{Title: title, Local: s.local, SignedIn: u.ID != "", Admin: u.Admin, User: u.Name, Data: data}
+	p := page{Title: title, Path: r.URL.Path, Local: s.local, SignedIn: u.ID != "", Menu: u.ID != "" && name != "consent", Admin: u.Admin, User: u.Name, Data: data}
+	if c, err := r.Cookie(noteCookie); err == nil && p.SignedIn {
+		p.Note = notes[c.Value]
+		s.setCookie(w, noteCookie, "", "/", -1)
+	}
 	var b bytes.Buffer
 	if err := s.pages[name].Execute(&b, p); err != nil {
 		s.fail(w, "render "+name, err)
@@ -93,6 +131,14 @@ func (s *view) renderStatus(w http.ResponseWriter, r *http.Request, status int, 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	_, _ = b.WriteTo(w)
+}
+
+// message shows why something did not work, and the way back.
+func (s *view) message(w http.ResponseWriter, r *http.Request, status int, title, text string) {
+	s.renderStatus(w, r, status, "message", title, struct {
+		Title, Text string
+		SignedIn    bool
+	}{title, text, who(r).ID != ""})
 }
 
 // fail logs err and answers 500 without details.
@@ -136,14 +182,48 @@ func (s *view) sensitiveBy(w http.ResponseWriter, r *http.Request, u accounts.Us
 	return true
 }
 
-var funcs = template.FuncMap{
-	"commas": commas,
-	"utc": func(t time.Time) string {
-		if t.IsZero() {
-			return "never"
-		}
-		return t.UTC().Format("2006-01-02 15:04") + " UTC"
-	},
+func funcs(now func() time.Time) template.FuncMap {
+	return template.FuncMap{
+		"commas": commas,
+		"at":     func(t time.Time) template.HTML { return timeTag(t, utc(t), "data-local") },
+		"ago": func(t time.Time) template.HTML {
+			text := "just now"
+			if d := duration(now().Sub(t)); d != "" {
+				text = d + " ago"
+			}
+			return timeTag(t, text, "")
+		},
+		// in is for what happens at t, or should have by now.
+		"in": func(t time.Time) template.HTML {
+			text := "in a moment"
+			if d := duration(t.Sub(now())); d != "" {
+				text = "in " + d
+			}
+			return timeTag(t, text, "")
+		},
+		"link": func(path, to, text string) any {
+			return struct {
+				To, Text string
+				Here     bool
+			}{to, text, path == to}
+		},
+		"tone":    itemState.tone,
+		"ban":     banReason,
+		"deed":    deed,
+		"outcome": outcome,
+		"asked":   asked,
+	}
+}
+
+func utc(t time.Time) string { return t.UTC().Format("2006-01-02 15:04") + " UTC" }
+
+// timeTag shows a time as text and, on hovering, exactly. The script turns UTC
+// into the reader's own time, in the text as well where local is "data-local".
+func timeTag(t time.Time, text, local string) template.HTML {
+	if t.IsZero() {
+		return "Never"
+	}
+	return template.HTML(fmt.Sprintf(`<time datetime="%s" title="%s" %s>%s</time>`, t.UTC().Format(time.RFC3339), utc(t), local, text))
 }
 
 func commas(n int64) string {

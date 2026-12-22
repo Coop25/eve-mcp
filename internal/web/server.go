@@ -22,7 +22,6 @@ import (
 )
 
 const (
-	auditRows    = 1000
 	maxFormBytes = 64 << 10
 )
 
@@ -103,13 +102,14 @@ func NewServer(d Deps) http.Handler { return newServer(d).handler() }
 func newServer(d Deps) *server {
 	v := &view{local: d.Local, now: d.Now, log: d.Log, alerts: d.Alerts, record: d.Audit,
 		pages: map[string]*template.Template{}}
-	for _, p := range []string{"characters", "connect", "activity", "admin", "audit", "login", "consent"} {
-		v.pages[p] = template.Must(template.New("layout.html").Funcs(funcs).ParseFS(files, "templates/layout.html", "templates/"+p+".html"))
+	for _, p := range []string{"overview", "connect", "activity", "people", "security", "server", "login", "consent", "message"} {
+		v.pages[p] = template.Must(template.New("layout.html").Funcs(funcs(d.Now)).ParseFS(files, "templates/layout.html", "templates/shared.html", "templates/"+p+".html"))
 	}
 	o := &oauth.Server{Users: d.Users, Issuer: d.PublicURL, Resource: d.PublicMCPURL, Now: d.Now, Log: d.Log}
 	s := &server{view: v, Deps: d, sessions: newSessions(d.Now), oauth: o,
-		user:  &userPages{view: v, sso: d.SSO, forget: d.Forget, syncNow: d.SyncNow, mcpURL: d.PublicMCPURL, oauth: o},
-		admin: &adminPages{view: v, users: d.Users, audit: d.Audit, bans: d.Bans}}
+		user: &userPages{view: v, sso: d.SSO, forget: d.Forget, syncNow: d.SyncNow, mcpURL: d.PublicMCPURL, oauth: o},
+		admin: &adminPages{view: v, users: d.Users, state: d.Users.Shared(), audit: d.Audit, bans: d.Bans,
+			items: d.Ref, version: d.Version, alertsOn: d.AlertsOn}}
 	o.Forged = func(r *http.Request) { s.refused(r, "denied_token", "") }
 	return s
 }
@@ -137,7 +137,7 @@ func (s *server) routes() []route {
 		{pattern: "GET " + loginPath, anyone: s.finishLogin},
 		{pattern: "POST /logout", anyone: s.logout},
 
-		{pattern: "GET /{$}", user: u.characters},
+		{pattern: "GET /{$}", user: u.overview},
 		{pattern: "POST /characters/{id}/remove", user: u.removeCharacter},
 		{pattern: "POST /characters/{id}/sync", user: u.syncCharacter},
 		{pattern: "POST /characters/{id}/label", user: u.labelCharacter},
@@ -157,8 +157,9 @@ func (s *server) routes() []route {
 		{pattern: "POST /characters/add", secret: true, user: u.addCharacter},
 		{pattern: "GET /callback", secret: true, user: u.callback},
 
-		{pattern: "GET /admin", admin: a.admin},
-		{pattern: "GET /audit", admin: a.auditPage},
+		{pattern: "GET /admin", admin: a.people},
+		{pattern: "GET /admin/security", admin: a.security},
+		{pattern: "GET /admin/server", admin: a.server},
 		{pattern: "POST /bans/remove", admin: a.removeBan},
 		{pattern: "POST /admin/cut-off", admin: a.cutOff},
 		{pattern: "POST /admin/let-in", admin: a.letIn},

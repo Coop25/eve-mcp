@@ -180,18 +180,18 @@ func (s *server) finishLogin(w http.ResponseWriter, r *http.Request) {
 	s.setCookie(w, loginCookie, "", loginPath, -1) // a state works once
 	q := r.URL.Query()
 	if !stateMatches(r, loginCookie, q) || q.Get("code") == "" {
-		http.Error(w, "This sign-in did not complete or has expired. Start again at /login.", http.StatusBadRequest)
+		s.message(w, r, http.StatusBadRequest, "You are not signed in", "This sign-in did not complete or has expired. Start again.")
 		return
 	}
 	id, err := s.Discord.Identify(r.Context(), q.Get("code"), s.PublicURL+loginPath)
 	if errors.Is(err, discord.ErrRejected) {
 		s.loginFailed(r, "denied_discord_code", "")
-		http.Error(w, "Discord did not accept this sign-in. Start again at /login.", http.StatusForbidden)
+		s.message(w, r, http.StatusForbidden, "You are not signed in", "Discord did not accept this sign-in. Start again.")
 		return
 	}
 	if err != nil {
 		s.log.Error("panel: Discord sign-in failed", "err", err)
-		http.Error(w, "Discord sign-in failed. Start again at /login.", http.StatusBadGateway)
+		s.message(w, r, http.StatusBadGateway, "You are not signed in", "Discord sign-in failed. Try again in a few minutes.")
 		return
 	}
 	u, ok, err := s.Users.ByDiscord(r.Context(), id.ID)
@@ -201,7 +201,7 @@ func (s *server) finishLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	if !ok {
 		s.loginFailed(r, "denied_discord", id.ID)
-		http.Error(w, "This Discord account may not use the panel.", http.StatusForbidden)
+		s.message(w, r, http.StatusForbidden, "No access", "This Discord account may not use the panel. Only people the admin has added can sign in.")
 		return
 	}
 	// From here on it is a user, so a refusal is not a failed sign-in.
@@ -221,7 +221,7 @@ func (s *server) finishLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	if refusal != "" {
 		s.note(r, security.AuditEntry{UserID: u.ID, Tool: "(panel_login)", Outcome: outcome})
-		http.Error(w, refusal, http.StatusForbidden)
+		s.message(w, r, http.StatusForbidden, "No access", refusal)
 		return
 	}
 	if !s.sensitiveBy(w, r, u, "panel_login", "") {

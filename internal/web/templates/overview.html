@@ -1,0 +1,78 @@
+{{define "content"}}
+<div class="verdict">
+{{template "mark" .Verdict.Tone}}
+<div>
+<h1>{{.Verdict.Text}}</h1>
+{{if .Cards}}<p class="sub">{{if .Updated.IsZero}}Nothing has been fetched yet.{{else}}Newest data from {{ago .Updated}}.{{end}} This page is from {{at .Now}}.</p>
+{{else}}<p class="sub">Add your first character. Its data is then fetched and kept up to date by itself.</p>{{end}}
+</div>
+</div>
+
+{{if .Todos}}<section>
+<h2>Needs attention</h2>
+<ul class="todos">
+{{range .Todos}}<li>
+{{template "mark" .Tone}}
+<div class="grow"><strong>{{.Text}}</strong>
+<p>{{.Detail}}{{if not .Next.IsZero}} Next try {{in .Next}}.{{end}}{{if and $.Local (eq .Action "authorize")}} This only works at the panel's normal address.{{end}}</p></div>
+{{if eq .Action "sync"}}<form method="post" action="/characters/{{.ID}}/sync"><button class="main">Sync now</button></form>
+{{else if eq .Action "connect"}}<a class="button main" href="/connect">Connect a program</a>
+{{else if and (eq .Action "authorize") (not $.Local)}}<form method="post" action="/characters/add"><button class="main">Authorize again</button></form>{{end}}
+</li>
+{{end}}</ul>
+</section>{{end}}
+
+{{if .Programs}}<section class="line">
+{{with .Client}}<p><span class="label">Connected program</span> {{or .Client "A new program"}}, {{if .LastUsed.IsZero}}not used yet{{else}}last used {{ago .LastUsed}}{{end}}{{end}}{{if gt .Programs 1}} <span class="dim">· {{.Programs}} programs connected</span>{{end}}</p>
+<a href="/connect">Manage connections</a>
+</section>{{end}}
+
+<section>
+<div class="head">
+<h2>Characters{{with len .Cards}} <span class="count">{{.}}</span>{{end}}</h2>
+{{if not .Local}}<form method="post" action="/characters/add"><button{{if not .Cards}} class="main"{{end}}>Add character</button></form>{{end}}
+</div>
+{{if .Local}}<p class="hint">Characters can only be added and authorized at the panel's normal address: this connection is not encrypted.</p>
+{{else}}<p class="hint">You sign in at EVE and pick one. For a character on another EVE account, choose “Log in with a different account” there or use a private window.</p>{{end}}
+{{range .Cards}}{{$sum := .Summary}}
+<article class="char">
+<img src="https://images.evetech.net/characters/{{.ID}}/portrait?size=128" width="64" height="64" alt="">
+<div class="who">
+<h3>{{.Name}}</h3>
+<p>{{or .Corporation "Corporation not known yet"}}{{with .Alliance}} <span class="dim">· {{.}}</span>{{end}}</p>
+{{with .Label}}<p class="tag">{{.}}</p>{{end}}
+</div>
+<dl class="facts">
+<div><dt>Skill points</dt><dd>{{if .HasSkills}}{{commas .TotalSP}}{{else}}<span class="dim">Not known yet</span>{{end}}</dd></div>
+<div><dt>Training</dt><dd>{{if not .HasQueue}}<span class="dim">Not known yet</span>{{else if not .Queued}}Nothing{{else if .QueueEnds.IsZero}}Queue is paused{{else}}{{.Queued}} {{if eq .Queued 1}}skill{{else}}skills{{end}}, done {{in .QueueEnds}}{{end}}</dd></div>
+</dl>
+<details class="data"{{if .Open}} open{{end}}>
+<summary>{{template "mark" $sum.Tone}}{{$sum.Text}}</summary>
+<ul>
+{{range .Items}}<li class="{{.State}}">
+{{$s := printf "%s" .State}}{{template "mark" (tone .State)}}
+<strong>{{.Name}}</strong>
+<span class="when">{{if .LastOK.IsZero}}Not fetched yet{{else}}Updated {{ago .LastOK}}{{end}}</span>
+<span class="next">{{if eq $s "fresh"}}Next {{in .Next}}
+{{else if eq $s "retrying"}}Last try failed, next {{in .Next}}
+{{else if eq $s "first"}}Starts by itself
+{{else if eq $s "downtime"}}EVE is down for the day's maintenance
+{{else if eq $s "late"}}Late: due {{ago .Next}}
+{{else if eq $s "failing"}}Failing, next try {{in .Next}}
+{{else}}Stopped: needs authorizing{{end}}</span>
+</li>
+{{end}}</ul>
+</details>
+<div class="tools">
+{{if and (not $.Local) (ne .Token "ok")}}<form method="post" action="/characters/add"><button>Authorize again</button></form>{{end}}
+{{if ne .Token "revoked"}}<form method="post" action="/characters/{{.ID}}/sync"><button aria-label="Sync {{.Name}} now">Sync now</button></form>{{end}}
+<details><summary class="button">Label</summary>
+<form class="inline" method="post" action="/characters/{{.ID}}/label">
+<label>Label, such as the EVE account it is on <input name="label" value="{{.Label}}" maxlength="100"></label><button>Save label</button></form></details>
+<details><summary class="button">Remove</summary>
+<form class="inline danger" method="post" action="/characters/{{.ID}}/remove"><p>Deletes this character's data here and ends this server's access at EVE. You can add it again later.</p><button class="danger">Remove {{.Name}}</button></form></details>
+</div>
+</article>
+{{end}}
+</section>
+{{end}}

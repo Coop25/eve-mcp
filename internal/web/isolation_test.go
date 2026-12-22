@@ -112,6 +112,19 @@ func TestIsolation_UserPagesHoldNoRegistry(t *testing.T) {
 	}
 }
 
+// Nor do the admin's pages: nothing they hold leads to anybody's space.
+func TestIsolation_AdminPagesHoldNoSpaces(t *testing.T) {
+	typ := reflect.TypeFor[adminPages]()
+	for i := range typ.NumField() {
+		ft := typ.Field(i).Type
+		for _, m := range []string{"Space", "Active", "Claims", "Shared", "Connections"} {
+			if _, ok := ft.MethodByName(m); ok {
+				t.Errorf("%s has %s", typ.Field(i).Name, m)
+			}
+		}
+	}
+}
+
 func TestAdmin_MembersGet404(t *testing.T) {
 	f := setup(t)
 	f.as(f.A)
@@ -126,10 +139,10 @@ func TestAdmin_MembersGet404(t *testing.T) {
 			t.Errorf("%s: %d %q", rt.pattern, w.Code, w.Body)
 		}
 	}
-	if n < 10 {
+	if n < 13 {
 		t.Errorf("%d admin routes", n)
 	}
-	if home := f.get("/").Body.String(); strings.Contains(home, `href="/admin"`) || strings.Contains(home, `href="/audit"`) {
+	if home := f.get("/").Body.String(); strings.Contains(home, `href="/admin`) {
 		t.Error("a member's menu has the admin's pages")
 	}
 }
@@ -213,7 +226,7 @@ func TestCallback_Claimed(t *testing.T) {
 	before := f.everythingOf(f.B)
 	f.as(f.A)
 	w := f.callback(f.signIn())
-	if w.Code != http.StatusConflict || strings.TrimSpace(w.Body.String()) != "This character can't be added. Ask the admin." {
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "<p>This character can&#39;t be added. Ask the admin.</p>") || strings.Contains(w.Body.String(), "Test Pilot") || strings.Contains(w.Body.String(), "Bert") {
 		t.Errorf("%d %q", w.Code, w.Body)
 	}
 	if len(f.characters(f.A)) != 0 || f.everythingOf(f.B) != before {
