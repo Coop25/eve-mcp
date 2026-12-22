@@ -52,6 +52,7 @@ type overviewData struct {
 	Updated  time.Time // the newest data there is
 	Todos    []todo
 	Lacking  bool // a character has not been given every permission
+	Waiting  int  // actions to decide on
 	Cards    []characterCard
 	Client   store.Connection // the one used last
 	Programs int
@@ -68,7 +69,7 @@ func (s *userPages) overview(w http.ResponseWriter, r *http.Request, sp *account
 		s.fail(w, "list MCP connections", err)
 		return
 	}
-	d := overviewData{Local: s.local, Now: s.now(), Programs: len(conns)}
+	d := overviewData{Local: s.local, Now: s.now(), Programs: len(conns), Waiting: waitingOf(r)}
 	for i, c := range conns {
 		if i == 0 || c.LastUsed.After(d.Client.LastUsed) {
 			d.Client = c

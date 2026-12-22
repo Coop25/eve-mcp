@@ -40,15 +40,17 @@ type deps struct {
 }
 
 type tool struct {
+	name     string
 	exposure Exposure
-	option   string // of package perms, or ""
+	options  []string // of package perms: one of them is needed; nil for none
+	acts     *acting  // nil for a tool that only reads
 	add      func(*mcp.Server)
 }
 
 // newTool wraps a typed, read-only tool function.
 func newTool[In, Out any](name, description string, e Exposure, fn func(context.Context, In) (Out, error)) tool {
 	closed := false
-	return tool{exposure: e, add: func(srv *mcp.Server) {
+	return tool{name: name, exposure: e, add: func(srv *mcp.Server) {
 		mcp.AddTool(srv, &mcp.Tool{Name: name, Description: description + dataNotice,
 			Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed}},
 			func(ctx context.Context, _ *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
@@ -73,10 +75,10 @@ func guarded[In, Out any](d *deps, name string, fn func(context.Context, In) (Ou
 	}
 }
 
-// needs makes a tool one for users with a character that has the option. The
-// tool still checks the character it is asked about.
-func (t tool) needs(option string) tool {
-	t.option = option
+// needs makes a tool one for users with a character that has one of the
+// options. The tool still checks the character it is asked about.
+func (t tool) needs(options ...string) tool {
+	t.options = options
 	return t
 }
 

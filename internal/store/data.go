@@ -24,7 +24,7 @@ var (
 type Synced struct{ Endpoints, Kinds []string }
 
 // SetOptions replaces a character's options and deletes the data that only
-// the options turned off were for.
+// the options turned off were for, and the actions they allowed.
 func (s *User) SetOptions(ctx context.Context, charID int64, options []string, gone Synced) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx, "UPDATE characters SET options = ? WHERE id = ?", strings.Join(options, " "), charID)
@@ -33,6 +33,9 @@ func (s *User) SetOptions(ctx context.Context, charID int64, options []string, g
 		}
 		if n, err := res.RowsAffected(); err != nil || n == 0 {
 			return errors.Join(err, ErrNotFound)
+		}
+		if err := forgetActions(ctx, tx, charID, options); err != nil {
+			return err
 		}
 		return forget(ctx, tx, charID, gone)
 	})
@@ -57,7 +60,7 @@ func forget(ctx context.Context, tx *sql.Tx, charID int64, gone Synced) error {
 // hasOption fails with ErrOptionOff unless the character has the option now, so
 // that a fetch under way cannot bring back what turning it off deleted. With
 // ofCorp it also fails unless the character is in that corporation now.
-func hasOption(ctx context.Context, tx *sql.Tx, charID int64, option string, ofCorp []int64) error {
+func hasOption(ctx context.Context, tx *sql.Tx, charID int64, option string, ofCorp ...int64) error {
 	var options string
 	var corp int64
 	err := tx.QueryRowContext(ctx, "SELECT options, corporation_id FROM characters WHERE id = ?", charID).Scan(&options, &corp)
@@ -81,7 +84,7 @@ func (s *User) PutDocument(ctx context.Context, charID int64, option, name strin
 		return err
 	}
 	return s.write(ctx, func(tx *sql.Tx) error {
-		if err := hasOption(ctx, tx, charID, option, ofCorp); err != nil {
+		if err := hasOption(ctx, tx, charID, option, ofCorp...); err != nil {
 			return err
 		}
 		_, err := tx.ExecContext(ctx, "INSERT OR REPLACE INTO documents (character_id, name, body, updated_at) VALUES (?, ?, ?, ?)", charID, name, b, toMillis(at))
@@ -120,7 +123,7 @@ type Record struct {
 func (s *User) PutRecords(ctx context.Context, charID int64, option, kind string, list []Record, ofCorp ...int64) (added int, err error) {
 	err = s.write(ctx, func(tx *sql.Tx) error {
 		added = 0
-		if err := hasOption(ctx, tx, charID, option, ofCorp); err != nil {
+		if err := hasOption(ctx, tx, charID, option, ofCorp...); err != nil {
 			return err
 		}
 		for _, r := range list {

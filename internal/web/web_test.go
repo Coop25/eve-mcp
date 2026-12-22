@@ -92,6 +92,7 @@ type fixture struct {
 	ref     *store.Ref
 	synced  chan string // user ID/character ID
 	forgot  []string
+	eve     fakeEVE
 	logs    *bytes.Buffer
 	log     *slog.Logger
 
@@ -138,7 +139,8 @@ func (f *fixture) build() {
 			f.synced <- fmt.Sprint(sp.UserID(), "/", id)
 			return nil
 		},
-		Ref: f.ref, Version: "1.2.3", AlertsOn: true,
+		Call: f.eve.call,
+		Ref:  f.ref, Version: "1.2.3", AlertsOn: true,
 		PanelHost: panelHost, PublicURL: origin, PublicMCPURL: "https://eve-mcp.example.com/mcp",
 	})
 	f.h = f.srv.handler()
@@ -431,7 +433,7 @@ func TestAuditPage(t *testing.T) {
 	}
 }
 
-var everyPath = []string{"/", "/connect", "/activity", "/admin", "/admin/security", "/admin/server", "/login", "/callback", "/static/style.css", "/static/app.js", "/nope"}
+var everyPath = []string{"/", "/approvals", "/connect", "/activity", "/admin", "/admin/security", "/admin/server", "/login", "/callback", "/static/style.css", "/static/app.js", "/nope"}
 
 func TestPanel_OnlyFromTheUS(t *testing.T) {
 	f := setup(t)

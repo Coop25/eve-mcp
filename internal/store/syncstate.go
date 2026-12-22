@@ -52,7 +52,7 @@ func putSyncState(ctx context.Context, tx *sql.Tx, st SyncState) error {
 // could leave the state behind of data that is deleted.
 func (s *User) PutSyncStateOf(ctx context.Context, st SyncState, option string, ofCorp ...int64) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
-		if err := hasOption(ctx, tx, st.CharacterID, option, ofCorp); err != nil {
+		if err := hasOption(ctx, tx, st.CharacterID, option, ofCorp...); err != nil {
 			return err
 		}
 		return putSyncState(ctx, tx, st)

@@ -62,7 +62,7 @@ func corpSetup(t *testing.T) *caller {
 	return c
 }
 
-func notes(out map[string]any) string { return fmt.Sprint(out["notes"]) }
+func corpNotes(out map[string]any) string { return fmt.Sprint(out["notes"]) }
 
 func TestCorp_WhichCorporation(t *testing.T) {
 	c := corpSetup(t)
@@ -178,11 +178,11 @@ func TestCorpTools_NothingSynced(t *testing.T) {
 	for _, tool := range corporationToolNames {
 		out := c.ok(tool, nil)
 		clean(t, out)
-		if out["corporation"] != "Corp 1" || tool != "get_corp_overview" && !strings.Contains(notes(out), "none of my characters there has a role for it") && !strings.Contains(notes(out), "not synced yet") {
+		if out["corporation"] != "Corp 1" || tool != "get_corp_overview" && !strings.Contains(corpNotes(out), "none of my characters there has a role for it") && !strings.Contains(corpNotes(out), "not synced yet") {
 			t.Errorf("%s: %v", tool, out)
 		}
 	}
-	if out := c.ok("get_corp_kills", nil); !strings.Contains(notes(out), "Director") || out["data_as_of"] != never {
+	if out := c.ok("get_corp_kills", nil); !strings.Contains(corpNotes(out), "Director") || out["data_as_of"] != never {
 		t.Errorf("%v", out)
 	}
 }
@@ -338,8 +338,8 @@ func TestCorpStructures_UrgentFirst(t *testing.T) {
 	if h := list(out["sovereignty_hubs"]); len(h) != 1 || list(h[0]["reagents"])[0]["days_left"] != 2.0 {
 		t.Errorf("hubs %v", h)
 	}
-	if !strings.Contains(notes(out), "Customs offices: not synced yet") {
-		t.Errorf("notes %v", notes(out))
+	if !strings.Contains(corpNotes(out), "Customs offices: not synced yet") {
+		t.Errorf("notes %v", corpNotes(out))
 	}
 	if out := c.ok("get_corp_structures", map[string]any{"limit": 1}); len(list(out["structures"])) != 1 || out["omitted"] != 4.0 {
 		t.Errorf("limit: %v", out["omitted"])

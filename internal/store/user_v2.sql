@@ -31,13 +31,13 @@ CREATE TABLE names (
     updated_at INTEGER NOT NULL
 );
 
--- What a program wants to do in the game and the user has to approve.
+-- What a program did or wants to do in the game. See actions.go.
 CREATE TABLE actions (
     id           TEXT    PRIMARY KEY, -- random
     character_id INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
-    kind         TEXT    NOT NULL,
+    kind         TEXT    NOT NULL, -- option/kind
     body         BLOB    NOT NULL, -- JSON of what will be sent
-    state        TEXT    NOT NULL, -- waiting, running, done, failed, rejected
+    state        TEXT    NOT NULL, -- see actions.go
     result       TEXT    NOT NULL DEFAULT '',
     created_at   INTEGER NOT NULL,
     decided_at   INTEGER NOT NULL DEFAULT 0

@@ -33,12 +33,10 @@ func (f *fixture) eve(answers map[string]string) *[]string {
 	return &asked
 }
 
-func (f *fixture) sync(name string) {
+func (f *fixture) syncMoney(name string) {
 	f.t.Helper()
 	f.w.endpoints = moneyEndpoints
-	if err := f.w.EnsureFresh(ctx, f.sp, 7, name); err != nil {
-		f.t.Fatal(err)
-	}
+	f.sync(name)
 }
 
 func (f *fixture) records(kind string) []store.Record {
@@ -48,14 +46,6 @@ func (f *fixture) records(kind string) []store.Record {
 		f.t.Fatal(err)
 	}
 	return l
-}
-
-func document[T any](f *fixture, name string) (v T) {
-	f.t.Helper()
-	if _, err := f.st.Document(ctx, 7, name, &v); err != nil {
-		f.t.Fatal(err)
-	}
-	return v
 }
 
 type types map[int32]store.RefType
@@ -107,7 +97,7 @@ func TestAssets_PagesAndNames(t *testing.T) {
 			{"item_id":102,"type_id":11,"quantity":1,"location_id":101,"location_type":"item","location_flag":"Cargo","is_singleton":true},
 			{"item_id":107,"type_id":10,"quantity":5,"location_id":102,"location_type":"item","location_flag":"Unlocked","is_singleton":false}]`))
 	})
-	f.sync("assets")
+	f.syncMoney("assets")
 	a := document[esidata.Assets](f, "assets")
 	if len(a.Items) != 7 || len(a.Names) != 1 || a.Names[101] != "Name 101" {
 		t.Fatalf("%+v", a)
@@ -120,7 +110,7 @@ func TestAssets_PagesAndNames(t *testing.T) {
 	}
 	nameStatus = 500
 	f.advance(time.Hour)
-	f.sync("assets")
+	f.syncMoney("assets")
 	if a := document[esidata.Assets](f, "assets"); a.Names[101] != "Name 101" {
 		t.Errorf("names were lost when EVE did not answer: %+v", a.Names)
 	}
@@ -147,14 +137,14 @@ func TestTransactions_WalkBackToWhatIsKnown(t *testing.T) {
 	}
 	answers[path+"?from_id=6"] = tx()
 	f.advance(time.Hour)
-	f.sync("wallet_transactions")
+	f.syncMoney("wallet_transactions")
 	if n := len(f.records("wallet_transaction")); n != 4 {
 		t.Fatalf("%d records", n)
 	}
 	*asked = nil
 	answers[path] = tx(11, 10, 9)
 	f.advance(2 * time.Hour)
-	f.sync("wallet_transactions")
+	f.syncMoney("wallet_transactions")
 	if n := len(f.records("wallet_transaction")); n != 6 || !slices.Equal(*asked, []string{path}) {
 		t.Errorf("%d records after asking %v", n, *asked)
 	}
@@ -165,9 +155,9 @@ func TestOrderHistory_WhenItEnded(t *testing.T) {
 	f.eve(map[string]string{"/characters/7/orders/history": `[
 		{"order_id":1,"state":"expired","issued":"2026-12-01T00:00:00Z","duration":3,"type_id":34,"price":5,"volume_remain":1,"volume_total":2,"location_id":1,"region_id":1,"range":"region","is_corporation":false},
 		{"order_id":2,"state":"cancelled","issued":"2026-12-20T00:00:00Z","duration":90,"type_id":34,"price":5,"volume_remain":1,"volume_total":2,"location_id":1,"region_id":1,"range":"region","is_corporation":false}]`})
-	f.sync("order_history")
+	f.syncMoney("order_history")
 	f.advance(48 * time.Hour)
-	f.sync("order_history")
+	f.syncMoney("order_history")
 	l := f.records("order_history")
 	if len(l) != 2 || !l[0].At.Equal(t0) || !l[1].At.Equal(time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)) {
 		t.Errorf("%+v", l)
@@ -187,7 +177,7 @@ func TestContracts_StateChangesAndItemsOnce(t *testing.T) {
 		path + "/1/items": `[{"record_id":1,"type_id":34,"quantity":10,"is_included":true,"is_singleton":false}]`,
 	}
 	asked := f.eve(answers)
-	f.sync("contracts") // the 404 for the items of 2 is no failure
+	f.syncMoney("contracts") // the 404 for the items of 2 is no failure
 	if want := []string{path, path + "/2/items", path + "/1/items"}; !slices.Equal(*asked, want) {
 		t.Errorf("asked %v", *asked)
 	}
@@ -200,7 +190,7 @@ func TestContracts_StateChangesAndItemsOnce(t *testing.T) {
 	*asked = nil
 	answers[path] = "[" + contractJSON(1, "item_exchange", "finished") + "," + contractJSON(2, "auction", "outstanding") + "]"
 	f.advance(time.Hour)
-	f.sync("contracts")
+	f.syncMoney("contracts")
 	var c esidata.Contract
 	r, err := f.st.Record(ctx, 7, "contract", 1)
 	if err == nil {
@@ -214,7 +204,7 @@ func TestContracts_StateChangesAndItemsOnce(t *testing.T) {
 	}
 	answers[path+"/2/items"] = `[]`
 	f.advance(25 * time.Hour)
-	f.sync("contracts")
+	f.syncMoney("contracts")
 	if _, ok, _ := ContractItems(ctx, f.st, 7, 2); !ok {
 		t.Error("what was refused is not tried again a day later")
 	}
@@ -231,12 +221,12 @@ func TestContracts_NotTooManyItemsAtOnce(t *testing.T) {
 		answers[fmt.Sprintf("/characters/7/contracts/%d/items", 100+i)] = "[]"
 	}
 	f.eve(answers)
-	f.sync("contracts")
+	f.syncMoney("contracts")
 	if n := len(f.records("contract_items")); n != maxContractItems {
 		t.Errorf("%d", n)
 	}
 	f.advance(time.Hour)
-	f.sync("contracts")
+	f.syncMoney("contracts")
 	if n := len(f.records("contract_items")); n != maxContractItems+5 {
 		t.Errorf("%d the second time", n)
 	}
@@ -268,8 +258,8 @@ func TestNetWorth_OneRecordADay(t *testing.T) {
 	}
 	f.eve(answers)
 	f.w.endpoints = moneyEndpoints
-	f.sync("net_worth")
-	f.sync("wallet")
+	f.syncMoney("net_worth")
+	f.syncMoney("wallet")
 	p := &prices{}
 	for _, f.w.Prices = range []Prices{nil, p} { // no market, no prices
 		f.advance(time.Hour)
@@ -313,7 +303,7 @@ func TestNetWorth_OneRecordADay(t *testing.T) {
 		t.Errorf("%d records on the second day", n)
 	}
 	f.advance(24 * time.Hour)
-	f.sync("net_worth") // alone, so the rest is from yesterday
+	f.syncMoney("net_worth") // alone, so the rest is from yesterday
 	if n := len(f.records("net_worth")); n != 2 {
 		t.Error("yesterday's data was recorded as today's")
 	}
@@ -323,7 +313,7 @@ func TestJournal_Decodes(t *testing.T) {
 	f := setup(t)
 	f.eve(map[string]string{"/characters/7/wallet/journal": `[{"id":14,"date":"2026-12-22T11:00:00Z","ref_type":"player_donation","amount":-500.25,"balance":1.5,"description":"d","reason":"thanks","first_party_id":7,"second_party_id":8},
 		{"id":15,"date":"2026-12-22T11:30:00Z","ref_type":"something_new","description":""}]`})
-	f.sync("wallet_journal")
+	f.syncMoney("wallet_journal")
 	var e esidata.JournalEntry
 	l := f.records("wallet_journal")
 	if len(l) != 2 || json.Unmarshal(l[1].Body, &e) != nil || e.Amount != -500.25 || e.SecondPartyID != 8 || *e.Balance != 1.5 {

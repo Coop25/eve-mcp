@@ -41,6 +41,9 @@ func TestIsolation_Tools(t *testing.T) {
 		"list_characters": {}, "get_skills": {"character": "Zed"}, "get_skill_queue": {"character": "Zed"}, "can_fly": {"target": "Guardian"},
 	}
 	maps.Copy(valid, moneyCalls)
+	maps.Copy(valid, characterToolCases)
+	resetStatic(t)
+	e.serve(&fakeESI{answer: staticAnswers}, func(*accounts.Space) []tool { return nil })
 	var listed struct {
 		Result struct {
 			Tools []struct {
@@ -66,8 +69,8 @@ func TestIsolation_Tools(t *testing.T) {
 			t.Errorf("%s: %s", tool.Name, plain)
 		}
 		for arg, p := range tool.InputSchema.Properties {
-			if p.Type == "integer" {
-				continue // names nobody
+			if p.Type == "integer" { // a limit or a number of days
+				continue
 			}
 			if p.Type != "string" {
 				t.Errorf("%s: argument %s is a %v, which this test cannot fill", tool.Name, arg, p.Type)
