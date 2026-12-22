@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+{{/* Under the no-referrer header browsers send "Origin: null" with a form, and
+     the server requires the real one. same-origin sends it to this panel only;
+     other sites still get no referrer. */}}
+<meta name="referrer" content="same-origin">
+<title>{{.Title}} · eve-mcp</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+<strong>eve-mcp</strong>
+<nav><a href="/">Characters</a> <a href="/connect">Connect</a> <a href="/audit">Audit</a></nav>
+</header>
+{{if not .LockedUntil.IsZero}}
+<form class="banner" method="post" action="/lockout/clear">
+<span>The public MCP endpoint is locked until {{utc .LockedUntil}} after repeated failed sign-ins. Check the audit log before clearing.</span>
+<button>Clear</button>
+</form>
+{{end}}
+<main>
+<h1>{{.Title}}</h1>
+{{template "content" .Data}}
+</main>
+</body>
+</html>

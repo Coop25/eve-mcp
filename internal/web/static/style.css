@@ -1,0 +1,21 @@
+:root { color-scheme: light dark; --line: #8884; --danger: #c0392b; }
+* { box-sizing: border-box; }
+body { margin: 0; font: 15px/1.5 system-ui, sans-serif; }
+header { display: flex; gap: 1.5rem; padding: .75rem 1.5rem; border-bottom: 1px solid var(--line); }
+nav a { margin-right: 1rem; }
+main { max-width: 70rem; margin: 0 auto; padding: 1rem 1.5rem 3rem; overflow-x: auto; }
+h1 { font-size: 1.4rem; }
+h2 { font-size: 1.1rem; margin: 1.25rem 0 .5rem; }
+.card { display: flex; gap: 1rem; padding: 1rem 0; border-top: 1px solid var(--line); }
+.card h2 { margin: 0; }
+.card p { margin: .25rem 0; }
+.actions { display: flex; flex-wrap: wrap; gap: .5rem; align-items: start; margin-top: .75rem; }
+.badge { font-size: .75rem; font-weight: normal; padding: .1rem .5rem; border: 1px solid currentColor; border-radius: 1rem; }
+.badge.revoked, .badge.missing_scopes { color: var(--danger); }
+.banner { display: flex; gap: 1rem; align-items: center; padding: .75rem 1.5rem; border-bottom: 2px solid var(--danger); }
+table { border-collapse: collapse; }
+th, td { text-align: left; padding: .2rem .9rem .2rem 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+.args, .token { overflow-wrap: anywhere; }
+pre { padding: .75rem; border: 1px solid var(--line); white-space: pre-wrap; overflow-wrap: anywhere; }
+.hint { opacity: .75; font-size: .9rem; }
+.danger { color: var(--danger); }

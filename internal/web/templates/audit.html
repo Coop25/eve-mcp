@@ -1,0 +1,8 @@
+{{define "content"}}
+<p>The last 1,000 MCP calls. Results are never stored; entries are kept for 90 days.</p>
+<table>
+<tr><th>Time</th><th>Listener</th><th>Access identity</th><th>Source</th><th>Country</th><th>Call</th><th>Outcome</th><th>Bytes</th><th>Arguments</th></tr>
+{{range .}}<tr><td>{{utc .At}}</td><td>{{.Listener}}</td><td>{{.AccessName}}</td><td>{{.SourceIP}}</td><td>{{.Country}}</td><td>{{.Tool}}</td><td>{{.Outcome}}</td><td>{{.ResponseBytes}}</td><td class="args">{{.Args}}</td></tr>
+{{else}}<tr><td colspan="9">No calls yet.</td></tr>
+{{end}}</table>
+{{end}}

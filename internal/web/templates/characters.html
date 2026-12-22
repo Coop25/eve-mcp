@@ -1,0 +1,30 @@
+{{define "content"}}
+<form method="post" action="/characters/add">
+<button>Add character</button>
+<p class="hint">To add a character from another EVE account, choose “Log in with a different account” on the EVE page or use a private window.</p>
+</form>
+{{range .}}
+<section class="card">
+<img src="https://images.evetech.net/characters/{{.ID}}/portrait?size=64" width="64" height="64" alt="">
+<div>
+<h2>{{.Name}} <span class="badge {{.TokenStatus}}">{{.TokenStatus}}</span></h2>
+<p>{{or .Corporation "Corporation not synced"}}{{with .Alliance}} · {{.}}{{end}}</p>
+<p>{{if .Synced}}{{commas .TotalSP}} SP{{else}}Skills not synced{{end}} · {{if .QueueEnds.IsZero}}nothing training{{else}}queue ends {{utc .QueueEnds}}{{end}}</p>
+<table>
+<tr><th>Data</th><th>Last sync</th><th>Next</th><th>Problem</th></tr>
+{{range .Endpoints}}<tr><td>{{.Endpoint}}</td><td>{{utc .LastOK}}</td><td>{{utc .ExpiresAt}}</td><td>{{.LastError}}</td></tr>
+{{end}}</table>
+<div class="actions">
+{{if ne .TokenStatus "ok"}}<form method="post" action="/characters/add"><button>Re-authorize</button></form>{{end}}
+<form method="post" action="/characters/{{.ID}}/sync"><button>Sync now</button></form>
+<form method="post" action="/characters/{{.ID}}/label"><input name="label" value="{{.Label}}" maxlength="100" aria-label="Account label" placeholder="Account label"><button>Save label</button></form>
+<details><summary>Remove</summary>
+<form method="post" action="/characters/{{.ID}}/remove"><p>Deletes this character's data here and revokes its token at EVE.</p><button class="danger">Remove {{.Name}}</button></form>
+</details>
+</div>
+</div>
+</section>
+{{else}}
+<p>No characters yet.</p>
+{{end}}
+{{end}}
