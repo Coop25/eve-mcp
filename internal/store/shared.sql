@@ -5,12 +5,11 @@ CREATE TABLE users (
     id         TEXT    PRIMARY KEY, -- random, names the user's file
     name       TEXT    NOT NULL UNIQUE COLLATE NOCASE,
     discord_id TEXT    NOT NULL UNIQUE,
-    client_id  TEXT    NOT NULL UNIQUE, -- of the user's Cloudflare Access service token
     admin      INTEGER NOT NULL DEFAULT 0,
     suspended  INTEGER NOT NULL DEFAULT 0,
     removing   INTEGER NOT NULL DEFAULT 0, -- a removal that has to be finished
-    token_hash BLOB,                       -- SHA-256 of the MCP token, NULL before the first
     epoch      INTEGER NOT NULL DEFAULT 0, -- panel sessions from an earlier one have ended
+    mcp_epoch  INTEGER NOT NULL DEFAULT 0, -- MCP logins begun in an earlier one come to nothing
     added_at   INTEGER NOT NULL,
     last_mcp   INTEGER NOT NULL DEFAULT 0
 ) WITHOUT ROWID;
@@ -23,40 +22,36 @@ CREATE TABLE claims (
 );
 CREATE INDEX claims_user ON claims (user_id);
 
+-- MCP clients that are logged in.
+CREATE TABLE connections (
+    id        TEXT    PRIMARY KEY,
+    user_id   TEXT    NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    client    TEXT    NOT NULL DEFAULT '', -- the program, '' before its first call
+    added_at  INTEGER NOT NULL,
+    last_used INTEGER NOT NULL DEFAULT 0
+) WITHOUT ROWID;
+CREATE INDEX connections_user ON connections (user_id);
+
+-- What they log in with, as SHA-256 only.
+CREATE TABLE tokens (
+    hash          BLOB    PRIMARY KEY,
+    connection_id TEXT    NOT NULL REFERENCES connections(id) ON DELETE CASCADE,
+    refresh       INTEGER NOT NULL,           -- 1: gets new tokens, 0: opens /mcp
+    expires_at    INTEGER NOT NULL,
+    replaced_at   INTEGER NOT NULL DEFAULT 0  -- of a refresh token, when it was first used
+) WITHOUT ROWID;
+CREATE INDEX tokens_connection ON tokens (connection_id);
+
 CREATE TABLE settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
 ) WITHOUT ROWID;
-
-CREATE TABLE ref_types (
-    id              INTEGER PRIMARY KEY,
-    name            TEXT    NOT NULL,
-    group_id        INTEGER NOT NULL,
-    group_name      TEXT    NOT NULL DEFAULT '',
-    category_id     INTEGER NOT NULL,
-    published       INTEGER NOT NULL,
-    required_skills TEXT    NOT NULL DEFAULT '{}' -- JSON: skill ID -> level, direct only
-);
-CREATE INDEX ref_types_name ON ref_types (lower(name));
-
-CREATE TABLE ref_skills (
-    id             INTEGER PRIMARY KEY,
-    primary_attr   INTEGER NOT NULL,
-    secondary_attr INTEGER NOT NULL,
-    rank           INTEGER NOT NULL
-);
-
-CREATE TABLE ref_meta (
-    id    INTEGER PRIMARY KEY CHECK (id = 1),
-    build TEXT NOT NULL
-);
 
 CREATE TABLE audit_log (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,
     at             INTEGER NOT NULL,
     user_id        TEXT    NOT NULL DEFAULT '', -- '' while nobody was identified
     listener       TEXT    NOT NULL,
-    access_name    TEXT    NOT NULL DEFAULT '',
     source_ip      TEXT    NOT NULL DEFAULT '',
     country        TEXT    NOT NULL DEFAULT '',
     tool           TEXT    NOT NULL DEFAULT '',

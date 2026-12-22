@@ -2,10 +2,6 @@ package accounts
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/sha256"
-	"crypto/subtle"
-	"encoding/hex"
 	"sync"
 
 	"github.com/Coop25/eve-mcp/internal/secret"
@@ -96,26 +92,7 @@ func (s *Space) RemoveCharacter(ctx context.Context, id int64) error {
 	return s.shared.Release(context.WithoutCancel(ctx), id, s.id)
 }
 
-// NewToken replaces the user's MCP token and returns the new one, which is
-// not kept: only its hash is.
-func (s *Space) NewToken(ctx context.Context) (string, error) {
-	b := make([]byte, 32)
-	_, _ = rand.Read(b) // never fails; crypto/rand aborts the program instead
-	token := hex.EncodeToString(b)
-	return token, s.shared.SetTokenHash(ctx, s.id, hashToken(token))
-}
-
 // Activity returns the user's newest MCP calls, newest first.
 func (s *Space) Activity(ctx context.Context, limit int) ([]store.AuditEntry, error) {
 	return s.shared.RecentAuditOf(ctx, s.id, limit)
-}
-
-func hashToken(token string) []byte {
-	h := sha256.Sum256([]byte(token))
-	return h[:]
-}
-
-// TokenMatches reports whether token is u's MCP token.
-func TokenMatches(u User, token string) bool {
-	return len(u.TokenHash) == sha256.Size && subtle.ConstantTimeCompare(hashToken(token), u.TokenHash) == 1
 }

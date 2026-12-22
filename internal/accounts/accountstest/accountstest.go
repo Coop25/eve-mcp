@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,6 +23,7 @@ type Fixture struct {
 	Options     accounts.Options
 
 	t       *testing.T
+	ahead   atomic.Int64
 	mu      sync.Mutex
 	revoked []string
 	alerts  []string
@@ -31,7 +33,8 @@ type Fixture struct {
 func New(t *testing.T) *Fixture {
 	t.Helper()
 	f := &Fixture{t: t}
-	f.Options = accounts.Options{Dir: t.TempDir(), AdminDiscordID: "1001", AdminClientID: "admin.access", Log: slog.New(slog.DiscardHandler),
+	f.Options = accounts.Options{Dir: t.TempDir(), AdminDiscordID: "1001", Log: slog.New(slog.DiscardHandler),
+		Now: func() time.Time { return time.Now().Add(time.Duration(f.ahead.Load())) },
 		Revoke: func(_ context.Context, token string) error {
 			f.mu.Lock()
 			defer f.mu.Unlock()
@@ -47,7 +50,7 @@ func New(t *testing.T) *Fixture {
 	f.Reopen()
 	t.Cleanup(func() { f.Close() })
 	ctx := context.Background()
-	for _, u := range []accounts.NewUser{{Name: "Anna", DiscordID: "1002", ClientID: "a.access"}, {Name: "Bert", DiscordID: "1003", ClientID: "b.access"}} {
+	for _, u := range []accounts.NewUser{{Name: "Anna", DiscordID: "1002"}, {Name: "Bert", DiscordID: "1003"}} {
 		if err := f.Add(ctx, u); err != nil {
 			t.Fatal(err)
 		}
@@ -86,15 +89,21 @@ func (f *Fixture) Of(u accounts.User) *accounts.Space {
 	return sp
 }
 
-// Token makes an MCP token for u.
-func (f *Fixture) Token(u accounts.User) string {
+// Advance moves the registry's clock on.
+func (f *Fixture) Advance(d time.Duration) { f.ahead.Add(int64(d)) }
+
+// Login connects an MCP client for u as they are now.
+func (f *Fixture) Login(u accounts.User) accounts.Tokens {
 	f.t.Helper()
-	tok, err := f.Of(u).NewToken(context.Background())
+	tok, _, err := f.Connect(context.Background(), f.User(u.DiscordID))
 	if err != nil {
 		f.t.Fatal(err)
 	}
 	return tok
 }
+
+// Token is an MCP access token for u.
+func (f *Fixture) Token(u accounts.User) string { f.t.Helper(); return f.Login(u).Access }
 
 // Character gives u a character whose texts all contain its name and whose
 // EVE refresh token is "refresh-" + name.

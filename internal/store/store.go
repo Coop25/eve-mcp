@@ -1,7 +1,8 @@
 // Package store keeps the server's data in SQLite: one shared file with the
-// users, the audit log and reference data, and one file for each user's
-// characters. The two are separate types, so code holding one user's file
-// cannot reach anything else.
+// users, their MCP connections and the audit log, one file for each user's
+// characters, and one with EVE's public reference data. They are separate
+// types, so code holding one user's file cannot reach anything else. All but
+// the reference data are encrypted as a whole (SEC-44).
 package store
 
 import (
@@ -10,27 +11,31 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
 	"sync"
 	"time"
 
-	_ "modernc.org/sqlite" // database/sql driver "sqlite"
+	"modernc.org/sqlite" // also the database/sql driver "sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
+	"modernc.org/sqlite/vfs/xts"
 )
 
 var (
 	// ErrNotFound is returned when a row does not exist.
 	ErrNotFound = errors.New("not found")
-	// ErrOldSchema means the database is from before there were users.
-	ErrOldSchema = errors.New("this database is from a version for a single user and cannot be converted; move it away to start fresh")
+	// ErrKey means a file is not readable with the key.
+	ErrKey = errors.New("the file cannot be decrypted: EVE_MCP_SECRET_KEY is not the one it was made with, or the file is damaged or from before files were encrypted")
 	// ErrStopped is returned for a write to the file of a user who was
 	// suspended, cut off or removed.
 	ErrStopped = errors.New("store: this user is stopped")
 )
 
 const (
-	sharedVersion = 2
+	sharedVersion = 3
+	refVersion    = 1
 	userVersion   = 1
 )
 
@@ -39,6 +44,8 @@ var (
 	sharedSchema string
 	//go:embed user.sql
 	userSchema string
+	//go:embed ref.sql
+	refSchema string
 )
 
 // WriteLimit is what may still be written to a user's file.
@@ -53,7 +60,8 @@ const (
 
 // file is one database file. Safe for concurrent use.
 type file struct {
-	db *sql.DB
+	db    *sql.DB
+	crypt io.Closer // nil when not encrypted
 	// writeMu serializes writers: SQLite allows one at a time.
 	writeMu sync.Mutex
 	limit   WriteLimit // guarded by writeMu
@@ -61,6 +69,9 @@ type file struct {
 
 // Shared is the database all users share.
 type Shared struct{ *file }
+
+// Ref is EVE's public reference data.
+type Ref struct{ *file }
 
 // User is one user's own database.
 type User struct {
@@ -71,33 +82,57 @@ type User struct {
 
 // OpenShared opens the shared database at path, creating it (readable by this
 // user only) and its directory when missing.
-func OpenShared(path string) (*Shared, error) {
-	f, err := openFile(path, os.O_RDWR|os.O_CREATE)
+func OpenShared(path string, key []byte) (*Shared, error) {
+	f, err := openOrCreate(path, key, sharedSchema, sharedVersion)
+	if err != nil {
+		return nil, fmt.Errorf("open the shared database: %w", err)
+	}
+	return &Shared{f}, nil
+}
+
+// OpenRef opens the reference data at path, creating it when missing.
+func OpenRef(path string) (*Ref, error) {
+	f, err := openOrCreate(path, nil, refSchema, refVersion)
+	if err != nil {
+		return nil, fmt.Errorf("open the item list: %w", err)
+	}
+	return &Ref{f}, nil
+}
+
+func openOrCreate(path string, key []byte, schema string, want int) (*file, error) {
+	f, err := openFile(path, os.O_RDWR|os.O_CREATE, key)
 	if err != nil {
 		return nil, err
 	}
 	err = f.write(context.Background(), func(tx *sql.Tx) error {
 		v, err := version(tx)
 		switch {
-		case err != nil || v == sharedVersion:
+		case err != nil || v == want:
 			return err
 		case v == 0:
-			return create(tx, sharedSchema, sharedVersion)
-		case v < sharedVersion:
-			return ErrOldSchema
+			return create(tx, schema, want)
 		}
-		return fmt.Errorf("schema version %d is newer than this program (%d)", v, sharedVersion)
+		return fmt.Errorf("schema version %d, want %d", v, want)
 	})
 	if err != nil {
 		_ = f.Close()
-		return nil, fmt.Errorf("open database: %w", err)
+		return nil, keyError(err)
 	}
-	return &Shared{f}, nil
+	return f, nil
+}
+
+// keyError tells a file that cannot be decrypted from other problems.
+func keyError(err error) error {
+	var e *sqlite.Error
+	if errors.As(err, &e) && e.Code()&0xff == sqlite3.SQLITE_NOTADB {
+		return ErrKey
+	}
+	return err
 }
 
 // CreateUser makes a new file for userID; one that exists is an error.
-func CreateUser(path, userID string) (*User, error) {
-	f, err := openFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL)
+func CreateUser(path, userID string, key []byte) (*User, error) {
+	f, err := openFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, key)
 	if err != nil {
 		return nil, err
 	}
@@ -117,8 +152,8 @@ func CreateUser(path, userID string) (*User, error) {
 
 // OpenUser opens the file of userID. It fails when the file is missing or
 // belongs to somebody else.
-func OpenUser(path, userID string) (*User, error) {
-	f, err := openFile(path, os.O_RDWR)
+func OpenUser(path, userID string, key []byte) (*User, error) {
+	f, err := openFile(path, os.O_RDWR, key)
 	if err != nil {
 		return nil, err
 	}
@@ -141,18 +176,20 @@ func OpenUser(path, userID string) (*User, error) {
 	})
 	if err != nil {
 		_ = f.Close()
-		return nil, fmt.Errorf("open user database: %w", err)
+		return nil, fmt.Errorf("open user database: %w", keyError(err))
 	}
 	return &User{file: f}, nil
 }
 
-func openFile(path string, flags int) (*file, error) {
+// openFile opens a file, encrypted when there is a key. The key is of this file
+// alone: under a shared one, equal blocks of two files could be told.
+func openFile(path string, flags int, key []byte) (*file, error) {
 	if flags&os.O_CREATE != 0 {
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			return nil, err
 		}
 	}
-	// SQLite gives its -wal and -shm files the mode of the main file.
+	// SQLite gives its journals the mode of the main file.
 	f, err := os.OpenFile(path, flags, 0o600)
 	if err != nil {
 		return nil, err
@@ -161,12 +198,22 @@ func openFile(path string, flags int) (*file, error) {
 		return nil, err
 	}
 	dsn := "file:" + (&url.URL{Path: filepath.ToSlash(path)}).EscapedPath() +
-		"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_txlock=immediate"
+		"?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_txlock=immediate"
+	var crypt io.Closer
+	if key == nil {
+		dsn += "&_pragma=journal_mode(WAL)"
+	} else { // which has no write-ahead log
+		var name string
+		if name, crypt, err = xts.Register("", key); err != nil {
+			return nil, err
+		}
+		dsn += "&vfs=" + name
+	}
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
 	}
-	return &file{db: db}, nil
+	return &file{db: db, crypt: crypt}, nil
 }
 
 func version(tx *sql.Tx) (v int, err error) {
@@ -207,7 +254,13 @@ func (u *User) isHidden(id int64) bool {
 }
 
 // Close closes the database.
-func (s *file) Close() error { return s.db.Close() }
+func (s *file) Close() error {
+	err := s.db.Close()
+	if s.crypt != nil {
+		err = errors.Join(err, s.crypt.Close())
+	}
+	return err
+}
 
 // write runs fn in one write transaction.
 func (s *file) write(ctx context.Context, fn func(*sql.Tx) error) error {

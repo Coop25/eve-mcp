@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-func seedRef(t *testing.T, s *Shared) {
+func seedRef(t *testing.T, s *Ref) {
 	t.Helper()
 	must(t, s.ReplaceRefData(ctx, "b1", []RefType{
 		{ID: 1, Name: "Guardian", GroupID: 832, GroupName: "Logistics", CategoryID: 6, Published: false},
@@ -15,7 +15,7 @@ func seedRef(t *testing.T, s *Shared) {
 }
 
 func TestTypeByName_PrefersPublished(t *testing.T) {
-	s := newShared(t)
+	s := newRef(t)
 	seedRef(t, s)
 	got, ok, err := s.TypeByName(ctx, "  guARDian ")
 	if err != nil || !ok || got.ID != 11987 || !maps.Equal(got.RequiredSkills, map[int32]int{3335: 5, 12096: 1}) || got.CategoryID != 6 || got.GroupID != 832 {
@@ -27,7 +27,7 @@ func TestTypeByName_PrefersPublished(t *testing.T) {
 }
 
 func TestRefData_LookupsAndReplace(t *testing.T) {
-	s := newShared(t)
+	s := newRef(t)
 	if b, err := s.RefBuild(ctx); b != "" || err != nil {
 		t.Fatalf("fresh build %q %v", b, err)
 	}

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"path/filepath"
 	"slices"
@@ -11,11 +12,19 @@ import (
 
 var ctx = context.Background()
 
+var testKey = newKey()
+
+func newKey() []byte {
+	k := make([]byte, 32)
+	_, _ = rand.Read(k)
+	return k
+}
+
 const owner = "0123456789abcdef0123456789abcdef"
 
 func newUser(t *testing.T) *User {
 	t.Helper()
-	s, err := CreateUser(filepath.Join(t.TempDir(), "users", owner+".db"), owner)
+	s, err := CreateUser(filepath.Join(t.TempDir(), "users", owner+".db"), owner, testKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -25,7 +34,17 @@ func newUser(t *testing.T) *User {
 
 func newShared(t *testing.T) *Shared {
 	t.Helper()
-	s, err := OpenShared(filepath.Join(t.TempDir(), "t.db"))
+	s, err := OpenShared(filepath.Join(t.TempDir(), "t.db"), testKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	return s
+}
+
+func newRef(t *testing.T) *Ref {
+	t.Helper()
+	s, err := OpenRef(filepath.Join(t.TempDir(), "r.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -9,14 +9,12 @@ import (
 
 // UserRow is one user of the server.
 type UserRow struct {
-	ID, Name            string
-	DiscordID, ClientID string
+	ID, Name, DiscordID string
 	Admin               bool
 	Suspended, Removing bool
-	TokenHash           []byte // SHA-256 of the MCP token, nil before the first
-	Epoch               int64  // panel sessions from an earlier one have ended
+	Epoch               int64 // panel sessions from an earlier one have ended
+	MCPEpoch            int64 // MCP logins begun in an earlier one come to nothing
 	AddedAt, LastMCP    time.Time
-	Characters          int
 }
 
 // UserKey is a column that names one user.
@@ -26,7 +24,6 @@ type UserKey string
 const (
 	ByID      UserKey = "id"
 	ByDiscord UserKey = "discord_id"
-	ByClient  UserKey = "client_id"
 )
 
 // ErrClaimed means the character belongs to another user.
@@ -39,21 +36,20 @@ func (e ErrInUse) Error() string { return "that " + e.What + " already belongs t
 
 const cutOffSetting = "cut_off"
 
-const userCols = `id, name, discord_id, client_id, admin, suspended, removing, token_hash, epoch, added_at, last_mcp,
-	(SELECT count(*) FROM claims WHERE user_id = users.id)`
+const userCols = "id, name, discord_id, admin, suspended, removing, epoch, mcp_epoch, added_at, last_mcp"
 
 func scanUser(row interface{ Scan(...any) error }) (UserRow, error) {
 	var u UserRow
 	var added, last int64
-	err := row.Scan(&u.ID, &u.Name, &u.DiscordID, &u.ClientID, &u.Admin, &u.Suspended, &u.Removing, &u.TokenHash, &u.Epoch, &added, &last, &u.Characters)
+	err := row.Scan(&u.ID, &u.Name, &u.DiscordID, &u.Admin, &u.Suspended, &u.Removing, &u.Epoch, &u.MCPEpoch, &added, &last)
 	u.AddedAt, u.LastMCP = fromMillis(added), fromMillis(last)
 	return u, err
 }
 
 // free reports with ErrInUse when somebody other than id has one of the values.
-func free(ctx context.Context, tx *sql.Tx, id, name, discordID, clientID string) error {
+func free(ctx context.Context, tx *sql.Tx, id, name, discordID string) error {
 	for _, c := range []struct{ column, value, what string }{
-		{"name", name, "name"}, {"discord_id", discordID, "Discord ID"}, {"client_id", clientID, "Cloudflare client ID"},
+		{"name", name, "name"}, {"discord_id", discordID, "Discord ID"},
 	} {
 		var taken bool
 		if err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM users WHERE "+c.column+" = ? AND id <> ?)", c.value, id).Scan(&taken); err != nil {
@@ -69,22 +65,35 @@ func free(ctx context.Context, tx *sql.Tx, id, name, discordID, clientID string)
 // AddUser stores a new user: the names, Admin and AddedAt.
 func (s *Shared) AddUser(ctx context.Context, u UserRow) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
-		if err := free(ctx, tx, u.ID, u.Name, u.DiscordID, u.ClientID); err != nil {
+		if err := free(ctx, tx, u.ID, u.Name, u.DiscordID); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, "INSERT INTO users (id, name, discord_id, client_id, admin, added_at) VALUES (?, ?, ?, ?, ?, ?)",
-			u.ID, u.Name, u.DiscordID, u.ClientID, u.Admin, toMillis(u.AddedAt))
+		_, err := tx.ExecContext(ctx, "INSERT INTO users (id, name, discord_id, admin, added_at) VALUES (?, ?, ?, ?, ?)",
+			u.ID, u.Name, u.DiscordID, u.Admin, toMillis(u.AddedAt))
 		return err
 	})
 }
 
-// EditUser changes how a user is known and ends their panel sessions.
-func (s *Shared) EditUser(ctx context.Context, id, name, discordID, clientID string) error {
+// EditUser changes how a user is known and ends their panel sessions. With
+// another Discord account it may be another person, so MCP is disconnected too.
+func (s *Shared) EditUser(ctx context.Context, id, name, discordID string) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
-		if err := free(ctx, tx, id, name, discordID, clientID); err != nil {
+		if err := free(ctx, tx, id, name, discordID); err != nil {
 			return err
 		}
-		return one(tx.ExecContext(ctx, "UPDATE users SET name = ?, discord_id = ?, client_id = ?, epoch = epoch + 1 WHERE id = ?", name, discordID, clientID, id))
+		var before string
+		err := tx.QueryRowContext(ctx, "SELECT discord_id FROM users WHERE id = ?", id).Scan(&before)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err == nil && before != discordID {
+			err = disconnect(ctx, tx, "id = ?", id)
+		}
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, "UPDATE users SET name = ?, discord_id = ?, epoch = epoch + 1 WHERE id = ?", name, discordID, id)
+		return err
 	})
 }
 
@@ -151,16 +160,6 @@ func (s *Shared) DeleteUser(ctx context.Context, id string) error {
 		}
 		return one(tx.ExecContext(ctx, "DELETE FROM users WHERE id = ?", id))
 	})
-}
-
-// SetTokenHash replaces a user's MCP token.
-func (s *Shared) SetTokenHash(ctx context.Context, id string, hash []byte) error {
-	return s.oneUser(ctx, "UPDATE users SET token_hash = ? WHERE id = ?", hash, id)
-}
-
-// TouchMCP notes when a user last used MCP.
-func (s *Shared) TouchMCP(ctx context.Context, id string, at time.Time) error {
-	return s.oneUser(ctx, "UPDATE users SET last_mcp = ? WHERE id = ?", toMillis(at), id)
 }
 
 // Claim makes userID the owner of a character. added is false when it already

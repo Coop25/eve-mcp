@@ -50,9 +50,15 @@ func ForUser(master [32]byte, userID string) (*Box, error) {
 	if userID == "" {
 		return nil, errors.New("secret: no user")
 	}
-	b, err := hkdf.Key(sha256.New, master[:], nil, "eve-mcp user "+userID, len(master))
+	return New([32]byte(Derive(master, "user "+userID)))
+}
+
+// Derive makes a key for one purpose from the server's master key. Keys for
+// different purposes tell nothing about each other or the master key.
+func Derive(master [32]byte, purpose string) []byte {
+	b, err := hkdf.Key(sha256.New, master[:], nil, "eve-mcp "+purpose, len(master))
 	if err != nil {
-		return nil, err
+		panic(err) // only for a length SHA-256 cannot give
 	}
-	return New([32]byte(b))
+	return b
 }

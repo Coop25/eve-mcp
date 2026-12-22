@@ -1,7 +1,6 @@
 package accounts_test
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -48,10 +47,10 @@ func TestOpen_AdminSettingsChange(t *testing.T) {
 		t.Fatalf("%+v", f.Admin)
 	}
 	f.Close()
-	f.Options.AdminDiscordID, f.Options.AdminClientID = "2001", "admin2.access"
+	f.Options.AdminDiscordID = "2001"
 	f.Reopen()
 	u := f.User("2001")
-	if u.ID != f.Admin.ID || !u.Admin || u.ClientID != "admin2.access" || !slices.Equal(names(t, f.Of(u)), []string{"Boss"}) {
+	if u.ID != f.Admin.ID || !u.Admin || !slices.Equal(names(t, f.Of(u)), []string{"Boss"}) {
 		t.Errorf("%+v", u)
 	}
 	if _, ok, _ := f.ByDiscord(ctx, "1001"); ok {
@@ -65,36 +64,28 @@ func TestOpen_AdminSettingsChange(t *testing.T) {
 func TestOpen_AdminClashesWithMember(t *testing.T) {
 	f := accountstest.New(t)
 	f.Close()
-	for want, change := range map[string]func(*accounts.Options){
-		"DISCORD_OWNER_ID":    func(o *accounts.Options) { o.AdminDiscordID = f.A.DiscordID },
-		"CF_ACCESS_CLIENT_ID": func(o *accounts.Options) { o.AdminClientID = f.A.ClientID },
-	} {
-		o := f.Options
-		change(&o)
-		r, err := accounts.Open(ctx, o)
-		if err == nil {
-			r.Close()
-			t.Fatal("started")
-		}
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("%s: %v", want, err)
-		}
+	o := f.Options
+	o.AdminDiscordID = f.A.DiscordID
+	r, err := accounts.Open(ctx, o)
+	if err == nil {
+		r.Close()
+		t.Fatal("started")
+	}
+	if !strings.Contains(err.Error(), "DISCORD_OWNER_ID") {
+		t.Error(err)
 	}
 	f.Reopen()
 }
 
 func TestAdd_Input(t *testing.T) {
 	f := accountstest.New(t)
-	ok := accounts.NewUser{Name: "Carl", DiscordID: "1004", ClientID: "c.access"}
+	ok := accounts.NewUser{Name: "Carl", DiscordID: "1004"}
 	for name, change := range map[string]func(*accounts.NewUser){
 		"no name":           func(u *accounts.NewUser) { u.Name = "  " },
 		"long name":         func(u *accounts.NewUser) { u.Name = strings.Repeat("x", 51) },
 		"Discord name":      func(u *accounts.NewUser) { u.DiscordID = "carl#1" },
 		"Discord ID 0":      func(u *accounts.NewUser) { u.DiscordID = "0" },
-		"no client ID":      func(u *accounts.NewUser) { u.ClientID = "" },
-		"client ID spaces":  func(u *accounts.NewUser) { u.ClientID = "a b" },
 		"Discord ID in use": func(u *accounts.NewUser) { u.DiscordID = f.A.DiscordID },
-		"client ID in use":  func(u *accounts.NewUser) { u.ClientID = f.Admin.ClientID },
 		"name in use":       func(u *accounts.NewUser) { u.Name = "ANNA" },
 	} {
 		u := ok
@@ -113,8 +104,8 @@ func TestAdd_Input(t *testing.T) {
 	if files, _ := filepath.Glob(filepath.Join(f.Options.Dir, "users", "*.db")); len(files) != 3 {
 		t.Errorf("a refused user left a file: %v", files)
 	}
-	must(t, f.Add(ctx, accounts.NewUser{Name: " Carl ", DiscordID: " 1004 ", ClientID: " c.access "}))
-	if u := f.User("1004"); u.Name != "Carl" || u.ClientID != "c.access" || u.Admin {
+	must(t, f.Add(ctx, accounts.NewUser{Name: " Carl ", DiscordID: " 1004 "}))
+	if u := f.User("1004"); u.Name != "Carl" || u.Admin {
 		t.Errorf("%+v", u)
 	}
 	for _, err := range []error{f.Edit(ctx, f.Admin.ID, ok), f.Suspend(ctx, f.Admin.ID), f.Remove(ctx, f.Admin.ID)} {
@@ -158,21 +149,6 @@ func TestAddCharacter_FailedWriteFreesClaim(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.Character(f.B, 7, "Zed")
-}
-
-func TestToken(t *testing.T) {
-	f := accountstest.New(t)
-	if accounts.TokenMatches(f.A, "") {
-		t.Error("no token matches the empty one")
-	}
-	first, second := f.Token(f.A), f.Token(f.A)
-	u := f.User(f.A.DiscordID)
-	if accounts.TokenMatches(u, first) || !accounts.TokenMatches(u, second) || accounts.TokenMatches(u, second+"x") || accounts.TokenMatches(f.User(f.B.DiscordID), second) {
-		t.Error("wrong token accepted or the right one refused")
-	}
-	if len(second) != 64 || bytes.Contains(u.TokenHash, []byte(second)) {
-		t.Errorf("token %q, stored %q", second, u.TokenHash)
-	}
 }
 
 func active(t *testing.T, f *accountstest.Fixture) (ids []string) {
@@ -246,7 +222,7 @@ func TestRemove_DeletesEverything(t *testing.T) {
 	if left, _ := filepath.Glob(filepath.Join(f.Options.Dir, "users", f.A.ID+"*")); len(left) != 0 {
 		t.Errorf("left %v", left)
 	}
-	if _, ok, err := f.ByClient(ctx, f.A.ClientID); ok || err != nil {
+	if _, ok, err := f.ByDiscord(ctx, f.A.DiscordID); ok || err != nil {
 		t.Errorf("still a user: %v %v", ok, err)
 	}
 	if _, err := f.Space(ctx, f.A.ID); !errors.Is(err, store.ErrNotFound) {
@@ -283,7 +259,7 @@ func TestCutOff_FromAnotherProcess(t *testing.T) {
 	f := accountstest.New(t)
 	bound, cancel := f.Of(f.A).Bind(ctx)
 	defer cancel()
-	other, err := store.OpenShared(filepath.Join(f.Options.Dir, "eve-mcp.db"))
+	other, err := accounts.OpenShared(f.Options.Dir, f.Options.Key)
 	must(t, err)
 	defer other.Close()
 	must(t, other.SetCutOff(ctx, true))
@@ -476,12 +452,11 @@ func TestRemove_ForgetsWhatTheyAsked(t *testing.T) {
 	}
 }
 
-func TestAdd_RefusesASecretAsClientID(t *testing.T) {
+func TestAdd_DiscordIDAsDiscordWritesIt(t *testing.T) {
 	f := accountstest.New(t)
 	for name, n := range map[string]accounts.NewUser{
-		"client secret": {Name: "Cleo", DiscordID: "1004", ClientID: strings.Repeat("ab", 32)},
-		"leading zero":  {Name: "Dora", DiscordID: "01005", ClientID: "d.access"},
-		"plus sign":     {Name: "Emil", DiscordID: "+1006", ClientID: "e.access"},
+		"leading zero": {Name: "Dora", DiscordID: "01005"},
+		"plus sign":    {Name: "Emil", DiscordID: "+1006"},
 	} {
 		var in accounts.InputError
 		if err := f.Add(ctx, n); !errors.As(err, &in) {

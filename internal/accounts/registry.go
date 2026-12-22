@@ -19,7 +19,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/Coop25/eve-mcp/internal/config"
 	"github.com/Coop25/eve-mcp/internal/secret"
 	"github.com/Coop25/eve-mcp/internal/security"
 	"github.com/Coop25/eve-mcp/internal/store"
@@ -27,6 +26,7 @@ import (
 
 const (
 	sharedFile  = "eve-mcp.db"
+	refFile     = "eve-items.db"
 	usersDir    = "users"
 	adminName   = "Admin"
 	maxNameLen  = 50
@@ -45,22 +45,24 @@ func (e InputError) Error() string { return string(e) }
 type User = store.UserRow
 
 // NewUser is what the admin says about a member.
-type NewUser struct{ Name, DiscordID, ClientID string }
+type NewUser struct{ Name, DiscordID string }
 
 // Options are what Open needs.
 type Options struct {
-	Dir                           string   // holds every database
-	Key                           [32]byte // EVE_MCP_SECRET_KEY
-	AdminDiscordID, AdminClientID string
-	Revoke                        func(ctx context.Context, refreshToken string) error // ends a grant at EVE
-	Alert                         func(kind string, fields map[string]string)
-	Log                           *slog.Logger
+	Dir            string   // holds every database
+	Key            [32]byte // EVE_MCP_SECRET_KEY
+	AdminDiscordID string
+	Revoke         func(ctx context.Context, refreshToken string) error // ends a grant at EVE
+	Alert          func(kind string, fields map[string]string)
+	Log            *slog.Logger
+	Now            func() time.Time // nil is time.Now
 }
 
 // Registry is all the users.
 type Registry struct {
-	o  Options
-	st *store.Shared
+	o        Options
+	st       *store.Shared
+	tokenKey []byte
 
 	// mu guards spaces, and holds a change of who may do what together with
 	// its effect on their space, so that no older decision is applied later.
@@ -68,18 +70,28 @@ type Registry struct {
 	spaces map[string]*Space
 }
 
-// SharedPath is where the shared database of dir is.
-func SharedPath(dir string) string { return filepath.Join(dir, sharedFile) }
+// OpenShared opens the shared database in dir.
+func OpenShared(dir string, key [32]byte) (*store.Shared, error) {
+	return store.OpenShared(filepath.Join(dir, sharedFile), secret.Derive(key, "file shared"))
+}
+
+// OpenRef opens EVE's reference data in dir.
+func OpenRef(dir string) (*store.Ref, error) { return store.OpenRef(filepath.Join(dir, refFile)) }
+
+func (o Options) userKey(userID string) []byte { return secret.Derive(o.Key, "file user "+userID) }
 
 // Open opens the databases in o.Dir, makes the admin as the options say, and
 // finishes removals that were interrupted. A user whose file is unusable does
 // not keep the others from being served.
 func Open(ctx context.Context, o Options) (*Registry, error) {
-	st, err := store.OpenShared(SharedPath(o.Dir))
+	if o.Now == nil {
+		o.Now = time.Now
+	}
+	st, err := OpenShared(o.Dir, o.Key)
 	if err != nil {
 		return nil, err
 	}
-	r := &Registry{o: o, st: st, spaces: map[string]*Space{}}
+	r := &Registry{o: o, st: st, tokenKey: secret.Derive(o.Key, "mcp tokens"), spaces: map[string]*Space{}}
 	if err := r.start(ctx); err != nil {
 		r.Close()
 		return nil, err
@@ -129,12 +141,12 @@ func (r *Registry) ensureAdmin(ctx context.Context) error {
 	}
 	if i := slices.IndexFunc(users, func(u User) bool { return u.Admin }); i >= 0 {
 		u := users[i]
-		if u.DiscordID == r.o.AdminDiscordID && u.ClientID == r.o.AdminClientID {
+		if u.DiscordID == r.o.AdminDiscordID {
 			return nil
 		}
-		return adminClash(r.st.EditUser(ctx, u.ID, u.Name, r.o.AdminDiscordID, r.o.AdminClientID))
+		return adminClash(r.st.EditUser(ctx, u.ID, u.Name, r.o.AdminDiscordID))
 	}
-	return adminClash(r.create(ctx, User{Name: adminName, DiscordID: r.o.AdminDiscordID, ClientID: r.o.AdminClientID, Admin: true}))
+	return adminClash(r.create(ctx, User{Name: adminName, DiscordID: r.o.AdminDiscordID, Admin: true}))
 }
 
 // adminClash names the setting behind a value that a member already has.
@@ -143,11 +155,7 @@ func adminClash(err error) error {
 	if !errors.As(err, &used) {
 		return err
 	}
-	setting := "DISCORD_OWNER_ID"
-	if used.What != "Discord ID" {
-		setting = "CF_ACCESS_CLIENT_ID"
-	}
-	return fmt.Errorf("%s belongs to a member; remove or edit that member first", setting)
+	return errors.New("DISCORD_OWNER_ID belongs to a member; remove or edit that member first")
 }
 
 // create makes a user and their file. The file comes first: one without a
@@ -155,8 +163,8 @@ func adminClash(err error) error {
 func (r *Registry) create(ctx context.Context, u User) error {
 	id := make([]byte, 16)
 	_, _ = rand.Read(id)
-	u.ID, u.AddedAt = hex.EncodeToString(id), time.Now()
-	st, err := store.CreateUser(r.path(u.ID), u.ID)
+	u.ID, u.AddedAt = hex.EncodeToString(id), r.o.Now()
+	st, err := store.CreateUser(r.path(u.ID), u.ID, r.o.userKey(u.ID))
 	if err != nil {
 		return err
 	}
@@ -175,7 +183,7 @@ func (r *Registry) path(userID string) string {
 
 func (r *Registry) deleteFiles(userID string) error {
 	var errs []error
-	for _, suffix := range []string{"-wal", "-shm", ""} { // the main file last, so a failure is retried
+	for _, suffix := range []string{"-journal", ""} { // the main file last, so a failure is retried
 		if err := os.Remove(r.path(userID) + suffix); err != nil && !errors.Is(err, os.ErrNotExist) {
 			errs = append(errs, err)
 		}
@@ -198,8 +206,8 @@ func (r *Registry) Close() {
 // Shared is the database that belongs to no user.
 func (r *Registry) Shared() *store.Shared { return r.st }
 
-// Get finds a user by ID. Like ByDiscord and ByClient it does not find one
-// who is being removed.
+// Get finds a user by ID. Like ByDiscord it does not find one who is being
+// removed.
 func (r *Registry) Get(ctx context.Context, id string) (User, bool, error) {
 	return r.find(ctx, store.ByID, id)
 }
@@ -207,11 +215,6 @@ func (r *Registry) Get(ctx context.Context, id string) (User, bool, error) {
 // ByDiscord finds the user with that Discord account.
 func (r *Registry) ByDiscord(ctx context.Context, discordID string) (User, bool, error) {
 	return r.find(ctx, store.ByDiscord, discordID)
-}
-
-// ByClient finds the user with that Access service token.
-func (r *Registry) ByClient(ctx context.Context, clientID string) (User, bool, error) {
-	return r.find(ctx, store.ByClient, clientID)
 }
 
 func (r *Registry) find(ctx context.Context, key store.UserKey, v string) (User, bool, error) {
@@ -279,7 +282,7 @@ func (r *Registry) open(ctx context.Context, u User) (*Space, error) {
 	if err != nil {
 		return nil, err
 	}
-	st, err := store.OpenUser(r.path(u.ID), u.ID)
+	st, err := store.OpenUser(r.path(u.ID), u.ID, r.o.userKey(u.ID))
 	if err != nil {
 		return nil, err
 	}
@@ -379,15 +382,12 @@ var discordIDPattern = regexp.MustCompile(`^[1-9][0-9]{0,19}$`)
 
 func (n NewUser) checked() (NewUser, error) {
 	n.Name = strings.TrimSpace(security.Sanitize(n.Name))
-	n.DiscordID, n.ClientID = strings.TrimSpace(n.DiscordID), strings.TrimSpace(n.ClientID)
+	n.DiscordID = strings.TrimSpace(n.DiscordID)
 	if n.Name == "" || utf8.RuneCountInString(n.Name) > maxNameLen {
 		return n, InputError(fmt.Sprintf("The name must have 1 to %d characters.", maxNameLen))
 	}
 	if !discordIDPattern.MatchString(n.DiscordID) {
 		return n, InputError("The Discord ID must be the number from Copy User ID, not a name.")
-	}
-	if !config.IsClientID(n.ClientID) {
-		return n, InputError("The Cloudflare client ID must be the service token's Client ID, such as 1a2b3c.access, not its secret.")
 	}
 	return n, nil
 }
@@ -406,7 +406,7 @@ func (r *Registry) Add(ctx context.Context, n NewUser) error {
 	if err != nil {
 		return err
 	}
-	return inputError(r.create(ctx, User{Name: n.Name, DiscordID: n.DiscordID, ClientID: n.ClientID}))
+	return inputError(r.create(ctx, User{Name: n.Name, DiscordID: n.DiscordID}))
 }
 
 // member finds a user who is not the admin.
@@ -423,7 +423,8 @@ func (r *Registry) member(ctx context.Context, id string) (User, error) {
 	return u, nil
 }
 
-// Edit changes how a member is known. Their data stays; their panel sessions end.
+// Edit changes how a member is known. Their data stays; their panel sessions
+// end, and their MCP connections if the Discord ID is another.
 func (r *Registry) Edit(ctx context.Context, id string, n NewUser) error {
 	if _, err := r.member(ctx, id); err != nil {
 		return err
@@ -432,7 +433,7 @@ func (r *Registry) Edit(ctx context.Context, id string, n NewUser) error {
 	if err != nil {
 		return err
 	}
-	return inputError(r.st.EditUser(ctx, id, n.Name, n.DiscordID, n.ClientID))
+	return inputError(r.st.EditUser(ctx, id, n.Name, n.DiscordID))
 }
 
 // Suspend stops a member at once: panel, MCP and syncing.

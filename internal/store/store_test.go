@@ -10,61 +10,57 @@ import (
 func TestOpenShared_OpenTwiceMigratesOnce(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "sub dir", "t.db")
 	for range 2 {
-		s, err := OpenShared(path)
+		s, err := OpenShared(path, testKey)
 		must(t, err)
 		var v int
-		if err := s.db.QueryRow("PRAGMA user_version").Scan(&v); err != nil || v != 2 {
+		if err := s.db.QueryRow("PRAGMA user_version").Scan(&v); err != nil || v != sharedVersion {
 			t.Fatalf("user_version %d, %v", v, err)
 		}
 		var mode string
-		if err := s.db.QueryRow("PRAGMA journal_mode").Scan(&mode); err != nil || mode != "wal" {
+		if err := s.db.QueryRow("PRAGMA journal_mode").Scan(&mode); err != nil || mode != "delete" {
 			t.Fatalf("journal_mode %q, %v", mode, err)
 		}
 		must(t, s.Close())
 	}
 }
 
-func TestOpenShared_RefusesOldSchema(t *testing.T) {
-	for v, want := range map[string]error{"1": ErrOldSchema, "99": nil} {
+func TestOpenShared_RefusesOtherSchema(t *testing.T) {
+	for _, v := range []string{"2", "99"} {
 		path := filepath.Join(t.TempDir(), "t.db")
-		s, err := OpenShared(path)
+		s, err := OpenShared(path, testKey)
 		must(t, err)
 		_, err = s.db.Exec("PRAGMA user_version = " + v)
 		must(t, err)
 		must(t, s.Close())
-		s, err = OpenShared(path)
-		if err == nil {
+		if s, err = OpenShared(path, testKey); err == nil {
 			_ = s.Close()
-			t.Fatalf("version %s was opened", v)
-		}
-		if want != nil && !errors.Is(err, want) {
-			t.Errorf("version %s: %v", v, err)
+			t.Errorf("version %s was opened", v)
 		}
 	}
 }
 
 func TestOpenUser_WrongOwner(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "u.db")
-	u, err := CreateUser(path, owner)
+	u, err := CreateUser(path, owner, testKey)
 	must(t, err)
 	must(t, u.Close())
-	if u, err := OpenUser(path, "ffffffffffffffffffffffffffffffff"); err == nil {
+	if u, err := OpenUser(path, "ffffffffffffffffffffffffffffffff", testKey); err == nil {
 		_ = u.Close()
 		t.Error("opened as somebody else")
 	}
-	u, err = OpenUser(path, owner)
+	u, err = OpenUser(path, owner, testKey)
 	must(t, err)
 	must(t, u.Close())
-	if u, err := CreateUser(path, owner); err == nil {
+	if u, err := CreateUser(path, owner, testKey); err == nil {
 		_ = u.Close()
 		t.Error("created over an existing file")
 	}
 	// A shared database is no user's file.
 	path = filepath.Join(t.TempDir(), "s.db")
-	s, err := OpenShared(path)
+	s, err := OpenShared(path, testKey)
 	must(t, err)
 	must(t, s.Close())
-	if u, err := OpenUser(path, owner); err == nil {
+	if u, err := OpenUser(path, owner, testKey); err == nil {
 		_ = u.Close()
 		t.Error("opened the shared database as a user's")
 	}
@@ -73,7 +69,7 @@ func TestOpenUser_WrongOwner(t *testing.T) {
 func TestOpenUser_Missing(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "u.db")
 	for range 2 { // the first try must not create it
-		if u, err := OpenUser(path, owner); err == nil {
+		if u, err := OpenUser(path, owner, testKey); err == nil {
 			_ = u.Close()
 			t.Fatal("opened a file that does not exist")
 		}
