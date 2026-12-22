@@ -261,8 +261,8 @@ Members should know this, so show it to them.
 The panel shows the admin each person's name, Discord ID, status and last use of MCP. In the
 audit log it shows when they called which tool, from which address and with what result. It
 does not show their characters, how many they have, whether their data is up to date, or what
-they asked. The audit log and the alerts do say when a member added or removed a character, but
-not which one.
+they asked. A person's Discord account can't be changed either, because the admin could put in one
+of their own and sign in as them.
 
 Everything private is encrypted on disk, with a different key for each person. That protects a
 stolen disk or backup. **It does not protect anybody from the person who runs the server.** The

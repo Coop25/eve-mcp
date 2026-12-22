@@ -16,16 +16,15 @@
 <span><span class="label">Discord ID</span> <span class="num">{{.DiscordID}}</span></span>
 <span><span class="label">Last MCP use</span> {{ago .LastMCP}}</span>
 </div>
-{{if not .Removing}}{{$open := eq $.Open .ID}}{{$typed := and $open $.Typed.DiscordID}}
+{{if not .Removing}}{{$open := eq $.Open .ID}}{{$typed := and $open $.Typed.Name}}
 <details class="manage"{{if $open}} open{{end}}>
 <summary class="button" aria-label="Manage {{.Name}}">Manage</summary>
 <div class="panel">
 {{if .Admin}}<p class="hint">Your name and Discord ID follow the server's settings.</p>
 {{else if not $.Local}}<form class="fields" method="post" action="/admin/users/{{.ID}}/edit">
 <label>Name <input name="name" value="{{if $typed}}{{$.Typed.Name}}{{else}}{{.Name}}{{end}}" maxlength="50" required></label>
-<label>Discord ID <input name="discord_id" value="{{if $typed}}{{$.Typed.DiscordID}}{{else}}{{.DiscordID}}{{end}}" inputmode="numeric" required></label>
 <button>Save</button>
-<p class="hint">Saving signs them out here. Their data stays. A new Discord ID also disconnects their programs.</p></form>{{end}}
+<p class="hint">Saving signs them out here. The Discord ID can't be changed, because whoever has that account sees their data. For another one, remove them and add them again.</p></form>{{end}}
 <form class="deed" method="post" action="/admin/users/{{.ID}}/disconnect"><button>Disconnect MCP</button><p>Their programs stop at the next request. They can log in again.</p></form>
 {{if not .Admin}}{{if .Suspended}}<form class="deed" method="post" action="/admin/users/{{.ID}}/restore"><button class="main">Restore</button><p>They can sign in again, and their data is kept up to date again.</p></form>
 {{else}}<form class="deed" method="post" action="/admin/users/{{.ID}}/suspend"><button>Suspend</button><p>Stops this website, MCP and syncing for them until you restore them.</p></form>{{end}}

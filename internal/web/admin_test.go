@@ -31,26 +31,28 @@ func TestAdmin_AddEditSuspendRemove(t *testing.T) {
 	cleo := f.User("1004")
 	path := "/admin/users/" + cleo.ID
 	ok(path+"/edit", "name", "Cleo", "discord_id", "1005")
-	if u := f.User("1005"); u.ID != cleo.ID || u.Name != "Cleo" {
-		t.Errorf("%+v", u)
+	// Else the admin could put in an account of their own, sign in with it and
+	// see everything Cleo has.
+	if _, found, _ := f.ByDiscord(ctx, "1005"); found || f.User("1004").Name != "Cleo" {
+		t.Error("a member was given another Discord account, or no new name")
 	}
 	ok(path + "/suspend")
-	if !f.User("1005").Suspended || !strings.Contains(f.get("/admin").Body.String(), "</span>Suspended</span>") {
+	if !f.User("1004").Suspended || !strings.Contains(f.get("/admin").Body.String(), "</span>Suspended</span>") {
 		t.Error("not suspended")
 	}
 	ok(path + "/restore")
-	if f.User("1005").Suspended {
+	if f.User("1004").Suspended {
 		t.Error("not restored")
 	}
 
-	f.Character(f.User("1005"), 9, "Charlie")
+	f.Character(f.User("1004"), 9, "Charlie")
 	for _, confirm := range []string{"", "cleo", "Bert"} {
-		if w := f.post(path+"/remove", "confirm", confirm); w.Code != 400 || f.User("1005").ID == "" {
+		if w := f.post(path+"/remove", "confirm", confirm); w.Code != 400 || f.User("1004").ID == "" {
 			t.Errorf("removed after typing %q: %d", confirm, w.Code)
 		}
 	}
 	ok(path+"/remove", "confirm", "Cleo")
-	if _, found, _ := f.ByDiscord(ctx, "1005"); found || !slices.Equal(f.Revoked(), []string{"refresh-Charlie"}) {
+	if _, found, _ := f.ByDiscord(ctx, "1004"); found || !slices.Equal(f.Revoked(), []string{"refresh-Charlie"}) {
 		t.Errorf("found %v, revoked %v", found, f.Revoked())
 	}
 	if w := f.post(path + "/suspend"); w.Code != 404 {
@@ -77,6 +79,9 @@ func TestAdmin_InputErrors(t *testing.T) {
 		"the admin's ID":    {"name", "Cleo", "discord_id", "1001"},
 	} {
 		for _, path := range []string{"/admin/users", "/admin/users/" + f.A.ID + "/edit"} {
+			if path != "/admin/users" && form[1] != " " { // only the name can be edited
+				continue
+			}
 			if w := f.post(path, form...); w.Code != 400 || !strings.Contains(w.Body.String(), `class="problem"`) {
 				t.Errorf("%s on %s: %d", name, path, w.Code)
 			}

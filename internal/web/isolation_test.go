@@ -155,7 +155,7 @@ func TestSession_EndsWithTheUsersAccess(t *testing.T) {
 			return f.Restore(ctx, f.A.ID)
 		},
 		"edited": func(f *fixture) error {
-			return f.Edit(ctx, f.A.ID, accounts.NewUser{Name: "Anna", DiscordID: "1009"})
+			return f.Rename(ctx, f.A.ID, "Anna")
 		},
 		"cut off": func(f *fixture) error { return f.CutOff(ctx, true) },
 		"cut off and let in": func(f *fixture) error {

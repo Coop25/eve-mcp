@@ -81,7 +81,7 @@ In this order:
 | The client | logging out, at `/oauth/revoke` | The same |
 | The admin | **Disconnect MCP**, for one person or for everyone, the admin included | All of their clients stop at the next request, and logins under way come to nothing |
 | The admin | Suspend, cut off | 403 until lifted; the login stays good for afterwards |
-| The admin | Remove, or another Discord ID | The connections are gone |
+| The admin | Remove | The connections are gone |
 
 ## 3. Bans, rate limits, alerts
 

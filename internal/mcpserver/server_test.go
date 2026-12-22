@@ -150,6 +150,34 @@ func TestMCP_RequestLimits(t *testing.T) {
 	}
 }
 
+type countingBody struct{ read int }
+
+func (b *countingBody) Read(p []byte) (int, error) { b.read += len(p); return len(p), nil }
+func (b *countingBody) Close() error               { return nil }
+
+// What strangers send is not kept, or it could fill the memory.
+func TestMCP_StrangersBodyUnread(t *testing.T) {
+	e := newEndpoint(t)
+	for name, set := range map[string]func(*http.Request){
+		"no token":     func(r *http.Request) { r.Header.Del("Authorization") },
+		"made-up one":  header("Authorization", "Bearer guess"),
+		"another kind": header("Authorization", "Basic eDp5"),
+	} {
+		b := &countingBody{}
+		if w := e.request("", set, func(r *http.Request) { r.Body = b }); w.Code != 401 || b.read != 0 {
+			t.Errorf("%s: %d after reading %d bytes", name, w.Code, b.read)
+		}
+	}
+}
+
+func TestMCP_NoBatches(t *testing.T) {
+	e := newEndpoint(t)
+	w := e.request(" ["+listCall+","+listCall+"]", header("MCP-Protocol-Version", "2025-03-26"))
+	if rows := e.auditRows(); w.Code != 400 || len(rows) != 0 {
+		t.Errorf("%d, %d rows", w.Code, len(rows))
+	}
+}
+
 func TestPublic_OnlyMCP(t *testing.T) {
 	e := newEndpoint(t)
 	for _, p := range []string{"/", "/connect", "/callback", "/mcp/", "/mcp/x", "/MCP", "//mcp", "/audit", "/.well-known/oauth-authorization-server", "/oauth/token"} {

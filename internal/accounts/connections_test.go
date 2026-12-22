@@ -216,13 +216,11 @@ func TestLogin_StoppedUser(t *testing.T) {
 	want(t, "removed", caller(f, a.Access), "ended")
 }
 
-func TestEdit_OtherDiscordAccountEndsLogins(t *testing.T) {
+func TestRename_KeepsLogins_OtherAdminEndsThem(t *testing.T) {
 	f := accountstest.New(t)
 	a := f.Login(f.A)
-	must(t, f.Edit(ctx, f.A.ID, accounts.NewUser{Name: "Annie", DiscordID: f.A.DiscordID}))
+	must(t, f.Rename(ctx, f.A.ID, "Annie"))
 	want(t, "renamed", caller(f, a.Access), "Annie")
-	must(t, f.Edit(ctx, f.A.ID, accounts.NewUser{Name: "Cleo", DiscordID: "1009"}))
-	want(t, "somebody else now", caller(f, a.Access), "ended")
 	boss := f.Login(f.Admin)
 	f.Close()
 	f.Options.AdminDiscordID = "2001"

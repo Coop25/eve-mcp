@@ -426,13 +426,15 @@ func (r *Registry) member(ctx context.Context, id string) (User, error) {
 	return u, nil
 }
 
-// Edit changes how a member is known. Their data stays; their panel sessions
-// end, and their MCP connections if the Discord ID is another.
-func (r *Registry) Edit(ctx context.Context, id string, n NewUser) error {
-	if _, err := r.member(ctx, id); err != nil {
+// Rename changes a member's name and ends their panel sessions. Their Discord
+// account cannot be changed: whoever has it gets their data, and the admin
+// could put in one of their own (SEC-73).
+func (r *Registry) Rename(ctx context.Context, id, name string) error {
+	u, err := r.member(ctx, id)
+	if err != nil {
 		return err
 	}
-	n, err := n.checked()
+	n, err := NewUser{Name: name, DiscordID: u.DiscordID}.checked()
 	if err != nil {
 		return err
 	}

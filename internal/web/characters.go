@@ -177,7 +177,6 @@ func (s *userPages) callback(w http.ResponseWriter, r *http.Request, sp *account
 		return
 	}
 	s.forget(sp.UserID(), id.CharacterID)
-	s.log.Info("character signed in", "character", id.CharacterID, "status", status)
 	s.syncFor(r.Context(), sp, id.CharacterID)
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }

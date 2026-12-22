@@ -94,8 +94,11 @@ func TestAdd_Input(t *testing.T) {
 		if err := f.Add(ctx, u); !errors.As(err, &in) {
 			t.Errorf("add, %s: %v", name, err)
 		}
-		if err := f.Edit(ctx, f.B.ID, u); !errors.As(err, &in) {
-			t.Errorf("edit, %s: %v", name, err)
+		if u.Name == ok.Name {
+			continue
+		}
+		if err := f.Rename(ctx, f.B.ID, u.Name); !errors.As(err, &in) {
+			t.Errorf("rename, %s: %v", name, err)
 		}
 	}
 	if u := f.User("1003"); u.Name != f.B.Name || u.Epoch != 0 {
@@ -108,7 +111,7 @@ func TestAdd_Input(t *testing.T) {
 	if u := f.User("1004"); u.Name != "Carl" || u.Admin {
 		t.Errorf("%+v", u)
 	}
-	for _, err := range []error{f.Edit(ctx, f.Admin.ID, ok), f.Suspend(ctx, f.Admin.ID), f.Remove(ctx, f.Admin.ID)} {
+	for _, err := range []error{f.Rename(ctx, f.Admin.ID, ok.Name), f.Suspend(ctx, f.Admin.ID), f.Remove(ctx, f.Admin.ID)} {
 		if !errors.Is(err, accounts.ErrAdmin) {
 			t.Errorf("done to the admin: %v", err)
 		}

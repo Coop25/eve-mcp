@@ -244,7 +244,7 @@ func TestBackupCheck(t *testing.T) {
 func TestPeople_WhatWasTypedStays(t *testing.T) {
 	f := setup(t)
 	has(t, "add", f.post("/admin/users", "name", "Cleo", "discord_id", "cleo#1").Body.String(), `value="Cleo"`, `value="cleo#1"`, "!manage\" open")
-	has(t, "edit", f.post("/admin/users/"+f.A.ID+"/edit", "name", "Annabel", "discord_id", "x1").Body.String(), `value="Annabel"`, `value="x1"`, `value="Bert"`, "manage\" open")
+	has(t, "edit", f.post("/admin/users/"+f.A.ID+"/edit", "name", strings.Repeat("Annabel", 9)).Body.String(), `value="AnnabelAnnabel`, `value="Bert"`, "manage\" open")
 	has(t, "remove", f.post("/admin/users/"+f.A.ID+"/remove", "confirm", "x").Body.String(), `value="Anna"`, "manage\" open")
 }
 

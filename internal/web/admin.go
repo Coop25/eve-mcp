@@ -17,7 +17,7 @@ type members interface {
 	List(ctx context.Context) ([]accounts.User, error)
 	Get(ctx context.Context, id string) (accounts.User, bool, error)
 	Add(ctx context.Context, n accounts.NewUser) error
-	Edit(ctx context.Context, id string, n accounts.NewUser) error
+	Rename(ctx context.Context, id, name string) error
 	Suspend(ctx context.Context, id string) error
 	Restore(ctx context.Context, id string) error
 	Remove(ctx context.Context, id string) error
@@ -112,7 +112,7 @@ func (s *adminPages) target(w http.ResponseWriter, r *http.Request) (accounts.Us
 
 func (s *adminPages) editUser(w http.ResponseWriter, r *http.Request) {
 	if u, ok := s.target(w, r); ok && s.sensitive(w, r, "user_edited", u.Name) {
-		s.done(w, r, "user_edited", s.users.Edit(r.Context(), u.ID, typedUser(r)), peopleData{Open: u.ID, Typed: typedUser(r)})
+		s.done(w, r, "user_edited", s.users.Rename(r.Context(), u.ID, r.PostFormValue("name")), peopleData{Open: u.ID, Typed: typedUser(r)})
 	}
 }
 

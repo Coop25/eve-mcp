@@ -617,7 +617,7 @@ func TestLog_Redaction(t *testing.T) {
 			t.Errorf("%s in the log", name)
 		}
 	}
-	for _, want := range []string{"listening", "character signed in", "revoked"} {
+	for _, want := range []string{"listening", "sync after panel action failed", "revoked"} {
 		if !strings.Contains(logs.String(), want) {
 			t.Errorf("log lacks %q, so the test drove less than it says:\n%s", want, logs)
 		}

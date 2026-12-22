@@ -173,7 +173,7 @@ func PublicMux(mcpHandler http.Handler, sec Security) http.Handler {
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if !limitRequest(w, r) {
+	if !allowed(w, r) {
 		return
 	}
 
@@ -207,6 +207,10 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case err != nil:
 		broken("check an access token", err)
+		return
+	}
+	// Only now: strangers could fill the memory with bodies.
+	if !readBody(w, r) {
 		return
 	}
 	sp, err := h.Users.Space(r.Context(), u.ID)
@@ -251,8 +255,8 @@ func (h *handler) failed(r *http.Request) {
 	}
 }
 
-// limitRequest applies SEC-15 and leaves the whole body in memory.
-func limitRequest(w http.ResponseWriter, r *http.Request) bool {
+// allowed applies SEC-15 to everything but the body.
+func allowed(w http.ResponseWriter, r *http.Request) bool {
 	if len(r.Header.Values("Origin")) > 0 {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return false
@@ -264,6 +268,12 @@ func limitRequest(w http.ResponseWriter, r *http.Request) bool {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return false
 	}
+	return true
+}
+
+// readBody leaves the whole body in memory. It refuses several calls in one
+// request, which only an old version of MCP had: each writes to the audit log.
+func readBody(w http.ResponseWriter, r *http.Request) bool {
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
 	if err != nil {
 		var tooBig *http.MaxBytesError
@@ -272,6 +282,10 @@ func limitRequest(w http.ResponseWriter, r *http.Request) bool {
 		} else {
 			http.Error(w, "bad request", http.StatusBadRequest)
 		}
+		return false
+	}
+	if bytes.HasPrefix(bytes.TrimLeft(body, " \t\r\n"), []byte("[")) {
+		http.Error(w, "one call at a time", http.StatusBadRequest)
 		return false
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
