@@ -94,3 +94,16 @@ func TestStrings_StringOrArray(t *testing.T) {
 		t.Error("number accepted")
 	}
 }
+
+// A caller hanging up must not turn a forged token into "keys unavailable",
+// which does not count towards the lockout.
+func TestKeys_CancelledCallerStillGetsAVerdict(t *testing.T) {
+	iss := testjwt.New(t, "k1")
+	k := New(iss.Srv.URL, nil, time.Now)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := k.Verify(ctx, iss.TokenWith(map[string]any{"alg": "RS256", "kid": "forged"}, map[string]any{}))
+	if err == nil || errors.Is(err, ErrKeysUnavailable) {
+		t.Errorf("err = %v", err)
+	}
+}

@@ -113,12 +113,33 @@ func Load(getenv func(string) string) (Config, error) {
 	if c.EVECallbackURL != "" {
 		if err := checkCallback(c.EVECallbackURL, c.PanelHost); err != nil {
 			errs = append(errs, err)
+		} else {
+			_, c.PanelHost, _ = strings.Cut(c.PanelOrigin(), "://")
 		}
 	}
 	if err := errors.Join(errs...); err != nil {
 		return Config{}, err
 	}
 	return c, nil
+}
+
+// PanelOrigin is the panel's origin, that of EVE_CALLBACK_URL, written as
+// browsers do.
+func (c Config) PanelOrigin() string {
+	u, err := url.Parse(c.EVECallbackURL)
+	if err != nil {
+		return ""
+	}
+	return u.Scheme + "://" + browserHost(u.Scheme, u.Host)
+}
+
+// browserHost lowers a host's case and drops the scheme's default port.
+func browserHost(scheme, host string) string {
+	port := ":443"
+	if scheme == "http" {
+		port = ":80"
+	}
+	return strings.TrimSuffix(strings.ToLower(host), port)
 }
 
 func checkCallback(raw, panelHost string) error {
@@ -132,7 +153,7 @@ func checkCallback(raw, panelHost string) error {
 	if u.Path != "/callback" {
 		return errors.New("EVE_CALLBACK_URL must have the path /callback")
 	}
-	if panelHost != "" && !strings.EqualFold(u.Host, panelHost) {
+	if panelHost != "" && browserHost(u.Scheme, u.Host) != browserHost(u.Scheme, panelHost) {
 		return fmt.Errorf("EVE_CALLBACK_URL host %q must equal PANEL_HOST %q", u.Host, panelHost)
 	}
 	return nil

@@ -18,6 +18,8 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/sync/singleflight"
+
 	"github.com/Coop25/eve-mcp/internal/config"
 )
 
@@ -38,7 +40,9 @@ type Keys struct {
 	http *http.Client
 	now  func() time.Time
 
-	mu      sync.Mutex
+	fetches singleflight.Group
+
+	mu      sync.Mutex // guards the cache; not held while fetching
 	keys    map[string]*rsa.PublicKey
 	fetched time.Time
 }
@@ -91,22 +95,39 @@ func (k *Keys) Verify(ctx context.Context, token string) ([]byte, error) {
 // key returns the public key kid, fetching the JWKS when the cache is stale
 // or does not have it.
 func (k *Keys) key(ctx context.Context, kid string) (*rsa.PublicKey, error) {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	if k.keys != nil && k.now().Sub(k.fetched) < cacheFor {
-		if key := k.keys[kid]; key != nil {
-			return key, nil
-		}
+	if key := k.cached(kid); key != nil {
+		return key, nil
 	}
-	keys, err := k.fetch(ctx)
+	// Detached from the caller: hanging up must not turn a forged token into
+	// "keys unavailable", which is not held against anyone.
+	v, err, _ := k.fetches.Do("", func() (any, error) {
+		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), fetchTimeout)
+		defer cancel()
+		keys, err := k.fetch(fctx)
+		if err != nil {
+			return nil, err
+		}
+		k.mu.Lock()
+		defer k.mu.Unlock()
+		k.keys, k.fetched = keys, k.now()
+		return keys, nil
+	})
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrKeysUnavailable, err)
 	}
-	k.keys, k.fetched = keys, k.now()
-	if key := keys[kid]; key != nil {
+	if key := v.(map[string]*rsa.PublicKey)[kid]; key != nil {
 		return key, nil
 	}
 	return nil, errors.New("jwt: unknown key ID")
+}
+
+func (k *Keys) cached(kid string) *rsa.PublicKey {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.now().Sub(k.fetched) >= cacheFor {
+		return nil
+	}
+	return k.keys[kid]
 }
 
 func (k *Keys) fetch(ctx context.Context) (map[string]*rsa.PublicKey, error) {

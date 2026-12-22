@@ -239,3 +239,62 @@ func TestLog_Redaction(t *testing.T) {
 		}
 	}
 }
+
+// Lockout alert (SEC-14) and audit retention (SEC-16) as wired up by serve.
+func TestServe_LockoutAlertAndPrune(t *testing.T) {
+	e := env(t)
+	alerts := &syncBuffer{}
+	hook := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { _, _ = io.Copy(alerts, r.Body) }))
+	defer hook.Close()
+	e["ALERT_DISCORD_WEBHOOK"] = hook.URL
+	st, err := store.Open(filepath.Join(e["DATA_DIR"], "eve-mcp.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	for tool, age := range map[string]time.Duration{"old": 91, "recent": 89} {
+		if err := st.AddAudit(ctx, store.AuditEntry{At: time.Now().Add(-age * 24 * time.Hour), Tool: tool, Outcome: "ok"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	addrs, done := make(chan string, 1), make(chan error, 1)
+	go func() {
+		done <- run(ctx, func(k string) string { return e[k] }, func(_, public string) { addrs <- public })
+	}()
+	var public string
+	select {
+	case public = <-addrs:
+	case err := <-done:
+		t.Fatal(err)
+	}
+	for range 5 {
+		do(t, "POST", public, "/mcp", "eve-mcp.test", "{}")
+	}
+	if r, _ := do(t, "POST", public, "/mcp", "eve-mcp.test", "{}"); r.StatusCode != 503 {
+		t.Errorf("sixth call: %d", r.StatusCode)
+	}
+	pruned := func() bool {
+		rows, err := st.RecentAudit(ctx, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tools := ""
+		for _, r := range rows {
+			tools += r.Tool + " "
+		}
+		return strings.Contains(tools, "recent") && !strings.Contains(tools, "old")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for !strings.Contains(alerts.String(), "lockout_started") || !pruned() {
+		if time.Now().After(deadline) {
+			t.Fatalf("alerts %q, pruned %v", alerts, pruned())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}

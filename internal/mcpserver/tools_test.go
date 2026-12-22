@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -101,7 +102,7 @@ type caller struct {
 
 func setup(t *testing.T) *caller {
 	c := &caller{t: t, st: newStore(t), f: &fakeFresher{}}
-	c.cs = connect(t, NewServer(c.st, c.f, func() time.Time { return t0 }, false, nil))
+	c.cs = connect(t, buildServer((&deps{st: c.st, fresh: c.f, now: func() time.Time { return t0 }}).tools(), false, false))
 	return c
 }
 
@@ -400,7 +401,62 @@ func TestPublic_ToolSet(t *testing.T) {
 			}
 		}
 	}
-	if got := toolNames(t, connect(t, NewServer(st, &fakeFresher{}, time.Now, true, nil))); !slices.Equal(got, public) {
-		t.Errorf("NewServer(public) has %v", got)
+}
+
+// Every name in every tool's output and error text is sanitized (SEC-21).
+func TestToolOutput_Sanitized(t *testing.T) {
+	c := setup(t)
+	const evil = "Bad\u202e\u200b\x1b"
+	must(t, c.st.ReplaceRefData(ctx, "b", []store.RefType{
+		{ID: 1, Name: evil + "Skill", GroupName: evil + "Group", CategoryID: 16},
+		{ID: 2, Name: "Ship", RequiredSkills: map[int32]int{1: 5}},
+	}, []store.RefSkill{{ID: 1, PrimaryAttr: 167, SecondaryAttr: 168, Rank: 1}}))
+	seedChar(t, c.st, 1, evil+"Pilot", store.SkillRow{SkillID: 1, TrainedLevel: 1, ActiveLevel: 1, SP: 250})
+	must(t, c.st.ReplaceQueue(ctx, 1, []store.QueueEntry{{SkillID: 1, FinishedLevel: 2}}, t0))
+	must(t, c.st.SetAccountLabel(ctx, 1, evil+"Label"))
+	must(t, c.st.SetAffiliation(ctx, 1, 1, 2, evil+"Corp", evil+"Alliance"))
+	seen := ""
+	for _, call := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{"list_characters", nil}, {"get_skills", nil}, {"get_skill_queue", nil}, {"can_fly", map[string]any{"target": "Ship"}},
+		{"can_fly", map[string]any{"target": "[Ship, x]\n" + evil + "Item"}}, {"get_skills", map[string]any{"character": evil + "Nobody"}},
+	} {
+		out, e := c.call(call.tool, call.args)
+		b := fmt.Sprint(out) + e
+		if strings.ContainsAny(b, "\u202e\u200b\x1b") {
+			t.Errorf("%s %v: %q", call.tool, call.args, b)
+		}
+		seen += b
+	}
+	for _, want := range []string{"BadSkill", "BadGroup", "BadPilot", "BadLabel", "BadCorp", "BadAlliance", "BadItem", "BadNobody"} {
+		if !strings.Contains(seen, want) {
+			t.Errorf("%s never appeared, so nothing was checked", want)
+		}
+	}
+}
+
+func TestToolErrors_HideInternals(t *testing.T) {
+	c := setup(t)
+	seedChar(t, c.st, 1, "Zed")
+	_ = c.st.Close()
+	for tool, args := range map[string]map[string]any{"list_characters": nil, "get_skills": nil, "get_skill_queue": nil, "can_fly": {"target": "Guardian"}} {
+		if _, e := c.call(tool, args); e != "internal error" {
+			t.Errorf("%s: error text %q", tool, e)
+		}
+	}
+}
+
+func TestCanFly_UnknownItemsCapped(t *testing.T) {
+	c := setup(t)
+	seedRef(t, c.st)
+	fit := "[Guardian, x]\n"
+	for i := range maxUnknownItems + 7 {
+		fit += fmt.Sprintf("No Such Module %d\n", i)
+	}
+	out, e := c.call("can_fly", map[string]any{"target": fit})
+	if got, _ := out["unknown_items"].([]any); e != "" || len(got) != maxUnknownItems || out["unknown_omitted"] != float64(7) {
+		t.Errorf("%d unknown items, omitted %v, %s", len(got), out["unknown_omitted"], e)
 	}
 }

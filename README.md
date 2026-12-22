@@ -52,7 +52,8 @@ Never create a record for `eve.<domain>` in Cloudflare, and never forward ports 
 
 ### 3. Cloudflare
 
-1. **API token** for Caddy's certificate: Zone > DNS > Edit, on this zone only.
+1. **API token** for Caddy's certificate: Zone > Zone > Read and Zone > DNS > Edit, on
+   this zone only.
 2. **Service token** (Zero Trust > Access > Service credentials). Keep the client ID
    and secret; the secret is shown once.
 3. **Access application**, self-hosted, on `eve-mcp.<domain>`, with exactly one
@@ -85,7 +86,8 @@ Put an offline copy of `EVE_MCP_SECRET_KEY` in the password manager. Then open
       Cloudflare. The WAF rule is on.
 - [ ] SEC-32: `docker inspect -f '{{.Config.User}} {{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}} {{.HostConfig.PidsLimit}} {{.HostConfig.Memory}}' eve-mcp-app-1`
       prints `65532:65532 true [ALL] [no-new-privileges:true] 128 536870912`.
-- [ ] `ss -ltnp` on the home server shows 8090 and 8091 on 127.0.0.1 only.
+- [ ] `sudo ss -ltnp` on the home server shows 8090, 8091 and 20241 (cloudflared metrics)
+      on 127.0.0.1 only. Of these containers only Caddy listens beyond loopback.
 
 ### Accounts (SEC-60, SEC-61)
 
@@ -129,8 +131,19 @@ as root:
 15 4 * * * root BACKUP_AGE_RECIPIENT=age1... /opt/eve-mcp/scripts/backup.sh
 ```
 
-To restore: `age -d -i key.txt -o eve-mcp.db <file>.age`, put it in the data volume
-owned by 65532, and start with the same `EVE_MCP_SECRET_KEY`.
+To restore, on the home server as root, from the repository root:
+
+```sh
+age -d -i key.txt -o eve-mcp.db <file>.age
+docker compose --env-file .env -f deploy/compose.yml stop app
+dir=$(docker volume inspect -f '{{.Mountpoint}}' eve-mcp_eve-mcp-data)
+rm -f "$dir"/eve-mcp.db-wal "$dir"/eve-mcp.db-shm   # they belong to the old database
+install -o 65532 -g 65532 -m 600 eve-mcp.db "$dir/eve-mcp.db" && rm eve-mcp.db
+docker compose --env-file .env -f deploy/compose.yml start app
+```
+
+`EVE_MCP_SECRET_KEY` must be the one the backup was made with. Take the private key
+off the server again afterwards.
 
 If something leaked, follow
 [section 10 of the architecture](docs/security/security-architecture.md#10-if-something-leaks).

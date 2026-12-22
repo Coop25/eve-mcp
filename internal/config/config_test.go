@@ -137,3 +137,27 @@ func TestLoad_TeamDomainIsAHostname(t *testing.T) {
 		}
 	}
 }
+
+// Browsers send Host and Origin in lower case and without a default port.
+func TestLoad_PanelHostWithoutDefaultPort(t *testing.T) {
+	c, err := load("EVE_CALLBACK_URL", "https://eve.example.com:443/callback", "PANEL_HOST", "Eve.example.com:443")
+	if err != nil || c.PanelHost != "eve.example.com" {
+		t.Errorf("PanelHost %q, %v", c.PanelHost, err)
+	}
+	if _, err := load("EVE_CALLBACK_URL", "https://eve.example.com:443/callback"); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestPanelOrigin(t *testing.T) {
+	for callback, want := range map[string]string{
+		"https://eve.example.com/callback":     "https://eve.example.com",
+		"https://EVE.Example.com/callback":     "https://eve.example.com",
+		"https://eve.example.com:443/callback": "https://eve.example.com",
+		"http://localhost:8090/callback":       "http://localhost:8090",
+	} {
+		if got := (Config{EVECallbackURL: callback}).PanelOrigin(); got != want {
+			t.Errorf("%s: %q, want %q", callback, got, want)
+		}
+	}
+}

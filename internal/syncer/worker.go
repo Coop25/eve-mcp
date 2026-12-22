@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Coop25/eve-mcp/internal/esi"
+	"github.com/Coop25/eve-mcp/internal/sso"
 	"github.com/Coop25/eve-mcp/internal/store"
 	"github.com/Coop25/eve-mcp/internal/tokens"
 )
@@ -51,12 +52,12 @@ type Worker struct {
 	wg    sync.WaitGroup
 
 	mu    sync.Mutex
-	locks map[key]*sync.Mutex
+	locks map[key]chan struct{} // a pair is locked while its channel is full
 }
 
 // New builds a Worker.
 func New(st *store.Store, c *esi.Client, tok TokenSource, now func() time.Time, logf func(string, ...any)) *Worker {
-	return &Worker{st: st, esi: c, tok: tok, now: now, logf: logf, slots: make(chan struct{}, maxInFlight), locks: map[key]*sync.Mutex{}}
+	return &Worker{st: st, esi: c, tok: tok, now: now, logf: logf, slots: make(chan struct{}, maxInFlight), locks: map[key]chan struct{}{}}
 }
 
 // Run syncs whatever is due every second until ctx ends.
@@ -97,17 +98,19 @@ func (w *Worker) tick(ctx context.Context) {
 				continue
 			}
 			lock := w.lock(c.ID, ep.Name)
-			if !lock.TryLock() {
+			select {
+			case lock <- struct{}{}:
+			default:
 				continue // already being fetched
 			}
 			select {
 			case w.slots <- struct{}{}:
 			case <-ctx.Done():
-				lock.Unlock()
+				<-lock
 				return
 			}
 			w.wg.Go(func() {
-				defer func() { <-w.slots; lock.Unlock() }()
+				defer func() { <-w.slots; <-lock }()
 				w.logFailure(ctx, c.ID, ep, w.fetchLocked(ctx, c.ID, ep))
 			})
 		}
@@ -170,13 +173,13 @@ func (w *Worker) EnsureFresh(ctx context.Context, charID int64, endpoint string)
 	return w.fetch(ctx, charID, Milestone1[i])
 }
 
-func (w *Worker) lock(charID int64, endpoint string) *sync.Mutex {
+func (w *Worker) lock(charID int64, endpoint string) chan struct{} {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	k := key{charID, endpoint}
 	l := w.locks[k]
 	if l == nil {
-		l = new(sync.Mutex)
+		l = make(chan struct{}, 1)
 		w.locks[k] = l
 	}
 	return l
@@ -184,8 +187,12 @@ func (w *Worker) lock(charID int64, endpoint string) *sync.Mutex {
 
 func (w *Worker) fetch(ctx context.Context, charID int64, ep Endpoint) error {
 	l := w.lock(charID, ep.Name)
-	l.Lock()
-	defer l.Unlock()
+	select {
+	case l <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { <-l }()
 	return w.fetchLocked(ctx, charID, ep)
 }
 
@@ -204,7 +211,7 @@ func (w *Worker) fetchLocked(ctx context.Context, charID int64, ep Endpoint) err
 	}
 	st.CharacterID, st.Endpoint = charID, ep.Name
 
-	meta, err := w.request(ctx, charID, ep, st.ETag)
+	meta, grant, err := w.request(ctx, charID, ep, st.ETag)
 	now := w.now()
 	switch {
 	case err == nil:
@@ -215,15 +222,9 @@ func (w *Worker) fetchLocked(ctx context.Context, charID int64, ep Endpoint) err
 		if earliest := now.Add(minInterval); st.ExpiresAt.Before(earliest) {
 			st.ExpiresAt = earliest
 		}
-		return w.st.PutSyncState(ctx, st)
-	case errors.Is(err, tokens.ErrRevoked), ctx.Err() != nil:
+		return errors.Join(w.st.PutSyncState(ctx, st), w.clearMissingScopes(ctx, charID, ep))
+	case errors.Is(err, tokens.ErrRevoked), errors.Is(err, ErrPaused), ctx.Err() != nil:
 		return err // not ESI's failure: nothing to back off from
-	}
-	var se *esi.StatusError
-	if errors.As(err, &se) && se.Status == http.StatusForbidden && ep.Scope != "" {
-		if err := w.st.SetTokenStatus(ctx, charID, store.TokenMissingScopes); err != nil {
-			return err
-		}
 	}
 	st.Failures++
 	st.ExpiresAt = now.Add(min(backoffBase<<min(st.Failures-1, 10), backoffMax))
@@ -231,22 +232,60 @@ func (w *Worker) fetchLocked(ctx context.Context, charID int64, ep Endpoint) err
 	if len(st.LastError) > maxErrorText {
 		st.LastError = st.LastError[:maxErrorText]
 	}
-	return errors.Join(err, w.st.PutSyncState(ctx, st))
+	err = errors.Join(err, w.st.PutSyncState(ctx, st))
+	var se *esi.StatusError
+	if errors.As(err, &se) && se.Status == http.StatusForbidden && ep.Scope != "" {
+		err = errors.Join(err, w.st.ChangeTokenStatus(ctx, charID, grant, store.TokenOK, store.TokenMissingScopes))
+	}
+	return err
 }
 
-// request calls ESI and stores the data of a changed response.
-func (w *Worker) request(ctx context.Context, charID int64, ep Endpoint, etag string) (esi.Meta, error) {
-	token := ""
-	if ep.Scope != "" {
-		var err error
-		if token, err = w.tok.AccessToken(ctx, charID); err != nil {
-			return esi.Meta{}, err
+// clearMissingScopes undoes what an earlier 403 did, once every scope is
+// granted and ESI no longer refuses any endpoint that needs one.
+func (w *Worker) clearMissingScopes(ctx context.Context, charID int64, ep Endpoint) error {
+	if ep.Scope == "" {
+		return nil
+	}
+	c, err := w.st.GetCharacter(ctx, charID)
+	if err != nil || c.TokenStatus != store.TokenMissingScopes {
+		return err
+	}
+	for _, s := range sso.Scopes {
+		if !slices.Contains(c.Scopes, s) {
+			return nil
 		}
 	}
-	v := ep.New()
-	meta, err := w.esi.GetAuthed(ctx, ep.Path(charID), token, etag, v)
-	if err != nil || meta.NotModified {
-		return meta, err
+	states, err := w.st.ListSyncState(ctx, charID)
+	if err != nil {
+		return err
 	}
-	return meta, ep.Apply(ctx, w, charID, v, w.now())
+	refused := (&esi.StatusError{Status: http.StatusForbidden}).Error()
+	for _, e := range Milestone1 {
+		if e.Scope != "" && slices.ContainsFunc(states, func(s store.SyncState) bool { return s.Endpoint == e.Name && s.LastError == refused }) {
+			return nil
+		}
+	}
+	return w.st.ChangeTokenStatus(ctx, charID, c.RefreshTokenEnc, store.TokenMissingScopes, store.TokenOK)
+}
+
+// request calls ESI and stores the data of a changed response. grant is the
+// sealed refresh token behind the access token it used.
+func (w *Worker) request(ctx context.Context, charID int64, ep Endpoint, etag string) (meta esi.Meta, grant []byte, err error) {
+	token := ""
+	if ep.Scope != "" {
+		if token, err = w.tok.AccessToken(ctx, charID); err != nil {
+			return meta, nil, err
+		}
+		c, err := w.st.GetCharacter(ctx, charID) // after AccessToken, which may have rotated it
+		if err != nil {
+			return meta, nil, err
+		}
+		grant = c.RefreshTokenEnc
+	}
+	v := ep.New()
+	meta, err = w.esi.GetAuthed(ctx, ep.Path(charID), token, etag, v)
+	if err != nil || meta.NotModified {
+		return meta, grant, err
+	}
+	return meta, grant, ep.Apply(ctx, w, charID, v, w.now())
 }

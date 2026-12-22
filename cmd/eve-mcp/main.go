@@ -11,7 +11,6 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
-	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -108,19 +107,15 @@ func serve(ctx context.Context, cfg config.Config, o options) error {
 	}
 	worker := syncer.New(st, esi.NewClient(o.esiBase, config.UserAgent(), nil), source, time.Now, logf)
 
-	callback, err := url.Parse(cfg.EVECallbackURL)
-	if err != nil {
-		return errors.New("EVE_CALLBACK_URL is not a valid URL")
-	}
 	panel := web.NewServer(web.Deps{
 		Store: st, Box: box, SSO: eve, Audit: audit, Lockout: lockout, Alerts: alerts, Log: log, Now: time.Now,
 		Guard:  netguard.New(cfg.AllowedIPs, cfg.TrustedProxies, logf),
 		Forget: source.Forget, SyncNow: worker.SyncNow,
-		PanelHost: cfg.PanelHost, PublicURL: callback.Scheme + "://" + callback.Host, PublicMCPURL: cfg.PublicMCPURL,
-		MCP: mcpserver.Handler(st, mcpserver.NewServer(st, worker, time.Now, false, log),
+		PanelHost: cfg.PanelHost, PublicURL: cfg.PanelOrigin(), PublicMCPURL: cfg.PublicMCPURL,
+		MCP: mcpserver.Handler(st, worker,
 			mcpserver.Security{Audit: audit, Log: log, Now: time.Now}, security.ListenerPanel),
 	})
-	public := mcpserver.PublicMux(mcpserver.Handler(st, mcpserver.NewServer(st, worker, time.Now, true, log),
+	public := mcpserver.PublicMux(mcpserver.Handler(st, worker,
 		mcpserver.Security{Access: security.NewAccessVerifier(cfg.CFAccessTeamDomain, cfg.CFAccessAUD, cfg.CFAccessClientID, nil, time.Now),
 			Lockout: lockout, Audit: audit, Log: log, Now: time.Now}, security.ListenerPublic), lockout)
 

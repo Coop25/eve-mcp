@@ -40,6 +40,7 @@ type fixture struct {
 	expires time.Duration // Expires header relative to now
 	reqs    []*http.Request
 	delay   time.Duration
+	header  map[string]string // extra response headers
 }
 
 func (f *fixture) clock() time.Time { f.mu.Lock(); defer f.mu.Unlock(); return f.now }
@@ -62,6 +63,9 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	f.reqs = append(f.reqs, r)
 	status, expires, delay := f.status, f.now.Add(f.expires), f.delay
+	for k, v := range f.header {
+		w.Header().Set(k, v)
+	}
 	f.mu.Unlock()
 	time.Sleep(delay)
 	w.Header().Set("Expires", expires.Format(http.TimeFormat))
@@ -241,7 +245,7 @@ func TestWorker_403MarksMissingScopes(t *testing.T) {
 
 func TestWorker_SkipsRevokedCharacter(t *testing.T) {
 	f := setup(t)
-	if err := f.st.SetTokenStatus(ctx, 7, store.TokenRevoked); err != nil {
+	if err := f.st.ChangeTokenStatus(ctx, 7, []byte{1}, store.TokenOK, store.TokenRevoked); err != nil {
 		t.Fatal(err)
 	}
 	f.tick()
@@ -344,5 +348,96 @@ func TestWorker_RunStopsOnCancel(t *testing.T) {
 	}
 	if f.requests("/characters/7/skills/") == 0 {
 		t.Error("Run never synced")
+	}
+}
+
+// A reader's time budget also covers waiting for a fetch someone else started.
+func TestWorker_ReaderBudgetCoversWaitingForTheLock(t *testing.T) {
+	f := setup(t)
+	f.delay = 3 * time.Second
+	started := make(chan struct{})
+	go func() { close(started); _ = f.w.EnsureFresh(ctx, 7, "skills") }()
+	<-started
+	for f.requests("/characters/7/skills/") == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	short, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	err := f.w.EnsureFresh(short, 7, "skills")
+	if waited := time.Since(start); !errors.Is(err, context.DeadlineExceeded) || waited > time.Second {
+		t.Errorf("waited %v, err %v", waited, err)
+	}
+}
+
+// The affiliation sync makes two calls; a pause caused by the first must not
+// make the second sleep through it.
+func TestWorker_PauseBetweenAffiliationCalls(t *testing.T) {
+	f := setup(t)
+	f.header = map[string]string{"X-ESI-Error-Limit-Remain": "2", "X-ESI-Error-Limit-Reset": "5"}
+	start := time.Now()
+	if err := f.w.EnsureFresh(ctx, 7, "affiliation"); !errors.Is(err, ErrPaused) || time.Since(start) > 2*time.Second {
+		t.Errorf("err %v after %v", err, time.Since(start))
+	}
+	if s, _, _ := f.st.GetSyncState(ctx, 7, "affiliation"); s.Failures != 0 {
+		t.Errorf("a pause counted as a failure: %+v", s)
+	}
+}
+
+func TestWorker_MissingScopesClearsWhenESIAcceptsAgain(t *testing.T) {
+	f := setup(t)
+	f.status = 403
+	_ = f.w.EnsureFresh(ctx, 7, "skills")
+	_ = f.w.EnsureFresh(ctx, 7, "attributes")
+	f.status = 0
+	_ = f.w.EnsureFresh(ctx, 7, "skillqueue")
+	if f.status7() != store.TokenMissingScopes {
+		t.Fatalf("another endpoint's success cleared the status: %q", f.status7())
+	}
+	f.advance(time.Minute)
+	_ = f.w.EnsureFresh(ctx, 7, "skills")
+	if f.status7() != store.TokenMissingScopes {
+		t.Fatal("cleared while attributes is still refused")
+	}
+	_ = f.w.EnsureFresh(ctx, 7, "attributes")
+	if f.status7() != store.TokenOK {
+		t.Errorf("status %q after every endpoint works again", f.status7())
+	}
+}
+
+func TestWorker_MissingScopesStaysWhenAScopeWasNotGranted(t *testing.T) {
+	f := setup(t)
+	c := store.Character{ID: 7, Name: "Zed", Scopes: sso.Scopes[:15], TokenStatus: store.TokenMissingScopes, RefreshTokenEnc: []byte{1}}
+	if err := f.st.UpsertCharacter(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	f.status = 403
+	_ = f.w.EnsureFresh(ctx, 7, "skills")
+	f.status = 0
+	f.advance(time.Minute)
+	_ = f.w.EnsureFresh(ctx, 7, "skills")
+	if f.status7() != store.TokenMissingScopes {
+		t.Errorf("status %q", f.status7())
+	}
+}
+
+// A 403 for the old token must not mark a character authorized again since.
+func TestWorker_Stale403DoesNotOverwriteReauth(t *testing.T) {
+	for _, status := range []string{store.TokenOK, store.TokenRevoked} {
+		f := setup(t)
+		f.status, f.delay = 403, 200*time.Millisecond
+		done := make(chan struct{})
+		go func() { defer close(done); _ = f.w.EnsureFresh(ctx, 7, "skills") }()
+		for f.requests("/characters/7/skills/") == 0 {
+			time.Sleep(time.Millisecond)
+		}
+		c := store.Character{ID: 7, Name: "Zed", Scopes: sso.Scopes, TokenStatus: status, RefreshTokenEnc: []byte{2}}
+		if err := f.st.UpsertCharacter(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+		<-done
+		if f.status7() != status {
+			t.Errorf("status %q, want %q", f.status7(), status)
+		}
 	}
 }

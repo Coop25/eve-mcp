@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -49,18 +50,8 @@ const (
 	Location          // like LANOnly, unless the public_location setting is on
 )
 
-// NewServer builds the MCP server of one listener: every tool, or with public
-// only those the public listener may offer. The public_location setting is
-// read here, once.
-func NewServer(st *store.Store, f Fresher, now func() time.Time, public bool, log *slog.Logger) *mcp.Server {
-	location := false
-	if v, ok, err := st.GetSetting(context.Background(), publicLocationSetting); err == nil && ok {
-		location = v == "true"
-	}
-	d := &deps{st: st, fresh: f, now: now, log: log}
-	return buildServer(d.tools(), public, location)
-}
-
+// buildServer offers every tool, or with public only those the public
+// listener may offer.
 func buildServer(tools []tool, public, location bool) *mcp.Server {
 	srv := mcp.NewServer(&mcp.Implementation{Name: "eve-mcp", Version: config.Version}, nil)
 	srv.AddReceivingMiddleware(recordCalls)
@@ -86,16 +77,33 @@ type handler struct {
 	st       *store.Store
 	mcp      http.Handler
 	listener string
+	timeout  time.Duration
 }
 
-// Handler serves srv at /mcp. In order: lockout (SEC-13), request limits
-// (SEC-15), Access JWT on the public listener (SEC-10), bearer token
-// (SEC-11), the call itself, audit log (SEC-16).
-func Handler(st *store.Store, srv *mcp.Server, sec Security, listener string) http.Handler {
-	if listener == security.ListenerPublic && (sec.Access == nil || sec.Lockout == nil) {
-		panic("mcpserver: the public listener needs Access verification and a lockout")
+// Handler serves the tools of one listener at /mcp. In order: lockout
+// (SEC-13), request limits (SEC-15), Access JWT on the public listener
+// (SEC-10), bearer token (SEC-11), the call itself, audit log (SEC-16). The
+// public_location setting is read here, once.
+func Handler(st *store.Store, f Fresher, sec Security, listener string) http.Handler {
+	location := false
+	if v, ok, err := st.GetSetting(context.Background(), publicLocationSetting); err == nil && ok {
+		location = v == "true"
 	}
-	return &handler{Security: sec, st: st, listener: listener,
+	d := &deps{st: st, fresh: f, now: sec.Now, log: sec.Log}
+	return newHandler(st, d.tools(), location, sec, listener)
+}
+
+// newHandler offers LAN-only tools on the panel listener and nowhere else
+// (SEC-20): the listener that decides the checks also decides the tools.
+func newHandler(st *store.Store, tools []tool, location bool, sec Security, listener string) *handler {
+	switch {
+	case listener == security.ListenerPublic && sec.Access != nil && sec.Lockout != nil:
+	case listener == security.ListenerPanel && sec.Access == nil && sec.Lockout == nil:
+	default:
+		panic("mcpserver: Access verification and the lockout belong to the public listener, and to it alone")
+	}
+	srv := buildServer(tools, listener != security.ListenerPanel, location)
+	return &handler{Security: sec, st: st, listener: listener, timeout: callTimeout,
 		mcp: mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, &mcp.StreamableHTTPOptions{
 			// No sessions: every request stands on its own credentials.
 			Stateless:    true,
@@ -160,7 +168,8 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if ok, err := h.bearerOK(r); err != nil {
 		h.Log.Error("read MCP bearer", "err", err)
-		http.Error(w, "internal error", http.StatusInternalServerError)
+		entry.Outcome = "error"
+		h.deny(w, r, entry, http.StatusInternalServerError)
 		return
 	} else if !ok {
 		if h.Lockout != nil {
@@ -248,15 +257,29 @@ func (h *handler) deny(w http.ResponseWriter, r *http.Request, e security.AuditE
 // serve runs an authenticated request. The response is held back until its
 // audit entries are stored; without them the caller gets no data.
 func (h *handler) serve(w http.ResponseWriter, r *http.Request, e security.AuditEntry) {
-	ctx, cancel := context.WithTimeout(r.Context(), callTimeout)
+	ctx, cancel := context.WithTimeout(r.Context(), h.timeout)
 	defer cancel()
 	rec := &recorder{}
 	buf := &bufferedResponse{header: http.Header{}, status: http.StatusOK}
 	h.mcp.ServeHTTP(buf, r.WithContext(context.WithValue(ctx, recorderKey{}, rec)))
 
 	calls := rec.take()
-	if len(calls) == 0 && r.Method == http.MethodPost && buf.status >= 400 {
-		calls = []recordedCall{{outcome: "http_" + strconv.Itoa(buf.status)}}
+	switch {
+	case ctx.Err() != nil:
+		// The SDK answers an abandoned call with an empty 200.
+		buf = &bufferedResponse{header: http.Header{"Content-Type": {"text/plain; charset=utf-8"}}, status: http.StatusGatewayTimeout}
+		buf.body.WriteString("error: the call took too long; try again\n")
+		if len(calls) == 0 {
+			calls = []recordedCall{{}}
+		}
+		for i := range calls {
+			calls[i].outcome = "timeout"
+		}
+	case len(calls) == 0 && r.Method == http.MethodPost && buf.status != http.StatusAccepted: // 202 answers a notification
+		calls = []recordedCall{{outcome: "rejected"}}
+		if buf.status >= 400 {
+			calls[0].outcome = "http_" + strconv.Itoa(buf.status)
+		}
 	}
 	for _, c := range calls {
 		e.Tool, e.Args, e.Outcome, e.ResponseBytes = c.tool, c.args, c.outcome, buf.body.Len()
@@ -310,34 +333,50 @@ type recorderKey struct{}
 func (r *recorder) take() []recordedCall {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.calls
+	return slices.Clone(r.calls)
+}
+
+func (r *recorder) start(c recordedCall) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls = append(r.calls, c)
+	return len(r.calls) - 1
+}
+
+func (r *recorder) finish(i int, outcome string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls[i].outcome = outcome
 }
 
 func recordCalls(next mcp.MethodHandler) mcp.MethodHandler {
 	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+		handle := next
 		if method == "subscriptions/listen" {
 			// Nothing here ever changes under a client, and responses are
 			// not streamed.
-			return nil, errors.New("subscriptions are not supported")
+			handle = func(context.Context, string, mcp.Request) (mcp.Result, error) {
+				return nil, errors.New("subscriptions are not supported")
+			}
 		}
-		res, err := next(ctx, method, req)
 		rec, ok := ctx.Value(recorderKey{}).(*recorder)
 		if !ok || strings.HasPrefix(method, "notifications/") {
-			return res, err
+			return handle(ctx, method, req)
 		}
-		c := recordedCall{tool: "(" + method + ")", outcome: "ok"}
+		c := recordedCall{tool: "(" + method + ")", outcome: "unfinished"}
 		if call, ok := req.(*mcp.CallToolRequest); ok && call.Params != nil {
 			c.tool, c.args = security.Sanitize(call.Params.Name), string(call.Params.Arguments)
 		}
+		i := rec.start(c)
+		res, err := handle(ctx, method, req)
+		outcome := "ok"
 		if r, ok := res.(*mcp.CallToolResult); ok && r != nil && r.IsError {
-			c.outcome = "tool_error"
+			outcome = "tool_error"
 		}
 		if err != nil {
-			c.outcome = "error"
+			outcome = "error"
 		}
-		rec.mu.Lock()
-		rec.calls = append(rec.calls, c)
-		rec.mu.Unlock()
+		rec.finish(i, outcome)
 		return res, err
 	}
 }

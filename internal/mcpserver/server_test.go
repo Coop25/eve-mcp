@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"io"
@@ -44,7 +45,7 @@ func (u toIssuer) RoundTrip(r *http.Request) (*http.Response, error) {
 	return http.DefaultTransport.RoundTrip(r)
 }
 
-func newEndpoint(t *testing.T, public bool) *endpoint {
+func newEndpoint(t *testing.T, public bool, extra ...tool) *endpoint {
 	path := filepath.Join(t.TempDir(), "t.db")
 	e := &endpoint{t: t, st: openStore(t, path), dbPath: path, logs: &bytes.Buffer{}, now: t0, token: strings.Repeat("5e", 32)}
 	now := func() time.Time { return e.now }
@@ -62,7 +63,8 @@ func newEndpoint(t *testing.T, public bool) *endpoint {
 		sec.Lockout = e.lockout
 		sec.Access = security.NewAccessVerifier("team.cloudflareaccess.com", "aud", "abc.access", &http.Client{Transport: toIssuer(e.iss.Srv.URL)}, now)
 	}
-	e.h = Handler(e.st, NewServer(e.st, &fakeFresher{}, now, public, log), sec, name)
+	d := &deps{st: e.st, fresh: &fakeFresher{}, now: now, log: log}
+	e.h = newHandler(e.st, append(d.tools(), extra...), false, sec, name)
 	if public {
 		e.h = PublicMux(e.h, e.lockout)
 	}
@@ -386,5 +388,90 @@ func TestHandler_NoLongLivedStreams(t *testing.T) {
 	}
 	if w := e.request("", func(r *http.Request) { r.Method = "GET" }); w.Code != 405 {
 		t.Errorf("GET: %d", w.Code)
+	}
+}
+
+func TestAudit_NothingEscapes(t *testing.T) {
+	e := newEndpoint(t, true)
+	for name, c := range map[string]struct {
+		body string
+		rows int
+	}{
+		"malformed params":     {`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":"x"}`, 1},
+		"unknown method":       {rpc("no/such", map[string]any{}), 1},
+		"subscriptions/listen": {rpc("subscriptions/listen", map[string]any{}), 1},
+		"empty body":           {"", 1},
+		"notification":         {`{"jsonrpc":"2.0","method":"notifications/initialized"}`, 0},
+	} {
+		before := len(e.auditRows())
+		w := e.request(c.body)
+		if rows := e.auditRows(); len(rows)-before != c.rows || (c.rows > 0 && rows[0].Outcome == "ok") {
+			t.Errorf("%s (%d %s): %d rows, latest %+v", name, w.Code, w.Body, len(rows)-before, rows[0])
+		}
+	}
+}
+
+type slowFresher time.Duration
+
+func (s slowFresher) EnsureFresh(context.Context, int64, string) error {
+	time.Sleep(time.Duration(s))
+	return nil
+}
+
+// A call that runs out of time is an error, never an empty success.
+func TestHandler_TimeoutIsAnError(t *testing.T) {
+	for _, version := range []string{"2025-06-18", "2026-07-28"} {
+		e := newEndpoint(t, false)
+		d := &deps{st: e.st, fresh: slowFresher(100 * time.Millisecond), now: time.Now}
+		h := newHandler(e.st, d.tools(), false, Security{Audit: e.audit, Log: security.NewLogger(e.logs, 0), Now: time.Now}, security.ListenerPanel)
+		h.timeout = 50 * time.Millisecond
+		e.h = h
+		body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_characters","arguments":{},"_meta":{"io.modelcontextprotocol/protocolVersion":"` + version +
+			`","io.modelcontextprotocol/clientInfo":{"name":"t","version":"1"},"io.modelcontextprotocol/clientCapabilities":{}}}}`
+		w := e.request(body, header("Mcp-Protocol-Version", version), header("Mcp-Method", "tools/call"), header("Mcp-Name", "list_characters"))
+		row := e.auditRows()[0]
+		if w.Body.Len() == 0 || (w.Code == 200 && !strings.Contains(w.Body.String(), "rror")) || row.Outcome == "ok" {
+			t.Errorf("%s: %d %q, audited %+v", version, w.Code, w.Body, row)
+		}
+	}
+}
+
+// The public listener must refuse LAN-only tools over HTTP, whatever main
+// wires up: the listener's name alone decides.
+func TestHandler_ListenerDecidesToolSet(t *testing.T) {
+	type none struct{}
+	secretTool := newTool("where_is_everyone", "Test.", LANOnly, func(context.Context, none) (map[string]string, error) {
+		return map[string]string{"where": "Jita-4-4"}, nil
+	})
+	for _, public := range []bool{true, false} {
+		e := newEndpoint(t, public, secretTool)
+		listed := strings.Contains(e.request(rpc("tools/list", map[string]any{})).Body.String(), "where_is_everyone")
+		called := strings.Contains(e.request(call("where_is_everyone", map[string]any{})).Body.String(), "Jita-4-4")
+		if listed == public || called == public {
+			t.Errorf("public %v: listed %v, callable %v", public, listed, called)
+		}
+	}
+}
+
+// Checks and tool set go together: neither listener can be built with the
+// other's half.
+func TestHandler_RefusesMixedUpListener(t *testing.T) {
+	pub := newEndpoint(t, true)
+	full := Security{Access: security.NewAccessVerifier("team.cloudflareaccess.com", "aud", "abc.access", nil, nil), Lockout: pub.lockout, Audit: pub.audit, Now: time.Now}
+	for name, build := range map[string]func(){
+		"public checks as panel": func() { Handler(pub.st, &fakeFresher{}, full, security.ListenerPanel) },
+		"public without checks": func() {
+			Handler(pub.st, &fakeFresher{}, Security{Audit: pub.audit, Now: time.Now}, security.ListenerPublic)
+		},
+		"unknown listener": func() { Handler(pub.st, &fakeFresher{}, Security{Audit: pub.audit, Now: time.Now}, "other") },
+	} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("%s: accepted", name)
+				}
+			}()
+			build()
+		}()
 	}
 }

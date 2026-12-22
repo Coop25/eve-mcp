@@ -57,7 +57,9 @@ services:
   cloudflared:
     <<: *hardened
     image: cloudflare/cloudflared:2026.12.2@sha256:1984c699f48667554b8249e4f4953bf3d217ec20a9f6974a3770fb79712087e4
-    command: tunnel --no-autoupdate run
+    # In a container cloudflared serves its metrics on every interface unless told
+    # otherwise, and host networking would put that on the LAN.
+    command: tunnel --no-autoupdate --metrics 127.0.0.1:20241 run
     environment:
       TUNNEL_TOKEN: ${TUNNEL_TOKEN:?}
 

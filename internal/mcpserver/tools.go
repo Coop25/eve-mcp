@@ -18,7 +18,8 @@ import (
 )
 
 const (
-	maxSkillRows = 500
+	maxSkillRows    = 500
+	maxUnknownItems = 50
 	// refreshBudget bounds how long one call waits for ESI before it answers
 	// from what is stored.
 	refreshBudget = 15 * time.Second
@@ -363,6 +364,7 @@ type canFlyResult struct {
 type canFlyOut struct {
 	TargetType   string         `json:"target_type" jsonschema:"ship or fit"`
 	UnknownItems []string       `json:"unknown_items"`
+	UnknownMore  int            `json:"unknown_omitted" jsonschema:"unknown items left out because of the size limit"`
 	Results      []canFlyResult `json:"results"`
 }
 
@@ -404,7 +406,11 @@ func (d *deps) canFly(ctx context.Context, in canFlyIn) (canFlyOut, error) {
 			return out, err
 		}
 		if !ok {
-			out.UnknownItems = append(out.UnknownItems, security.Sanitize(n))
+			if len(out.UnknownItems) < maxUnknownItems {
+				out.UnknownItems = append(out.UnknownItems, security.Sanitize(n))
+			} else {
+				out.UnknownMore++
+			}
 			continue
 		}
 		known++

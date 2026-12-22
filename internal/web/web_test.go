@@ -300,11 +300,15 @@ func TestCharactersPage_Renders(t *testing.T) {
 	f := setup(t)
 	f.addCharacter(7, "Zed <script>")
 	finish := time.Now().Add(3 * time.Hour)
+	c, err := f.st.GetCharacter(ctx, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, err := range []error{
 		f.st.ReplaceSkills(ctx, 7, store.SkillSet{TotalSP: 12345678, UpdatedAt: time.Now()}),
 		f.st.ReplaceQueue(ctx, 7, []store.QueueEntry{{SkillID: 1, FinishedLevel: 5, FinishDate: &finish}}, time.Now()),
 		f.st.SetAffiliation(ctx, 7, 1, 2, "Some Corp", "Some Alliance"),
-		f.st.SetTokenStatus(ctx, 7, store.TokenRevoked),
+		f.st.ChangeTokenStatus(ctx, 7, c.RefreshTokenEnc, store.TokenOK, store.TokenRevoked),
 		f.st.PutSyncState(ctx, store.SyncState{CharacterID: 7, Endpoint: "skillqueue", LastError: "esi: HTTP 503"}),
 	} {
 		if err != nil {

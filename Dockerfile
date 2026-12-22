@@ -1,4 +1,3 @@
-# syntax=docker/dockerfile:1
 # Base images are pinned by digest (SEC-53); Dependabot proposes updates.
 FROM --platform=$BUILDPLATFORM golang:1.26.12@sha256:32e4116251cf38ec753a68834050bf4c973d3fd6678ffc02a0d932d1bcd4b0f3 AS build
 WORKDIR /src

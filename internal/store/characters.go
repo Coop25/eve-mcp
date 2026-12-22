@@ -94,9 +94,12 @@ func (s *Store) DeleteCharacter(ctx context.Context, id int64) error {
 	return s.one(ctx, "DELETE FROM characters WHERE id = ?", id)
 }
 
-// SetTokenStatus sets the token status.
-func (s *Store) SetTokenStatus(ctx context.Context, id int64, status string) error {
-	return s.one(ctx, "UPDATE characters SET token_status = ? WHERE id = ?", status, id)
+// ChangeTokenStatus moves the status from one value to another, only while enc
+// is still the stored sealed token: what was learned about an old grant says
+// nothing about a new one.
+func (s *Store) ChangeTokenStatus(ctx context.Context, id int64, enc []byte, from, to string) error {
+	_, err := s.exec(ctx, "UPDATE characters SET token_status = ? WHERE id = ? AND token_status = ? AND refresh_token = ?", to, id, from, enc)
+	return err
 }
 
 // ReplaceRefreshToken stores the sealed token next only while prev is still

@@ -99,6 +99,9 @@ var Milestone1 = []Endpoint{
 			if c.AllianceID != 0 {
 				ids = append(ids, c.AllianceID)
 			}
+			if w.esi.Paused() { // since the request for v; Names would wait it out
+				return ErrPaused
+			}
 			names, err := w.esi.Names(ctx, ids)
 			if err != nil {
 				return err

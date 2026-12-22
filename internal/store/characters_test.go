@@ -100,7 +100,7 @@ func TestUpsertCharacter_ReauthKeepsLabelAndClearsRevoked(t *testing.T) {
 	addChar(t, s, 7, "Zed")
 	must(t, s.SetAccountLabel(ctx, 7, "Main"))
 	must(t, s.SetAffiliation(ctx, 7, 10, 0, "Corp", ""))
-	must(t, s.SetTokenStatus(ctx, 7, TokenRevoked))
+	must(t, s.ChangeTokenStatus(ctx, 7, []byte{1, 2}, TokenOK, TokenRevoked))
 	_, err := s.db.Exec("INSERT INTO sync_state (character_id, endpoint) VALUES (7, 'skills')")
 	must(t, err)
 	must(t, s.UpsertCharacter(ctx, Character{ID: 7, Name: "Zed II", Scopes: []string{"c"}, TokenStatus: TokenOK, RefreshTokenEnc: []byte{9}, AddedAt: time.Unix(5000, 0)}))
