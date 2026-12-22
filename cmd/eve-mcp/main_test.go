@@ -8,11 +8,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -32,9 +30,10 @@ func env(t *testing.T) map[string]string {
 	_, _ = rand.Read(key)
 	return map[string]string{
 		"EVE_CLIENT_ID": "cid", "EVE_CLIENT_SECRET": "client-s3cret-seed", "EVE_CALLBACK_URL": "https://eve.test/callback",
-		"EVE_MCP_SECRET_KEY": hex.EncodeToString(key), "ALLOWED_IPS": "127.0.0.1", "PANEL_HOST": "eve.test",
+		"EVE_MCP_SECRET_KEY": hex.EncodeToString(key), "PANEL_HOST": "eve.test",
 		"PANEL_LISTEN_ADDR": "127.0.0.1:0", "MCP_LISTEN_ADDR": "127.0.0.1:0",
 		"CF_ACCESS_TEAM_DOMAIN": "team.invalid", "CF_ACCESS_AUD": "aud", "CF_ACCESS_CLIENT_ID": "abc.access",
+		"CF_ACCESS_PANEL_AUD": "panel-aud", "PANEL_EMAIL": "me@example.com",
 		"PUBLIC_MCP_URL": "https://eve-mcp.test/mcp", "DATA_DIR": t.TempDir(), "REFDATA_URL": down.URL,
 	}
 }
@@ -63,13 +62,42 @@ func do(t *testing.T, method, addr, path, host, body string, headers ...string) 
 	return resp, string(b)
 }
 
-func TestRun_TwoListeners(t *testing.T) {
+type toIssuer string
+
+func (u toIssuer) RoundTrip(r *http.Request) (*http.Response, error) {
+	t, _ := url.Parse(string(u))
+	r = r.Clone(r.Context())
+	r.URL.Scheme, r.URL.Host = t.Scheme, t.Host
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+// cloudflare plays the edge: it signs what Access would.
+type cloudflare struct{ *testjwt.Issuer }
+
+func (c cloudflare) client() *http.Client { return &http.Client{Transport: toIssuer(c.Srv.URL)} }
+
+// owner and desktop are the headers of requests Access let through.
+func (c cloudflare) owner() []string {
+	return append(fromUS("203.0.113.9"), "Cf-Access-Jwt-Assertion", c.Token(map[string]any{"iss": "https://team.invalid", "aud": []string{"panel-aud"},
+		"email": "me@example.com", "exp": time.Now().Add(time.Minute).Unix()}))
+}
+func (c cloudflare) desktop() []string {
+	return append(fromUS("203.0.113.9"), "Cf-Access-Jwt-Assertion", c.Token(map[string]any{"iss": "https://team.invalid", "aud": []string{"aud"},
+		"common_name": "abc.access", "exp": time.Now().Add(time.Minute).Unix()}))
+}
+
+func TestServe_TwoListeners(t *testing.T) {
 	e := env(t)
+	cfg, err := config.Load(func(k string) string { return e[k] })
+	if err != nil {
+		t.Fatal(err)
+	}
+	cf := cloudflare{testjwt.New(t, "k")}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	addrs, done := make(chan [2]string, 1), make(chan error, 1)
 	go func() {
-		done <- run(ctx, func(k string) string { return e[k] }, func(panel, public string) { addrs <- [2]string{panel, public} })
+		done <- serve(ctx, cfg, options{logTo: io.Discard, access: cf.client(), ready: func(panel, public string) { addrs <- [2]string{panel, public} }})
 	}()
 	var a [2]string
 	select {
@@ -81,22 +109,29 @@ func TestRun_TwoListeners(t *testing.T) {
 	if panel == public {
 		t.Fatal("one listener")
 	}
-	if r, body := do(t, "GET", panel, "/", "eve.test", ""); r.StatusCode != 200 || !strings.Contains(body, "Add character") {
+	if r, body := do(t, "GET", panel, "/", "eve.test", "", cf.owner()...); r.StatusCode != 200 || !strings.Contains(body, "Add character") {
 		t.Errorf("panel /: %d", r.StatusCode)
 	}
-	if r, _ := do(t, "GET", panel, "/", "eve-mcp.test", ""); r.StatusCode != 421 {
+	if r, _ := do(t, "GET", panel, "/", "eve-mcp.test", "", cf.owner()...); r.StatusCode != 421 {
 		t.Errorf("panel under another host: %d", r.StatusCode)
 	}
+	// Neither credential opens the other door.
+	if r, _ := do(t, "GET", panel, "/", "eve.test", "", cf.desktop()...); r.StatusCode != 403 {
+		t.Errorf("panel with the MCP service token: %d", r.StatusCode)
+	}
+	if r, _ := do(t, "POST", public, "/mcp", "eve-mcp.test", "{}", cf.owner()...); r.StatusCode != 403 {
+		t.Errorf("/mcp with the owner's login: %d", r.StatusCode)
+	}
+	if r, _ := do(t, "GET", panel, "/", "eve.test", ""); r.StatusCode != 403 {
+		t.Errorf("panel from a local process: %d", r.StatusCode)
+	}
+	if r, _ := do(t, "POST", public, "/mcp", "eve-mcp.test", "{}", cf.desktop()...); r.StatusCode != 401 {
+		t.Errorf("public /mcp without a bearer: %d", r.StatusCode)
+	}
 	for _, p := range []string{"/", "/connect", "/callback", "/audit"} {
-		if r, body := do(t, "GET", public, p, "eve.test", "", fromUS("203.0.113.9")...); r.StatusCode != 404 || body != "" {
+		if r, body := do(t, "GET", public, p, "eve.test", "", cf.owner()...); r.StatusCode != 404 || body != "" {
 			t.Errorf("public %s: %d %q", p, r.StatusCode, body)
 		}
-	}
-	if r, _ := do(t, "POST", public, "/mcp", "eve-mcp.test", "{}", fromUS("203.0.113.9")...); r.StatusCode != 403 {
-		t.Errorf("public /mcp without an Access JWT: %d", r.StatusCode)
-	}
-	if r, _ := do(t, "POST", panel, "/mcp", "eve.test", "{}"); r.StatusCode != 401 {
-		t.Errorf("panel /mcp without a bearer: %d", r.StatusCode)
 	}
 	cancel()
 	select {
@@ -176,12 +211,13 @@ func TestLog_Redaction(t *testing.T) {
 	defer esiSrv.Close()
 
 	logs := &syncBuffer{}
+	cf := cloudflare{iss}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	addrs, done := make(chan [2]string, 1), make(chan error, 1)
 	go func() {
 		done <- serve(ctx, cfg, options{
-			logTo: logs, esiBase: esiSrv.URL, ready: func(a, b string) { addrs <- [2]string{a, b} },
+			logTo: logs, esiBase: esiSrv.URL, access: cf.client(), ready: func(a, b string) { addrs <- [2]string{a, b} },
 			sso: sso.Options{TokenURL: ssoSrv.URL, RevokeURL: ssoSrv.URL, JWKSURL: iss.Srv.URL},
 		})
 	}()
@@ -193,11 +229,11 @@ func TestLog_Redaction(t *testing.T) {
 	}
 	panel, public := a[0], a[1]
 
-	add, _ := do(t, "POST", panel, "/characters/add", "eve.test", "", "Origin", "https://eve.test")
+	add, _ := do(t, "POST", panel, "/characters/add", "eve.test", "", append(cf.owner(), "Origin", "https://eve.test")...)
 	loc, _ := url.Parse(add.Header.Get("Location"))
 	state := loc.Query().Get("state")
 	cookie := add.Cookies()[0]
-	cb, body := do(t, "GET", panel, "/callback?code=auth-code-seed&state="+state, "eve.test", "", "Cookie", cookie.Name+"="+cookie.Value)
+	cb, body := do(t, "GET", panel, "/callback?code=auth-code-seed&state="+state, "eve.test", "", append(cf.owner(), "Cookie", cookie.Name+"="+cookie.Value)...)
 	if cb.StatusCode != 303 {
 		t.Fatalf("callback: %d %s", cb.StatusCode, body)
 	}
@@ -222,11 +258,11 @@ func TestLog_Redaction(t *testing.T) {
 	bearer, _, _ := st.GetSetting(ctx, "mcp_token")
 	mcpHeaders := []string{"Content-Type", "application/json", "Accept", "application/json, text/event-stream", "Authorization", "Bearer " + bearer}
 	list := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_characters","arguments":{}}}`
-	if r, body := do(t, "POST", panel, "/mcp", "eve.test", list, mcpHeaders...); r.StatusCode != 200 || !strings.Contains(body, "Zed") {
-		t.Errorf("panel MCP call: %d %s", r.StatusCode, body)
+	if r, body := do(t, "POST", public, "/mcp", "eve-mcp.test", list, append(cf.desktop(), mcpHeaders...)...); r.StatusCode != 200 || !strings.Contains(body, "Zed") {
+		t.Errorf("MCP call: %d %s", r.StatusCode, body)
 	}
 	do(t, "POST", public, "/mcp", "eve-mcp.test", list, append(append(mcpHeaders, "Cf-Access-Jwt-Assertion", access), fromUS("203.0.113.9")...)...)
-	do(t, "GET", panel, "/callback?code=auth-code-seed&state=wrong", "eve.test", "", "Cookie", cookie.Name+"="+cookie.Value)
+	do(t, "GET", panel, "/callback?code=auth-code-seed&state=wrong", "eve.test", "", append(cf.owner(), "Cookie", cookie.Name+"="+cookie.Value)...)
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatal(err)
@@ -303,78 +339,5 @@ func TestServe_LockoutAlertAndPrune(t *testing.T) {
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatal(err)
-	}
-}
-
-// The panel behind a Unix socket: X-Forwarded-For decides, a stale socket
-// file is replaced, a stranger is reported.
-func TestRun_PanelOnUnixSocket(t *testing.T) {
-	dir, err := os.MkdirTemp("", "eve") // t.TempDir is too long a path for a socket
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(dir)
-	path := filepath.Join(dir, "p.sock")
-	stale, err := net.Listen("unix", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	stale.(*net.UnixListener).SetUnlinkOnClose(false)
-	_ = stale.Close()
-
-	alerts := &syncBuffer{}
-	hook := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { _, _ = io.Copy(alerts, r.Body) }))
-	defer hook.Close()
-	e := env(t)
-	e["ALERT_DISCORD_WEBHOOK"], e["PANEL_LISTEN_ADDR"], e["ALLOWED_IPS"] = hook.URL, "unix:"+path, "192.168.1.20"
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	ready, done := make(chan struct{}), make(chan error, 1)
-	go func() {
-		done <- run(ctx, func(k string) string { return e[k] }, func(string, string) { close(ready) })
-	}()
-	select {
-	case <-ready:
-	case err := <-done:
-		t.Fatal(err)
-	}
-	hc := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "unix", path)
-	}}}
-	defer hc.CloseIdleConnections()
-	for xff, want := range map[string]int{"192.168.1.20": 200, "192.168.1.66": 403, "": 403} {
-		r, _ := http.NewRequest("GET", "http://eve.test/", nil)
-		if xff != "" {
-			r.Header.Set("X-Forwarded-For", xff)
-		}
-		resp, err := hc.Do(r)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_ = resp.Body.Close()
-		if resp.StatusCode != want {
-			t.Errorf("client %q: %d, want %d", xff, resp.StatusCode, want)
-		}
-	}
-	cancel()
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(alerts.String(), "panel_denied") {
-		t.Errorf("alerts %q", alerts)
-	}
-}
-
-func TestListen_KeepsAnOrdinaryFile(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "f")
-	if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if ln, err := listenPanel("unix:" + path); err == nil {
-		_ = ln.Close()
-		t.Error("listened over a file")
-	}
-	if b, _ := os.ReadFile(path); string(b) != "x" {
-		t.Error("file replaced")
 	}
 }

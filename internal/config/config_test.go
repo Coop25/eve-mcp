@@ -1,8 +1,6 @@
 package config
 
 import (
-	"net/netip"
-	"slices"
 	"strings"
 	"testing"
 )
@@ -13,11 +11,12 @@ func validEnv() map[string]string {
 		"EVE_CLIENT_SECRET":     "csecret",
 		"EVE_CALLBACK_URL":      "https://eve.example.com/callback",
 		"EVE_MCP_SECRET_KEY":    strings.Repeat("0a", 32),
-		"ALLOWED_IPS":           "192.168.1.20",
 		"PANEL_HOST":            "eve.example.com",
 		"CF_ACCESS_TEAM_DOMAIN": "team.cloudflareaccess.com",
 		"CF_ACCESS_AUD":         "aud",
 		"CF_ACCESS_CLIENT_ID":   "client.access",
+		"CF_ACCESS_PANEL_AUD":   "panel-aud",
+		"PANEL_EMAIL":           "me@example.com",
 		"PUBLIC_MCP_URL":        "https://eve-mcp.example.com/mcp",
 	}
 }
@@ -41,9 +40,6 @@ func TestLoad_Defaults(t *testing.T) {
 	}
 	if c.DataDir != "/data" || c.RefDataURL != "https://data.everef.net/reference-data/reference-data-latest.tar.xz" {
 		t.Errorf("DataDir %q RefDataURL %q", c.DataDir, c.RefDataURL)
-	}
-	if len(c.TrustedProxies) != 0 {
-		t.Errorf("TrustedProxies %v", c.TrustedProxies)
 	}
 	if c.SecretKey[0] != 0x0a || c.SecretKey[31] != 0x0a {
 		t.Error("secret key not decoded")
@@ -75,30 +71,6 @@ func TestLoad_BadSecretKey(t *testing.T) {
 		if err != nil && strings.Contains(err.Error(), bad) {
 			t.Error("error repeats the key")
 		}
-	}
-}
-
-func TestLoad_AllowedIPs(t *testing.T) {
-	c, err := load("ALLOWED_IPS", " 192.168.1.20, ::ffff:192.168.1.21 ")
-	want := []netip.Addr{netip.MustParseAddr("192.168.1.20"), netip.MustParseAddr("192.168.1.21")}
-	if err != nil || !slices.Equal(c.AllowedIPs, want) {
-		t.Errorf("got %v, %v", c.AllowedIPs, err)
-	}
-	for _, bad := range []string{"192.168.1.0/24", ",", "desktop"} {
-		if _, err := load("ALLOWED_IPS", bad); err == nil {
-			t.Errorf("%q accepted", bad)
-		}
-	}
-}
-
-func TestLoad_TrustedProxy(t *testing.T) {
-	c, err := load("TRUSTED_PROXY", "127.0.0.1,10.0.0.0/8")
-	want := []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32"), netip.MustParsePrefix("10.0.0.0/8")}
-	if err != nil || !slices.Equal(c.TrustedProxies, want) {
-		t.Errorf("got %v, %v", c.TrustedProxies, err)
-	}
-	if _, err := load("TRUSTED_PROXY", "caddy"); err == nil {
-		t.Error("bad proxy accepted")
 	}
 }
 
@@ -162,15 +134,13 @@ func TestPanelOrigin(t *testing.T) {
 	}
 }
 
-func TestPanelSocket(t *testing.T) {
-	c, err := load("PANEL_LISTEN_ADDR", "unix:/run/eve-mcp/panel.sock")
-	if err != nil || c.PanelSocket() != "/run/eve-mcp/panel.sock" {
-		t.Errorf("%q %v", c.PanelSocket(), err)
+// With one Access application for both, the MCP service token would be good
+// for the panel's application too.
+func TestLoad_PanelHasItsOwnAccessApplication(t *testing.T) {
+	if _, err := load("CF_ACCESS_PANEL_AUD", "aud"); err == nil {
+		t.Error("one AUD for both accepted")
 	}
-	if c, _ := load(); c.PanelSocket() != "" {
-		t.Errorf("TCP address taken for a socket: %q", c.PanelSocket())
-	}
-	if _, err := load("PANEL_LISTEN_ADDR", "unix:"); err == nil {
-		t.Error("empty socket path accepted")
+	if _, err := load("PANEL_EMAIL", "everyone"); err == nil {
+		t.Error("PANEL_EMAIL without an address accepted")
 	}
 }

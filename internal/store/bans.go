@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-// Ban is one address the public listener refuses.
+// Ban is one refused address.
 type Ban struct {
 	Addr, Reason, Country string
 	At                    time.Time

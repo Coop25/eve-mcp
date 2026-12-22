@@ -10,7 +10,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,7 +20,6 @@ import (
 
 	"github.com/Coop25/eve-mcp/internal/config"
 	"github.com/Coop25/eve-mcp/internal/jwtverify"
-	"github.com/Coop25/eve-mcp/internal/netguard"
 	"github.com/Coop25/eve-mcp/internal/security"
 	"github.com/Coop25/eve-mcp/internal/store"
 )
@@ -40,23 +38,22 @@ type Fresher interface {
 	EnsureFresh(ctx context.Context, charID int64, endpoint string) error
 }
 
-// Exposure decides which listeners offer a tool (SEC-20).
+// Exposure decides whether a tool is served (SEC-20).
 type Exposure int
 
-// The zero value is LANOnly, so a tool nobody reviewed is never public.
+// The zero value is Private, so a tool nobody reviewed is never served.
 const (
-	LANOnly  Exposure = iota
-	Public            // both listeners
-	Location          // like LANOnly, unless the public_location setting is on
+	Private  Exposure = iota
+	Public            // served
+	Location          // served only with the public_location setting on
 )
 
-// buildServer offers every tool, or with public only those the public
-// listener may offer.
-func buildServer(tools []tool, public, location bool) *mcp.Server {
+// buildServer offers the tools that may be served.
+func buildServer(tools []tool, location bool) *mcp.Server {
 	srv := mcp.NewServer(&mcp.Implementation{Name: "eve-mcp", Version: config.Version}, nil)
 	srv.AddReceivingMiddleware(recordCalls)
 	for _, t := range tools {
-		if !public || t.exposure == Public || (t.exposure == Location && location) {
+		if t.exposure == Public || (t.exposure == Location && location) {
 			t.add(srv)
 		}
 	}
@@ -65,10 +62,10 @@ func buildServer(tools []tool, public, location bool) *mcp.Server {
 
 // Security is what Handler checks and records requests with.
 type Security struct {
-	Access  *security.AccessVerifier // nil on the panel listener
-	Lockout *security.Lockout        // nil on the panel listener
-	Bans    *security.Bans           // nil on the panel listener
-	Alerts  *security.Alerter        // may be nil
+	Access  *security.AccessVerifier
+	Lockout *security.Lockout
+	Bans    *security.Bans
+	Alerts  *security.Alerter // may be nil
 	Audit   *security.Audit
 	Log     *slog.Logger
 	Now     func() time.Time
@@ -76,43 +73,37 @@ type Security struct {
 
 type handler struct {
 	Security
-	st       *store.Store
-	mcp      http.Handler
-	listener string
-	timeout  time.Duration
+	st      *store.Store
+	mcp     http.Handler
+	timeout time.Duration
 }
 
-// Handler serves the tools of one listener at /mcp. In order: lockout
-// (SEC-13), request limits (SEC-15), Access JWT on the public listener
-// (SEC-10), bearer token (SEC-11), the call itself, audit log (SEC-16). The
-// public_location setting is read here, once.
-func Handler(st *store.Store, f Fresher, sec Security, listener string) http.Handler {
+// Handler serves the tools at /mcp, inside PublicMux. In order: lockout
+// (SEC-13), request limits (SEC-15), Access JWT (SEC-10), bearer token
+// (SEC-11), the call itself, audit log (SEC-16). The public_location setting
+// is read here, once.
+func Handler(st *store.Store, f Fresher, sec Security) http.Handler {
 	location := false
 	if v, ok, err := st.GetSetting(context.Background(), publicLocationSetting); err == nil && ok {
 		location = v == "true"
 	}
 	d := &deps{st: st, fresh: f, now: sec.Now, log: sec.Log}
-	return newHandler(st, d.tools(), location, sec, listener)
+	return newHandler(st, d.tools(), location, sec)
 }
 
-// newHandler offers LAN-only tools on the panel listener and nowhere else
-// (SEC-20): the listener that decides the checks also decides the tools.
-func newHandler(st *store.Store, tools []tool, location bool, sec Security, listener string) *handler {
-	switch {
-	case listener == security.ListenerPublic && sec.Access != nil && sec.Lockout != nil && sec.Bans != nil:
-	case listener == security.ListenerPanel && sec.Access == nil && sec.Lockout == nil && sec.Bans == nil:
-	default:
-		panic("mcpserver: Access verification, bans and the lockout belong to the public listener, and to it alone")
+func newHandler(st *store.Store, tools []tool, location bool, sec Security) *handler {
+	if sec.Access == nil || sec.Lockout == nil || sec.Bans == nil {
+		panic("mcpserver: Access verification, bans and the lockout are not optional")
 	}
-	srv := buildServer(tools, listener != security.ListenerPanel, location)
-	return &handler{Security: sec, st: st, listener: listener, timeout: callTimeout,
+	srv := buildServer(tools, location)
+	return &handler{Security: sec, st: st, timeout: callTimeout,
 		mcp: mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, &mcp.StreamableHTTPOptions{
 			// No sessions: every request stands on its own credentials.
 			Stateless:    true,
 			JSONResponse: true,
-			// Caddy and cloudflared forward a public Host name to loopback,
-			// which this protection refuses. The panel's Host check, the
-			// Access JWT, the bearer token and the Origin ban stand in for it.
+			// cloudflared forwards a public Host name to loopback,
+			// which this protection refuses. The Access JWT, the bearer
+			// token and the Origin ban stand in for it.
 			DisableLocalhostProtection:   true,
 			PropagateRequestCancellation: true,
 		})}
@@ -122,7 +113,7 @@ func newHandler(st *store.Store, tools []tool, location bool, sec Security, list
 // nothing at all for banned addresses (SEC-17) and other countries (SEC-18).
 func PublicMux(mcpHandler http.Handler, sec Security) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ip, country := cloudflareSource(r)
+		ip, country := security.Source(r)
 		verdict, err := sec.Bans.Admit(r.Context(), ip, country)
 		if err != nil {
 			sec.Log.Error("ban list not checked", "err", err)
@@ -151,9 +142,6 @@ func PublicMux(mcpHandler http.Handler, sec Security) http.Handler {
 }
 
 func refuseLocked(w http.ResponseWriter, l *security.Lockout) bool {
-	if l == nil {
-		return false
-	}
 	locked, _ := l.Locked()
 	if locked {
 		http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
@@ -168,51 +156,45 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	entry := security.AuditEntry{At: h.Now(), Listener: h.listener}
-	entry.SourceIP, entry.Country = h.source(r)
-	if h.Access != nil {
-		id, err := h.Access.Verify(r.Context(), r)
-		if err != nil {
-			if errors.Is(err, jwtverify.ErrKeysUnavailable) {
-				// Nobody was found out: an outage must not lock me out.
-				h.Log.Error("Access JWT not checked", "err", err)
-				entry.Outcome = "denied_access_unchecked"
-			} else {
-				h.failed(r)
-				entry.Outcome = "denied_access"
-			}
-			h.deny(w, r, entry, http.StatusForbidden)
-			return
+	entry := security.AuditEntry{At: h.Now(), Listener: security.ListenerPublic}
+	entry.SourceIP, entry.Country = sourceText(r)
+	id, err := h.Access.Verify(r.Context(), r)
+	if err != nil {
+		if errors.Is(err, jwtverify.ErrKeysUnavailable) {
+			// Nobody was found out: an outage must not lock me out.
+			h.Log.Error("Access JWT not checked", "err", err)
+			entry.Outcome = "denied_access_unchecked"
+		} else {
+			h.failed(r)
+			entry.Outcome = "denied_access"
 		}
-		entry.AccessName = id.CommonName
+		h.deny(w, r, entry, http.StatusForbidden)
+		return
 	}
+	entry.AccessName = id.Name
 	if ok, err := h.bearerOK(r); err != nil {
 		h.Log.Error("read MCP bearer", "err", err)
 		entry.Outcome = "error"
 		h.deny(w, r, entry, http.StatusInternalServerError)
 		return
 	} else if !ok {
-		if h.Access != nil {
-			// Access let this caller in, so it holds the service token.
-			h.Alerts.Notify("wrong_bearer", map[string]string{"source_ip": entry.SourceIP, "country": entry.Country})
-			h.failed(r)
-		}
+		// Access let this caller in, so it holds the service token.
+		h.Alerts.Notify("wrong_bearer", map[string]string{"source_ip": entry.SourceIP, "country": entry.Country})
+		h.failed(r)
 		w.Header().Set("WWW-Authenticate", "Bearer")
 		entry.Outcome = "denied_bearer"
 		h.deny(w, r, entry, http.StatusUnauthorized)
 		return
 	}
-	if h.Bans != nil {
-		ip, _ := cloudflareSource(r)
-		h.Bans.Succeeded(ip)
-	}
+	ip, _ := security.Source(r)
+	h.Bans.Succeeded(ip)
 	h.serve(w, r, entry)
 }
 
 // failed counts a failed sign-in. An address that gets itself banned does not
 // lock the listener too: that is for failures spread over several.
 func (h *handler) failed(r *http.Request) {
-	ip, country := cloudflareSource(r)
+	ip, country := security.Source(r)
 	banned, err := h.Bans.Fail(r.Context(), ip, country)
 	if err != nil {
 		h.Log.Error("ban not stored", "err", err)
@@ -249,36 +231,13 @@ func limitRequest(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
-// source is where the request came from: Cloudflare's headers on the public
-// listener, the address the IP guard resolved on the panel's.
-func (h *handler) source(r *http.Request) (ip, country string) {
-	if h.listener != security.ListenerPublic {
-		if a, ok := netguard.FromContext(r.Context()); ok {
-			ip = a.String()
-		}
-		return ip, ""
-	}
-	a, country := cloudflareSource(r)
+// sourceText is security.Source as the audit log stores it.
+func sourceText(r *http.Request) (ip, country string) {
+	a, country := security.Source(r)
 	if a.IsValid() {
 		ip = a.String()
 	}
 	return ip, country
-}
-
-// cloudflareSource is the client address and country Cloudflare put in the
-// headers, each zero when missing or malformed.
-func cloudflareSource(r *http.Request) (ip netip.Addr, country string) {
-	if a, err := netip.ParseAddr(r.Header.Get("Cf-Connecting-Ip")); err == nil {
-		ip = a.WithZone("")
-	}
-	if c := r.Header.Get("Cf-Ipcountry"); len(c) == 2 && isAlnum(c[0]) && isAlnum(c[1]) {
-		country = strings.ToUpper(c)
-	}
-	return ip, country
-}
-
-func isAlnum(b byte) bool {
-	return b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z' || b >= '0' && b <= '9'
 }
 
 // bearerOK compares the bearer token with the current setting, read on every

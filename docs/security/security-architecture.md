@@ -3,27 +3,26 @@
 How the controls in `threat-model.md` are built. Requirements are numbered in
 `security-requirements.md`; this document explains them.
 
-## 1. Two listeners, two front doors
+## 1. Two listeners, two Access applications
 
-The binary opens two HTTP listeners. They share the database and nothing else.
+The binary opens two HTTP listeners. They share the database and nothing else. Both
+are reached only through Cloudflare; nothing is served to the LAN.
 
-| Listener | Default bind | Reached through | Serves |
-| --- | --- | --- | --- |
-| Panel | `127.0.0.1:8090`; deployed: Unix socket `/run/eve-mcp/panel.sock` | Caddy on the LAN, `https://eve.<domain>` | Admin panel, SSO callback, `/mcp` with the full tool set |
-| Public MCP | `127.0.0.1:8091` | cloudflared, `https://eve-mcp.<domain>` | `/mcp` with the public tool set; every other path 404 |
+| Listener | Bind | Reached through | Who gets in | Serves |
+| --- | --- | --- | --- | --- |
+| Panel | `127.0.0.1:8090` | cloudflared, `https://eve.<domain>` | One person, by Access login | Admin panel, SSO callback |
+| MCP | `127.0.0.1:8091` | cloudflared, `https://eve-mcp.<domain>` | One service token plus the bearer token | `/mcp` with reviewed tools; every other path 404 |
 
-- Deployed, the panel listens on a Unix socket (mode 660, directory 750) that only
-  the app's user and Caddy can open. On a loopback port any process on the home server
-  could send its own `X-Forwarded-For` and pass for the desktop.
-- The public listener binds loopback, for cloudflared.
-- The tunnel's ingress has one rule: `eve-mcp.<domain>` → `http://127.0.0.1:8091`,
-  then `http_status:404`. It can't reach the panel even if a hostname is mistyped.
-- The panel listener refuses any request carrying `Cf-Ray` or `Cf-Connecting-IP`:
-  traffic from Cloudflare must never arrive there, so it also raises an alert.
-- `eve.<domain>` exists only as a UniFi local DNS record. Cloudflare DNS holds no
-  A/AAAA/CNAME for it, only the transient `_acme-challenge` TXT that Caddy writes.
+- Each hostname has its own Access application, so each has its own AUD tag. The app
+  refuses to start when both are the same: the MCP service token must never be good for
+  the panel, nor the panel login for `/mcp`.
+- The tunnel has two rules, `eve.<domain>` → `http://127.0.0.1:8090` and
+  `eve-mcp.<domain>` → `http://127.0.0.1:8091`, then `http_status:404`. Swapped by
+  mistake, each listener still refuses the other's credentials, and the panel also the
+  other's `Host`.
+- Another process on the home server can reach both ports but has no Access JWT.
 
-## 2. Public MCP: three independent checks, in this order
+## 2. MCP: three independent checks, in this order
 
 1. **Cloudflare Access** (edge). A self-hosted Access application on
    `eve-mcp.<domain>` with a single policy, action **Service Auth**, allowing one
@@ -41,22 +40,24 @@ The binary opens two HTTP listeners. They share the database and nothing else.
    request.
 
 Before any of those, the listener rejects every request, on any path, from a banned
-address or from outside the US (section 3). It also rejects: a request with an `Origin` header (no
-browser should ever call it), a body over 1 MiB, and anything but `POST`/`GET`/`DELETE`
-on `/mcp`.
+address or from outside the US (section 3). It also rejects a request with an `Origin`
+header (no browser should ever call it), a body over 1 MiB, and anything but
+`POST`/`GET`/`DELETE` on `/mcp`.
 
 ## 3. Lockout, rate limits, alerts
 
 - Cloudflare WAF rate-limit rule on `eve-mcp.<domain>/mcp`: 120 requests per minute.
-- Cloudflare WAF custom rule: block `eve-mcp.<domain>` for every country but the US.
+- Cloudflare WAF custom rule: block both hostnames for every country but the US.
   The app checks the same thing again.
-- Address ban: 5 failed checks (step 2 or 3) from one address within 24 hours ban it
-  for good. A successful sign-in resets its count. An IPv6 ban covers the /64.
+- Bans and the country check hold for both listeners.
+- Address ban: 5 failed checks (step 2 or 3, or the panel login) from one address
+  within 24 hours ban it for good. A successful sign-in resets its count. An IPv6 ban covers the /64.
 - Country ban: a request from outside the US (`Cf-IPCountry`) bans its address for
   good, whatever credentials it carries. When Cloudflare gives no address or no country
   the request is refused and alerted on, but nobody is banned: a changed Cloudflare
   setting must not ban the owner.
 - Bans answer 403, survive restarts, and are lifted only on the panel's Audit page.
+  For that reason the owner's Access login works on the panel from a banned address.
 - App lockout, for failures spread over several addresses: 5 failed checks within 10
   minutes → the public listener answers 503 to everything for 15 minutes. A failure
   that bans its address does not count. The panel shows the lockout with a **Clear**
@@ -65,7 +66,9 @@ on `/mcp`.
   - `wrong_bearer`: Access let the caller in but the bearer token was wrong, so the
     service token is probably stolen
   - `ip_banned`, `lockout_started`, `unknown_origin`
-  - `panel_denied` (address not allowed), `panel_via_cloudflare`
+  - `panel_denied`: a request reached the panel without the owner's login. Access should
+    have stopped it, so its application is misconfigured or something on the home server
+    is probing
   - every sensitive panel action: `token_revealed`, `token_rotated`,
     `character_added`, `character_removed`, `ip_unbanned`, `lockout_cleared`
   - `character_revoked`
@@ -75,13 +78,12 @@ on `/mcp`.
 
 ## 4. What the public endpoint may return
 
-- Tools are tagged `lan_only` or `public`. The public listener registers only
-  `public` tools; a `lan_only` tool doesn't exist there.
+- Only tools tagged `public` are served. Untagged ones are `private`: they don't exist
+  on the listener.
 - Milestone 1 tools (`list_characters`, `get_skills`, `get_skill_queue`, `can_fly`)
-  are `public`. `where_is_everyone` and anything returning live location or current
-  ship are `lan_only`. Later tools default to `lan_only` until reviewed.
-- Settings toggle `public_location` (default off) can promote location tools. Turning
-  it on raises an alert.
+  are `public`. Tools returning live location or current ship are tagged `location`:
+  served only with the setting `public_location` (default off). Turning it on raises an
+  alert.
 - Strings that other players control (names of characters, corporations, alliances,
   structures, fittings, items) are stripped of control characters and zero-width
   characters, and capped at 100 characters. Every tool description says its results
@@ -106,8 +108,12 @@ on `/mcp`.
 
 ## 6. Panel
 
-- Allowlisted IPs only (`ALLOWED_IPS`). Over the Unix socket `X-Forwarded-For` is
-  required; on a TCP port it is trusted only from `TRUSTED_PROXY`.
+- Cloudflare Access application on `eve.<domain>`: one Allow policy for one email
+  address, one login method, and that account protected by a hardware key.
+- The app checks the Access JWT itself on every request and path: signature, `iss`,
+  expiry, `aud` = `CF_ACCESS_PANEL_AUD`, `email` = `PANEL_EMAIL`, and no service token.
+  Anything else is 403. If Access is ever switched off or misconfigured, the panel
+  closes rather than opens.
 - Sensitive actions are put in the audit log before they happen. If that fails, they
   don't happen.
 - `Host` must equal the panel hostname; anything else 421.
@@ -116,8 +122,9 @@ on `/mcp`.
 - Headers on every page: `Content-Security-Policy: default-src 'self'; img-src 'self'
   https://images.evetech.net; frame-ancestors 'none'`, `X-Content-Type-Options:
   nosniff`, `Referrer-Policy: no-referrer`, `Strict-Transport-Security`.
-- Audit page: banned addresses, and the last 1,000 MCP calls and panel actions with time, listener, Access identity, source
-  IP and country (`Cf-Connecting-IP`, `Cf-IPCountry`), tool, outcome, response size.
+- Audit page: banned addresses, and the last 1,000 MCP calls and panel actions with
+  time, listener, Access identity, source IP and country (`Cf-Connecting-IP`,
+  `Cf-IPCountry`), tool, outcome, response size.
   Arguments are stored; results are not. Kept 90 days.
 
 ## 7. Host and container
@@ -127,8 +134,8 @@ on `/mcp`.
 - Compose: `read_only: true`, `tmpfs: /tmp`, `cap_drop: [ALL]`,
   `security_opt: [no-new-privileges:true]`, `pids_limit: 128`, memory limit 512 MiB,
   data volume the only writable path.
-- `network_mode: host` for app, Caddy and cloudflared so peers are real addresses;
-  the app binds loopback and a socket only, so host networking exposes nothing new.
+- `network_mode: host` for app and cloudflared, so the app can bind loopback only. No
+  container listens beyond loopback and no port is forwarded.
 - The home server runs unattended security updates; SSH is key-only.
 
 ## 8. Code and supply chain
@@ -143,8 +150,8 @@ on `/mcp`.
 
 ## 9. Accounts and desktop
 
-- Hardware-key 2FA (YubiKey) on Cloudflare, GitHub and the EVE account that owns
-  the developer application.
+- Hardware-key 2FA (YubiKey) on Cloudflare, GitHub, the EVE account that owns the
+  developer application, and the account used for the panel's Access login.
 - Cloudflare notification for Access policy changes, to email.
 - Claude Code: `claude mcp add --transport http eve https://eve-mcp.<domain>/mcp
   --header "Authorization: Bearer ${EVE_MCP_TOKEN}" --header

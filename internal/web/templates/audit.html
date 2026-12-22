@@ -1,6 +1,6 @@
 {{define "content"}}
 <h2>Banned addresses</h2>
-<p>The public endpoint refuses these for good: 5 failed sign-ins in a day, or any request from outside the US.</p>
+<p>These are refused for good: 5 failed sign-ins in a day, or any request from outside the US. Your own panel login still works from a banned address.</p>
 <table>
 <tr><th>Address</th><th>Country</th><th>Reason</th><th>Since</th><th></th></tr>
 {{range .Bans}}<tr><td>{{.Addr}}</td><td>{{.Country}}</td><td>{{.Reason}}</td><td>{{utc .At}}</td><td><form method="post" action="/bans/remove"><input type="hidden" name="addr" value="{{.Addr}}"><button>Unban</button></form></td></tr>

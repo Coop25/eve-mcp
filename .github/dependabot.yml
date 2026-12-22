@@ -7,7 +7,7 @@ updates:
     directory: /
     schedule: { interval: weekly }
   - package-ecosystem: docker
-    directories: ["/", "/deploy"]
+    directory: /
     schedule: { interval: weekly }
   - package-ecosystem: docker-compose
     directory: /deploy

@@ -15,16 +15,19 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Coop25/eve-mcp/internal/netguard"
 	"github.com/Coop25/eve-mcp/internal/secret"
 	"github.com/Coop25/eve-mcp/internal/security"
 	"github.com/Coop25/eve-mcp/internal/sso"
 	"github.com/Coop25/eve-mcp/internal/store"
+	"github.com/Coop25/eve-mcp/internal/testjwt"
 )
 
 const (
 	panelHost = "eve.example.com"
 	origin    = "https://" + panelHost
+
+	ownerEmail = "me@example.com"
+	assertion  = "Cf-Access-Jwt-Assertion"
 )
 
 var ctx = context.Background()
@@ -65,6 +68,21 @@ type fixture struct {
 	synced  chan int64
 	forgot  []int64
 	logs    *bytes.Buffer
+	iss     *testjwt.Issuer
+}
+
+type toIssuer string
+
+func (u toIssuer) RoundTrip(r *http.Request) (*http.Response, error) {
+	t, _ := url.Parse(string(u))
+	r = r.Clone(r.Context())
+	r.URL.Scheme, r.URL.Host = t.Scheme, t.Host
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+// login is the assertion Access adds for whoever signed in as email.
+func (f *fixture) login(email string) string {
+	return f.iss.Token(map[string]any{"iss": "https://team.cloudflareaccess.com", "aud": []string{"panel-aud"}, "email": email, "sub": "id", "exp": time.Now().Add(time.Minute).Unix()})
 }
 
 func setup(t *testing.T) *fixture {
@@ -91,13 +109,13 @@ func setup(t *testing.T) *fixture {
 	f.bans = security.NewBans(st, alerts, time.Now)
 	f.alerter = alerts
 	f.lockout = security.NewLockout(time.Now, nil)
+	f.iss = testjwt.New(t, "cf")
 	f.h = NewServer(Deps{
 		Store: st, Box: box, SSO: f.sso, Log: log, Alerts: alerts, Audit: f.audit, Lockout: f.lockout, Bans: f.bans, Now: time.Now,
-		Guard:     netguard.New([]netip.Addr{netip.MustParseAddr("192.0.2.1")}, nil, func(string, ...any) {}),
+		Access:    security.NewOwnerVerifier("team.cloudflareaccess.com", "panel-aud", ownerEmail, &http.Client{Transport: toIssuer(f.iss.Srv.URL)}, time.Now),
 		Forget:    func(id int64) { f.forgot = append(f.forgot, id) },
 		SyncNow:   func(_ context.Context, id int64) error { f.synced <- id; return nil },
 		PanelHost: panelHost, PublicURL: origin, PublicMCPURL: "https://eve-mcp.example.com/mcp",
-		MCP: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("mcp")) }),
 	})
 	return f
 }
@@ -105,7 +123,8 @@ func setup(t *testing.T) *fixture {
 func newRequest(method, target string, form url.Values) *http.Request {
 	r := httptest.NewRequest(method, target, strings.NewReader(form.Encode()))
 	r.Host = panelHost
-	r.RemoteAddr = "192.0.2.1:1234"
+	r.Header.Set("Cf-Connecting-Ip", "192.0.2.1")
+	r.Header.Set("Cf-Ipcountry", "US")
 	if method == http.MethodPost {
 		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		r.Header.Set("Origin", origin)
@@ -113,7 +132,11 @@ func newRequest(method, target string, form url.Values) *http.Request {
 	return r
 }
 
+// do sends r as the signed-in owner unless it says otherwise.
 func (f *fixture) do(r *http.Request) *httptest.ResponseRecorder {
+	if _, set := r.Header[assertion]; !set {
+		r.Header.Set(assertion, f.login(ownerEmail))
+	}
 	w := httptest.NewRecorder()
 	f.h.ServeHTTP(w, r)
 	return w
@@ -351,7 +374,7 @@ func TestConnect_RevealAndRotate(t *testing.T) {
 	if page.Code != 200 || strings.Contains(page.Body.String(), token) {
 		t.Fatal("token shown without asking")
 	}
-	for _, want := range []string{"https://eve-mcp.example.com/mcp", origin + "/mcp", "EVE_MCP_TOKEN", "EVE_CF_ID", "EVE_CF_SECRET"} {
+	for _, want := range []string{"https://eve-mcp.example.com/mcp", "EVE_MCP_TOKEN", "EVE_CF_ID", "EVE_CF_SECRET"} {
 		if !strings.Contains(page.Body.String(), want) {
 			t.Errorf("page lacks %q", want)
 		}
@@ -405,37 +428,98 @@ func TestAuditPageAndLockoutBanner(t *testing.T) {
 	}
 }
 
-var everyPath = []string{"/", "/connect", "/audit", "/mcp", "/callback", "/static/style.css", "/nope"}
+var everyPath = []string{"/", "/connect", "/audit", "/callback", "/static/style.css", "/nope"}
 
-func TestGuardWrapsEverything(t *testing.T) {
+// The Access login is all that stands between the internet and the panel, so
+// the app checks it itself, on every path (SEC-06).
+func TestPanel_OnlyTheOwner(t *testing.T) {
 	f := setup(t)
-	for _, p := range everyPath {
-		r := newRequest("GET", p, nil)
-		r.RemoteAddr = "192.0.2.99:1"
-		if w := f.do(r); w.Code != 403 || w.Body.String() != "forbidden\n" {
-			t.Errorf("%s: %d %q", p, w.Code, w.Body)
-		}
+	bad := map[string][]string{
+		"no login": {}, "junk": {"x.y.z"}, "two": {f.login(ownerEmail), f.login(ownerEmail)}, "somebody else": {f.login("you@example.com")},
+		"MCP service token": {f.iss.Token(map[string]any{"iss": "https://team.cloudflareaccess.com", "aud": []string{"aud"}, "common_name": "abc.access", "exp": time.Now().Add(time.Minute).Unix()})},
 	}
-	if w := f.get("/mcp"); w.Body.String() != "mcp" {
-		t.Errorf("/mcp not mounted: %d", w.Code)
-	}
-}
-
-func TestPanel_RejectsCloudflareHeaders(t *testing.T) {
-	f := setup(t)
-	for _, h := range []string{"Cf-Ray", "CF-Connecting-IP"} {
+	n := 0
+	for name, v := range bad {
 		for _, p := range everyPath {
+			n++ // a new address each time, or it is refused for being banned
 			r := newRequest("GET", p, nil)
-			r.Header.Set(h, "x")
-			if w := f.do(r); w.Code != 403 {
-				t.Errorf("%s on %s: %d", h, p, w.Code)
+			r.Header[assertion] = v
+			r.Header.Set("Cf-Connecting-Ip", netip.AddrFrom4([4]byte{198, 51, 100, byte(n)}).String())
+			if w := f.do(r); w.Code != 403 || w.Body.String() != "forbidden\n" || len(w.Result().Cookies()) != 0 {
+				t.Errorf("%s on %s: %d %q", name, p, w.Code, w.Body)
 			}
 		}
 	}
+	if w := f.get("/"); w.Code != 200 {
+		t.Errorf("owner: %d", w.Code)
+	}
+	if w := f.get("/mcp"); w.Code != 404 {
+		t.Errorf("/mcp on the panel: %d", w.Code)
+	}
+	f.alerter.Wait()
+	if got := strings.Join(*f.alerts, ""); !strings.Contains(got, "panel_denied") || !strings.Contains(got, "198.51.100.") {
+		t.Errorf("alerts %v", got)
+	}
+	rows, _ := f.audit.Recent(ctx, 100)
+	if len(rows) != n || rows[0].Outcome != "denied_access" || rows[0].Listener != "panel" || rows[0].SourceIP == "" {
+		t.Errorf("%d audit rows for %d refusals, latest %+v", len(rows), n, rows[0])
+	}
+}
+
+func TestPanel_FiveFailuresBan(t *testing.T) {
+	f := setup(t)
+	stranger := func() *httptest.ResponseRecorder {
+		r := newRequest("GET", "/", nil)
+		r.Header[assertion] = nil
+		return f.do(r)
+	}
+	for range 8 {
+		if w := stranger(); w.Code != 403 {
+			t.Fatalf("status %d", w.Code)
+		}
+	}
+	if bans, _ := f.bans.List(ctx); len(bans) != 1 || bans[0].Addr != "192.0.2.1" {
+		t.Errorf("bans %+v", bans)
+	}
+	if rows, _ := f.audit.Recent(ctx, 100); len(rows) != 5 {
+		t.Errorf("%d audit rows: a banned address can fill the log", len(rows))
+	}
+	// Only the panel lifts bans, so one must not keep the owner out of it.
+	if w := f.post("/bans/remove", "addr", "192.0.2.1"); w.Code != http.StatusSeeOther {
+		t.Errorf("owner on a banned address: %d", w.Code)
+	}
+}
+
+func TestPanel_OnlyFromTheUS(t *testing.T) {
+	f := setup(t)
+	for country, banned := range map[string]int{"": 0, "XX": 0, "NL": 1} {
+		r := newRequest("GET", "/", nil)
+		r.Header.Set("Cf-Ipcountry", country)
+		if w := f.do(r); w.Code != 403 { // with the owner's own login
+			t.Errorf("country %q: %d", country, w.Code)
+		}
+		if bans, _ := f.bans.List(ctx); banned == 1 && (len(bans) != 1 || bans[0].Country != "NL") {
+			t.Errorf("country %q: bans %+v", country, bans)
+		}
+	}
 	r := newRequest("GET", "/", nil)
-	r.Header["Cf-Ray"] = []string{""}
+	r.Header.Del("Cf-Connecting-Ip")
 	if w := f.do(r); w.Code != 403 {
-		t.Errorf("empty Cf-Ray: %d", w.Code)
+		t.Errorf("no address: %d", w.Code)
+	}
+}
+
+func TestPanel_KeyOutageBansNobody(t *testing.T) {
+	f := setup(t)
+	f.iss.SetDown(true)
+	for range 6 {
+		if w := f.get("/"); w.Code != http.StatusServiceUnavailable {
+			t.Fatalf("status %d", w.Code)
+		}
+	}
+	f.iss.SetDown(false)
+	if w := f.get("/"); w.Code != 200 {
+		t.Errorf("after the outage: %d", w.Code)
 	}
 }
 
@@ -501,7 +585,7 @@ func TestPanelActions_AlertedAndAudited(t *testing.T) {
 			t.Errorf("%s: alerts %v", c.kind, got)
 		}
 		rows, _ := f.audit.Recent(ctx, 1)
-		if len(rows) != 1 || rows[0].Tool != "("+c.kind+")" || rows[0].Listener != "panel" || rows[0].SourceIP != "192.0.2.1" || rows[0].Args != c.detail {
+		if len(rows) != 1 || rows[0].Tool != "("+c.kind+")" || rows[0].Listener != "panel" || rows[0].SourceIP != "192.0.2.1" || rows[0].Args != c.detail || rows[0].AccessName != ownerEmail || rows[0].Country != "US" {
 			t.Errorf("%s: audit %+v", c.kind, rows)
 		}
 	}
@@ -520,18 +604,6 @@ func TestReveal_WithheldWithoutAuditRow(t *testing.T) {
 	}
 	if w := f.post("/connect/reveal"); w.Code != 500 || strings.Contains(w.Body.String(), token) {
 		t.Errorf("status %d", w.Code)
-	}
-}
-
-func TestPanel_CloudflareRequestAlerts(t *testing.T) {
-	f := setup(t)
-	r := newRequest("GET", "/", nil)
-	r.Header.Set("Cf-Ray", "x")
-	r.Header.Set("Cf-Connecting-Ip", "203.0.113.9")
-	f.do(r)
-	f.alerter.Wait()
-	if got := *f.alerts; len(got) != 1 || !strings.Contains(got[0], "panel_via_cloudflare") || !strings.Contains(got[0], "203.0.113.9") {
-		t.Errorf("alerts %v", got)
 	}
 }
 

@@ -1,7 +1,8 @@
 # eve-mcp threat model
 
-Status: decided 2026-12-22. The MCP endpoint is public through Cloudflare; the admin
-panel stays LAN-only. Goal, in the owner's words: none of this data leaks, period.
+Status: decided 2026-12-22. Both the MCP endpoint and the admin panel are public through
+Cloudflare Tunnel and Access; the owner first planned a LAN-only panel and dropped that
+the same day to need nothing but Cloudflare. Goal, in the owner's words: none of this data leaks, period.
 Companion documents: `security-architecture.md` (the controls) and
 `security-requirements.md` (the testable SEC-nn requirements every task cites).
 
@@ -35,23 +36,22 @@ ships through this system. Every threat below is a confidentiality threat.
 5. **A compromised dependency or build pipeline.** A malicious Go module, base image
    or GitHub Action.
 6. **Me, by mistake.** Committing `.env`, pasting a token into a chat, misrouting a
-   tunnel, publishing a DNS record for the panel, leaving a debug log on.
+   tunnel, loosening an Access policy, leaving a debug log on.
 
 ## Trust boundaries
 
 ```
 Internet ──► Cloudflare edge (Access + WAF) ──► cloudflared (home server)
-                                                   │ 127.0.0.1:8091 only
-                                                   ▼
-                                          eve-mcp MCP listener ─┐
-LAN desktop ──► Caddy (HTTPS, LAN-only name) ──► eve-mcp panel  │──► SQLite
-                     Unix socket only             listener      │
-eve-mcp sync worker ──► ESI / EVE SSO / EVE Ref (outbound only) ┘
+                                                   │
+                         eve-mcp.<domain>          ├─► 127.0.0.1:8091 MCP ───┐
+                         eve.<domain>              └─► 127.0.0.1:8090 panel ─┴─► SQLite
+eve-mcp sync worker ──► ESI / EVE SSO / EVE Ref (outbound only)
 ```
 
 Crossing into the MCP listener requires: a Cloudflare Access service token, a valid
 Access JWT the app verifies itself, and the app's own bearer token. Crossing into the
-panel requires being on the LAN, reaching Caddy, and having an allowlisted IP.
+panel requires signing in at Cloudflare Access as the owner, which the app verifies
+itself as well. Both require coming from the US.
 
 ## Threats and answers
 
@@ -59,13 +59,13 @@ Each row names the requirement(s) in `security-requirements.md` that close it.
 
 | # | Threat | Answer |
 | --- | --- | --- |
-| T1 | Scanner reaches the panel over the internet | Panel binds loopback behind LAN-only Caddy; the tunnel can only reach the MCP port; no public DNS record for the panel name (SEC-01, SEC-02, SEC-30) |
-| T2 | Tunnel misroute exposes the panel | Separate listener on a separate port; the panel listener rejects any request carrying `Cf-Ray` or `Cf-Connecting-IP` (SEC-02, SEC-03) |
+| T1 | Scanner reaches the panel over the internet | Access turns away everyone but the owner; the app verifies that login itself on every request, bans repeat offenders and serves only the US (SEC-06, SEC-17, SEC-18, SEC-31) |
+| T2 | Access is switched off or the tunnel is misrouted | Without the right application's JWT both listeners refuse everything and alert (SEC-01, SEC-03, SEC-06, SEC-10) |
 | T3 | Request reaches the MCP listener without passing Cloudflare Access | App verifies `Cf-Access-Jwt-Assertion` signature, `aud`, `iss`, expiry and service-token identity on every request (SEC-10) |
 | T4 | Stolen Access service token | Still needs the app bearer token; the first wrong bearer raises an alert, the fifth bans the address (SEC-11, SEC-14, SEC-17) |
 | T5 | Stolen bearer token | Still needs the Access service token; rotate from the panel takes effect on the next request (SEC-11, SEC-12) |
 | T6 | Brute force or flooding of `/mcp` | Cloudflare rate-limit rule plus address bans, US-only access and an app lockout (SEC-13, SEC-17, SEC-18, SEC-31) |
-| T7 | Location leak to a hunter | Live location tools are LAN-only by default; the public tool set excludes them (SEC-20) |
+| T7 | Location leak to a hunter | Live location tools are not served unless `public_location` is switched on (SEC-20) |
 | T8 | Prompt injection through player-chosen names | Strings sanitized and length-capped; tool descriptions mark results as data; no tool can send anything anywhere (SEC-21, SEC-22) |
 | T9 | Tokens or secrets in logs | Redacting logger; tests assert no token, code or `Authorization` value ever reaches a log line (SEC-40) |
 | T10 | Database copy or backup stolen | Refresh tokens sealed with a key kept outside the database and outside backups; backups encrypted with `age` (SEC-41, SEC-42) |
@@ -73,20 +73,23 @@ Each row names the requirement(s) in `security-requirements.md` that close it.
 | T12 | Malicious dependency or action | `govulncheck` and dependency review in CI, actions pinned by SHA, base images pinned by digest, minimal dependencies (SEC-52, SEC-53) |
 | T13 | Container escape or lateral movement | Distroless nonroot image, read-only root fs, all capabilities dropped, `no-new-privileges` (SEC-32) |
 | T14 | CSRF or DNS rebinding against the panel | Host header must equal the panel name; POSTs need a matching Origin; `/mcp` rejects any request with an `Origin` header (SEC-04, SEC-15) |
-| T15 | OAuth callback abuse (forged state, code injection) | State bound to a cookie, JWT verified against EVE's JWKS, panel-only route (SEC-05) |
-| T16 | Cloudflare or GitHub account takeover | Hardware-key 2FA (YubiKey) on both; Access policy changes alert by email (SEC-60) |
+| T15 | OAuth callback abuse (forged state, code injection) | State bound to a cookie, JWT verified against EVE's JWKS, route behind the owner's login (SEC-05, SEC-06) |
+| T16 | Cloudflare, GitHub or panel login account takeover | Hardware-key 2FA (YubiKey) on all of them; Access policy changes and every sensitive panel action alert (SEC-14, SEC-60) |
 | T17 | Unnoticed abuse | Audit log of every MCP call with Access identity and source IP, visible on the panel; alerts on bans, wrong bearers and every sensitive panel action (SEC-14, SEC-16) |
 | T18 | Desktop config files hold credentials in plain text | Claude Code and Codex read both credentials from environment variables, not config files (SEC-61) |
-| T19 | Another process on the home server passes for the desktop | The panel is on a Unix socket only Caddy can open; every sensitive action alerts (SEC-07, SEC-14) |
+| T19 | Another process on the home server passes for the owner | It has no Access JWT (SEC-06, SEC-10) |
 
 ## Accepted risks
 
+- **The panel depends on Cloudflare.** Whoever takes over the Cloudflare account or the
+  account used for the Access login can open the panel, reveal the bearer token and
+  remove characters. Refresh tokens stay sealed. A LAN-only panel did not have this risk.
 - **Bans go by address.** Somebody holding the Access service token on a network I
   share can get that network banned; I lift it on the panel. A VPN exit in the US passes
   the country check, and still needs both credentials.
 - **Home server root compromise** exposes everything: the key sits in `.env` next to
   the database. Mitigated only by keeping that box patched and single-purpose.
-- **Cloudflare sees MCP traffic in clear** at its edge, as with every other service
+- **Cloudflare sees MCP and panel traffic in clear** at its edge, as with every other service
   behind Cloudflare.
 - **CCP sees what the app requests,** by design of ESI.
 - **The AI client sees the data it asks for.** That is the point of the system; the

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/Coop25/eve-mcp/internal/jwtverify"
@@ -17,22 +18,36 @@ import (
 const accessHeader = "Cf-Access-Jwt-Assertion"
 
 // AccessIdentity is who Cloudflare Access let through.
-type AccessIdentity struct{ CommonName string }
+type AccessIdentity struct{ Name string } // a service token's client ID or a person's email
 
 // AccessVerifier checks the JWT Cloudflare Access adds to every request it
-// lets through (SEC-10).
+// lets through. It accepts one service token (SEC-10) or one person (SEC-06).
 type AccessVerifier struct {
-	issuer, aud, clientID string
-	keys                  *jwtverify.Keys
-	now                   func() time.Time
+	issuer, aud     string
+	clientID, email string // exactly one is set
+	keys            *jwtverify.Keys
+	now             func() time.Time
 }
 
 // NewAccessVerifier accepts only the service token clientID on the Access
 // application aud of the team at teamDomain.
 func NewAccessVerifier(teamDomain, aud, clientID string, hc *http.Client, now func() time.Time) *AccessVerifier {
+	v := newVerifier(teamDomain, aud, hc, now)
+	v.clientID = clientID
+	return v
+}
+
+// NewOwnerVerifier accepts only the person who signed in as email on the
+// Access application aud, and no service token.
+func NewOwnerVerifier(teamDomain, aud, email string, hc *http.Client, now func() time.Time) *AccessVerifier {
+	v := newVerifier(teamDomain, aud, hc, now)
+	v.email = strings.ToLower(email)
+	return v
+}
+
+func newVerifier(teamDomain, aud string, hc *http.Client, now func() time.Time) *AccessVerifier {
 	issuer := "https://" + teamDomain
-	return &AccessVerifier{issuer: issuer, aud: aud, clientID: clientID, now: now,
-		keys: jwtverify.New(issuer+"/cdn-cgi/access/certs", hc, now)}
+	return &AccessVerifier{issuer: issuer, aud: aud, now: now, keys: jwtverify.New(issuer+"/cdn-cgi/access/certs", hc, now)}
 }
 
 // Verify checks a request's Access JWT. An error wrapping
@@ -53,6 +68,7 @@ func (v *AccessVerifier) Verify(ctx context.Context, r *http.Request) (AccessIde
 		Exp        float64           `json:"exp"`
 		Nbf        float64           `json:"nbf"`
 		CommonName string            `json:"common_name"`
+		Email      string            `json:"email"`
 	}
 	if err := json.Unmarshal(payload, &p); err != nil {
 		return AccessIdentity{}, errors.New("access: malformed claims")
@@ -67,8 +83,10 @@ func (v *AccessVerifier) Verify(ctx context.Context, r *http.Request) (AccessIde
 		return AccessIdentity{}, errors.New("access: expired")
 	case p.Nbf > now+60:
 		return AccessIdentity{}, errors.New("access: not valid yet")
-	case v.clientID == "" || p.CommonName != v.clientID:
-		return AccessIdentity{}, errors.New("access: not the expected service token")
+	case v.clientID != "" && p.CommonName == v.clientID:
+		return AccessIdentity{Name: v.clientID}, nil
+	case v.email != "" && p.CommonName == "" && strings.ToLower(p.Email) == v.email:
+		return AccessIdentity{Name: v.email}, nil
 	}
-	return AccessIdentity{CommonName: p.CommonName}, nil
+	return AccessIdentity{}, errors.New("access: not the expected identity")
 }

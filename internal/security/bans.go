@@ -2,7 +2,9 @@ package security
 
 import (
 	"context"
+	"net/http"
 	"net/netip"
+	"strings"
 	"sync"
 	"time"
 
@@ -10,7 +12,7 @@ import (
 )
 
 const (
-	// homeCountry is the only country the public listener serves (SEC-18).
+	// homeCountry is the only country served (SEC-18).
 	homeCountry = "US"
 	banFailures = 5
 	// banWindow is long so that guessing slowly does not help.
@@ -19,8 +21,27 @@ const (
 	maxBanRows = 1000
 )
 
-// Ban is one address the public listener refuses.
+// Ban is one refused address.
 type Ban = store.Ban
+
+// Source is the client address and country Cloudflare put in a request's
+// headers, each zero when missing or malformed.
+func Source(r *http.Request) (ip netip.Addr, country string) {
+	if a, err := netip.ParseAddr(r.Header.Get("Cf-Connecting-Ip")); err == nil {
+		ip = a.WithZone("")
+	}
+	if c := r.Header.Get("Cf-Ipcountry"); len(c) == 2 && isAlnum(c[0]) && isAlnum(c[1]) {
+		country = strings.ToUpper(c)
+	}
+	return ip, country
+}
+
+func isAlnum(b byte) bool {
+	return b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z' || b >= '0' && b <= '9'
+}
+
+// Served reports whether requests from there are served at all (SEC-18).
+func Served(ip netip.Addr, country string) bool { return ip.IsValid() && country == homeCountry }
 
 // Verdict is what Admit decided.
 type Verdict int
@@ -32,8 +53,8 @@ const (
 	Admitted
 )
 
-// Bans refuses addresses on the public listener for good (SEC-17, SEC-18).
-// Only the panel lifts a ban.
+// Bans refuses addresses for good (SEC-17, SEC-18). Only the panel lifts a
+// ban, so the panel lets its owner in from a banned address.
 type Bans struct {
 	st     *store.Store
 	alerts *Alerter
@@ -70,7 +91,7 @@ func (b *Bans) Admit(ctx context.Context, ip netip.Addr, country string) (Verdic
 		}
 	}
 	switch {
-	case ip.IsValid() && country == homeCountry:
+	case Served(ip, country):
 		return Admitted, nil
 	case !ip.IsValid() || country == "" || country == "XX": // XX: Cloudflare does not know
 		b.alerts.Notify("unknown_origin", map[string]string{"source_ip": ip.String(), "country": country})

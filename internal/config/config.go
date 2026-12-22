@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"net/netip"
 	"net/url"
 	"strings"
 )
@@ -29,10 +28,9 @@ const (
 type Config struct {
 	EVEClientID, EVEClientSecret, EVECallbackURL      string
 	SecretKey                                         [32]byte
-	AllowedIPs                                        []netip.Addr
-	TrustedProxies                                    []netip.Prefix // bare addresses become /32 or /128
 	PanelListenAddr, PanelHost, MCPListenAddr         string
 	CFAccessTeamDomain, CFAccessAUD, CFAccessClientID string
+	CFAccessPanelAUD, PanelEmail                      string // the panel's Access application and its only user
 	PublicMCPURL                                      string // shown on the Connect page only
 	AlertDiscordWebhook                               string
 	DataDir, RefDataURL                               string
@@ -67,6 +65,8 @@ func Load(getenv func(string) string) (Config, error) {
 		CFAccessTeamDomain:  required("CF_ACCESS_TEAM_DOMAIN"),
 		CFAccessAUD:         required("CF_ACCESS_AUD"),
 		CFAccessClientID:    required("CF_ACCESS_CLIENT_ID"),
+		CFAccessPanelAUD:    required("CF_ACCESS_PANEL_AUD"),
+		PanelEmail:          required("PANEL_EMAIL"),
 		PublicMCPURL:        required("PUBLIC_MCP_URL"),
 		AlertDiscordWebhook: optional("ALERT_DISCORD_WEBHOOK", ""),
 		DataDir:             optional("DATA_DIR", defaultDataDir),
@@ -82,33 +82,14 @@ func Load(getenv func(string) string) (Config, error) {
 		}
 	}
 
-	if list := required("ALLOWED_IPS"); list != "" {
-		for _, s := range splitList(list) {
-			a, err := netip.ParseAddr(s)
-			if err != nil {
-				fail("ALLOWED_IPS: %q is not an IP address", s)
-				continue
-			}
-			c.AllowedIPs = append(c.AllowedIPs, a.Unmap())
-		}
-		if len(splitList(list)) == 0 {
-			fail("ALLOWED_IPS needs at least one address")
-		}
-	}
-	for _, s := range splitList(getenv("TRUSTED_PROXY")) {
-		p, err := parsePrefix(s)
-		if err != nil {
-			fail("TRUSTED_PROXY: %q is not an address or CIDR", s)
-			continue
-		}
-		c.TrustedProxies = append(c.TrustedProxies, p)
-	}
-
 	if c.PanelListenAddr == c.MCPListenAddr && !strings.HasSuffix(c.PanelListenAddr, ":0") {
 		fail("PANEL_LISTEN_ADDR and MCP_LISTEN_ADDR must differ")
 	}
-	if c.PanelListenAddr == unixPrefix {
-		fail("PANEL_LISTEN_ADDR names no socket path")
+	if c.CFAccessAUD != "" && c.CFAccessAUD == c.CFAccessPanelAUD {
+		fail("CF_ACCESS_AUD and CF_ACCESS_PANEL_AUD must belong to two Access applications")
+	}
+	if c.PanelEmail != "" && !strings.Contains(c.PanelEmail, "@") {
+		fail("PANEL_EMAIL is not an email address")
 	}
 	if strings.ContainsAny(c.CFAccessTeamDomain, "/:") {
 		fail("CF_ACCESS_TEAM_DOMAIN must be a bare hostname such as myteam.cloudflareaccess.com")
@@ -136,18 +117,6 @@ func (c Config) PanelOrigin() string {
 	return u.Scheme + "://" + browserHost(u.Scheme, u.Host)
 }
 
-const unixPrefix = "unix:"
-
-// PanelSocket is the path of the panel's Unix socket, "" when it listens on
-// a TCP address.
-func (c Config) PanelSocket() string {
-	path, ok := strings.CutPrefix(c.PanelListenAddr, unixPrefix)
-	if !ok {
-		return ""
-	}
-	return path
-}
-
 // browserHost lowers a host's case and drops the scheme's default port.
 func browserHost(scheme, host string) string {
 	port := ":443"
@@ -172,26 +141,4 @@ func checkCallback(raw, panelHost string) error {
 		return fmt.Errorf("EVE_CALLBACK_URL host %q must equal PANEL_HOST %q", u.Host, panelHost)
 	}
 	return nil
-}
-
-func parsePrefix(s string) (netip.Prefix, error) {
-	if a, err := netip.ParseAddr(s); err == nil {
-		a = a.Unmap()
-		return netip.PrefixFrom(a, a.BitLen()), nil
-	}
-	p, err := netip.ParsePrefix(s)
-	if err != nil {
-		return netip.Prefix{}, err
-	}
-	return p.Masked(), nil
-}
-
-func splitList(s string) []string {
-	var out []string
-	for _, p := range strings.Split(s, ",") {
-		if p = strings.TrimSpace(p); p != "" {
-			out = append(out, p)
-		}
-	}
-	return out
 }

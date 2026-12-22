@@ -65,7 +65,7 @@ func request(assertions ...string) *http.Request {
 func TestAccess_Valid(t *testing.T) {
 	v, iss, rt := accessVerifier(t)
 	id, err := v.Verify(ctx, request(iss.Token(accessClaims())))
-	if err != nil || id.CommonName != clientID {
+	if err != nil || id.Name != clientID {
 		t.Fatalf("%+v %v", id, err)
 	}
 	if rt.asked != "https://team.cloudflareaccess.com/cdn-cgi/access/certs" {
@@ -92,7 +92,7 @@ func TestAccess_Rejects(t *testing.T) {
 		"signed by stranger": request(testjwt.New(t, "cf1").Token(accessClaims())),
 	}
 	for name, r := range bad {
-		if id, err := v.Verify(ctx, r); err == nil || id.CommonName != "" {
+		if id, err := v.Verify(ctx, r); err == nil || id.Name != "" {
 			t.Errorf("%s: accepted (%+v)", name, id)
 		}
 	}
@@ -111,5 +111,34 @@ func TestAccess_KeysUnavailable(t *testing.T) {
 	iss.SetDown(true)
 	if _, err := v.Verify(ctx, request(iss.Token(accessClaims()))); !errors.Is(err, jwtverify.ErrKeysUnavailable) {
 		t.Errorf("err = %v", err)
+	}
+}
+
+func TestAccess_Owner(t *testing.T) {
+	iss := testjwt.New(t, "cf1")
+	verifier := func(aud, email string) *AccessVerifier {
+		return NewOwnerVerifier(team, aud, email, &http.Client{Transport: &toIssuer{target: iss.Srv.URL}}, func() time.Time { return t0 })
+	}
+	owner := func(kv ...any) *http.Request {
+		return request(iss.Token(accessClaims(append([]any{"common_name", nil, "sub", "user-id", "email", "Me@example.com"}, kv...)...)))
+	}
+	if id, err := verifier(aud, "me@Example.com").Verify(ctx, owner()); err != nil || id.Name != "me@example.com" {
+		t.Errorf("%+v %v", id, err)
+	}
+	for name, r := range map[string]*http.Request{
+		"no assertion":        request(),
+		"somebody else":       owner("email", "you@example.com"),
+		"no email":            owner("email", nil),
+		"service token":       request(iss.Token(accessClaims())),
+		"service token+email": owner("common_name", clientID),
+		"MCP application":     owner("aud", []string{"mcp-aud"}),
+		"expired":             owner("exp", t0.Unix()),
+	} {
+		if id, err := verifier(aud, "me@example.com").Verify(ctx, r); err == nil || id.Name != "" {
+			t.Errorf("%s: accepted (%+v)", name, id)
+		}
+	}
+	if _, err := verifier(aud, "").Verify(ctx, owner("email", "")); err == nil {
+		t.Error("empty email accepted")
 	}
 }

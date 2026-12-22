@@ -1,5 +1,5 @@
 // Command eve-mcp syncs EVE Online characters from ESI and serves them over
-// MCP. The admin panel and the public MCP endpoint are separate listeners.
+// MCP. The admin panel and the MCP endpoint are separate listeners.
 package main
 
 import (
@@ -15,7 +15,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -23,7 +22,6 @@ import (
 	"github.com/Coop25/eve-mcp/internal/config"
 	"github.com/Coop25/eve-mcp/internal/esi"
 	"github.com/Coop25/eve-mcp/internal/mcpserver"
-	"github.com/Coop25/eve-mcp/internal/netguard"
 	"github.com/Coop25/eve-mcp/internal/refdata"
 	"github.com/Coop25/eve-mcp/internal/secret"
 	"github.com/Coop25/eve-mcp/internal/security"
@@ -64,7 +62,8 @@ type options struct {
 	logTo   io.Writer
 	ready   func(panelAddr, publicAddr string)
 	esiBase string
-	sso     sso.Options // URLs only
+	sso     sso.Options  // URLs only
+	access  *http.Client // fetches the Access signing keys
 }
 
 func serve(ctx context.Context, cfg config.Config, o options) error {
@@ -113,22 +112,17 @@ func serve(ctx context.Context, cfg config.Config, o options) error {
 	}
 	worker := syncer.New(st, esi.NewClient(o.esiBase, config.UserAgent(), nil), source, time.Now, logf)
 
-	guard := netguard.New(cfg.AllowedIPs, cfg.TrustedProxies, logf)
-	guard.UnixPeer = cfg.PanelSocket() != ""
-	guard.OnDenied = func(ip netip.Addr) { alerts.Notify("panel_denied", map[string]string{"source_ip": ip.String()}) }
 	panel := web.NewServer(web.Deps{
 		Store: st, Box: box, SSO: eve, Audit: audit, Lockout: lockout, Bans: bans, Alerts: alerts, Log: log, Now: time.Now,
-		Guard:  guard,
+		Access: security.NewOwnerVerifier(cfg.CFAccessTeamDomain, cfg.CFAccessPanelAUD, cfg.PanelEmail, o.access, time.Now),
 		Forget: source.Forget, SyncNow: worker.SyncNow,
 		PanelHost: cfg.PanelHost, PublicURL: cfg.PanelOrigin(), PublicMCPURL: cfg.PublicMCPURL,
-		MCP: mcpserver.Handler(st, worker,
-			mcpserver.Security{Audit: audit, Log: log, Now: time.Now}, security.ListenerPanel),
 	})
-	publicSec := mcpserver.Security{Access: security.NewAccessVerifier(cfg.CFAccessTeamDomain, cfg.CFAccessAUD, cfg.CFAccessClientID, nil, time.Now),
+	publicSec := mcpserver.Security{Access: security.NewAccessVerifier(cfg.CFAccessTeamDomain, cfg.CFAccessAUD, cfg.CFAccessClientID, o.access, time.Now),
 		Lockout: lockout, Bans: bans, Alerts: alerts, Audit: audit, Log: log, Now: time.Now}
-	public := mcpserver.PublicMux(mcpserver.Handler(st, worker, publicSec, security.ListenerPublic), publicSec)
+	public := mcpserver.PublicMux(mcpserver.Handler(st, worker, publicSec), publicSec)
 
-	panelLn, err := listenPanel(cfg.PanelListenAddr)
+	panelLn, err := net.Listen("tcp", cfg.PanelListenAddr)
 	if err != nil {
 		return fmt.Errorf("panel listener: %w", err)
 	}
@@ -171,29 +165,6 @@ func serve(ctx context.Context, cfg config.Config, o options) error {
 	return err
 }
 
-// listenPanel listens on a TCP address, or on unix:<path>, a socket its owner
-// and group may open. A socket left by a crash is replaced.
-func listenPanel(addr string) (net.Listener, error) {
-	path, ok := strings.CutPrefix(addr, "unix:")
-	if !ok {
-		return net.Listen("tcp", addr)
-	}
-	if fi, err := os.Lstat(path); err == nil && !fi.Mode().IsRegular() && !fi.IsDir() {
-		if err := os.Remove(path); err != nil {
-			return nil, err
-		}
-	}
-	ln, err := net.Listen("unix", path)
-	if err != nil {
-		return nil, err
-	}
-	if err := os.Chmod(path, 0o660); err != nil {
-		_ = ln.Close()
-		return nil, err
-	}
-	return ln, nil
-}
-
 func newHTTPServer(h http.Handler, log *slog.Logger) *http.Server {
 	return &http.Server{
 		Handler:           h,
@@ -207,11 +178,8 @@ func newHTTPServer(h http.Handler, log *slog.Logger) *http.Server {
 }
 
 func warnIfNotLoopback(a net.Addr, log *slog.Logger) {
-	if a.Network() == "unix" {
-		return
-	}
 	if ap, err := netip.ParseAddrPort(a.String()); err != nil || !ap.Addr().Unmap().IsLoopback() {
-		log.Warn("listening beyond loopback; only Caddy and cloudflared on this machine should reach the app", "addr", a.String())
+		log.Warn("listening beyond loopback; only cloudflared on this machine should reach the app", "addr", a.String())
 	}
 }
 
@@ -225,7 +193,7 @@ func logStart(ctx context.Context, cfg config.Config, st *store.Store, panel, pu
 		log.Error("read reference data build", "err", err)
 	}
 	log.Info("listening", "version", config.Version, "panel", panel.String(), "public_mcp", public.String(),
-		"allowed_ips", cfg.AllowedIPs, "characters", len(chars), "ref_build", build)
+		"characters", len(chars), "ref_build", build)
 }
 
 // loadRefData loads reference data now and then daily, sooner after a failure.

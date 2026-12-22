@@ -1,4 +1,4 @@
-// Package web is the LAN-only admin panel.
+// Package web is the admin panel, for its owner alone.
 package web
 
 import (
@@ -8,15 +8,17 @@ import (
 	"embed"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"html/template"
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/Coop25/eve-mcp/internal/netguard"
+	"github.com/Coop25/eve-mcp/internal/jwtverify"
 	"github.com/Coop25/eve-mcp/internal/secret"
 	"github.com/Coop25/eve-mcp/internal/security"
 	"github.com/Coop25/eve-mcp/internal/sso"
@@ -43,7 +45,7 @@ type SSO interface {
 type Deps struct {
 	Store   *store.Store
 	Box     *secret.Box
-	Guard   *netguard.Guard
+	Access  *security.AccessVerifier // accepts the owner only
 	SSO     SSO
 	Audit   *security.Audit
 	Lockout *security.Lockout // of the public listener
@@ -57,7 +59,6 @@ type Deps struct {
 	PanelHost    string
 	PublicURL    string // the panel's origin, that of EVE_CALLBACK_URL
 	PublicMCPURL string
-	MCP          http.Handler // the full tool set, served at /mcp
 }
 
 type server struct {
@@ -66,8 +67,8 @@ type server struct {
 }
 
 // NewServer builds the panel. Every response carries the security headers;
-// every request must come without Cloudflare headers (SEC-03), for the
-// panel's host name (SEC-04) and from an allowlisted address (SEC-06).
+// every request must be for the panel's host name (SEC-04) and carry the
+// owner's Access login (SEC-06).
 func NewServer(d Deps) http.Handler {
 	s := &server{Deps: d, pages: map[string]*template.Template{}}
 	for _, p := range []string{"characters", "connect", "audit"} {
@@ -93,13 +94,7 @@ func NewServer(d Deps) http.Handler {
 	mux.HandleFunc("POST /lockout/clear", s.clearLockout)
 	mux.HandleFunc("POST /bans/remove", s.removeBan)
 
-	// /mcp has its own request checks: it refuses any Origin header, where
-	// the panel's forms require one.
-	root := http.NewServeMux()
-	root.Handle("/mcp", d.MCP)
-	root.Handle("/", s.requireOrigin(mux))
-
-	return securityHeaders(s.rejectCloudflare(s.requireHost(d.Guard.Middleware(root))))
+	return securityHeaders(s.requireHost(s.requireOwner(s.requireOrigin(mux))))
 }
 
 func securityHeaders(next http.Handler) http.Handler {
@@ -114,18 +109,59 @@ func securityHeaders(next http.Handler) http.Handler {
 	})
 }
 
-// rejectCloudflare refuses, and reports, what can only mean that the panel is
-// reachable through Cloudflare.
-func (s *server) rejectCloudflare(next http.Handler) http.Handler {
+type callerKey struct{}
+
+// caller is who sent a request, as the audit log stores it.
+type caller struct{ name, ip, country string }
+
+// requireOwner lets in the owner, signed in at Cloudflare Access, from the US
+// (SEC-06, SEC-18). Cloudflare turns everybody else away before they get
+// here, so whoever fails is worth an alert, and five times a ban (SEC-17). A
+// ban does not apply to the owner, who could not lift it otherwise.
+func (s *server) requireOwner(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if len(r.Header.Values("Cf-Ray")) > 0 || len(r.Header.Values("Cf-Connecting-Ip")) > 0 {
-			s.Log.Warn("panel request came through Cloudflare")
-			s.Alerts.Notify("panel_via_cloudflare", map[string]string{"source_ip": r.Header.Get("Cf-Connecting-Ip")})
-			http.Error(w, "forbidden", http.StatusForbidden)
+		ip, country := security.Source(r)
+		id, err := s.Access.Verify(r.Context(), r)
+		if err == nil && security.Served(ip, country) {
+			c := caller{name: id.Name, ip: ip.String(), country: country}
+			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), callerKey{}, c)))
 			return
 		}
-		next.ServeHTTP(w, r)
+		s.refuse(w, r, ip, country, err)
 	})
+}
+
+// refuse answers a request requireOwner did not let in; err is what was wrong
+// with its login.
+func (s *server) refuse(w http.ResponseWriter, r *http.Request, ip netip.Addr, country string, err error) {
+	verdict, banErr := s.Bans.Admit(r.Context(), ip, country)
+	if banErr != nil {
+		s.fail(w, "check bans", banErr)
+		return
+	}
+	outcome := "denied_access"
+	switch {
+	case verdict == security.NewlyBanned:
+		outcome = "banned_country"
+	case verdict == security.Refused: // no audit row, or it could fill the log
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	case errors.Is(err, jwtverify.ErrKeysUnavailable): // nobody was found out
+		s.Log.Error("panel login not checked", "err", err)
+		http.Error(w, "Cloudflare's signing keys are unavailable. Try again shortly.", http.StatusServiceUnavailable)
+		return
+	default:
+		s.Log.Warn("panel request without the owner's login", "source_ip", ip.String(), "err", err)
+		s.Alerts.Notify("panel_denied", map[string]string{"source_ip": ip.String(), "country": country})
+		if _, err := s.Bans.Fail(r.Context(), ip, country); err != nil {
+			s.Log.Error("ban not stored", "err", err)
+		}
+	}
+	e := security.AuditEntry{At: s.Now(), Listener: security.ListenerPanel, SourceIP: ip.String(), Country: country, Outcome: outcome}
+	if err := s.Audit.Record(context.WithoutCancel(r.Context()), e); err != nil {
+		s.Log.Error("audit log write failed", "err", err)
+	}
+	http.Error(w, "forbidden", http.StatusForbidden)
 }
 
 func (s *server) requireHost(next http.Handler) http.Handler {
@@ -203,18 +239,18 @@ type auditData struct {
 // if it is not the owner acting, this is how they find out. false means it
 // could not be recorded, so it must not happen; the answer is already sent.
 func (s *server) sensitive(w http.ResponseWriter, r *http.Request, action, detail string) bool {
-	ip, _ := netguard.FromContext(r.Context())
-	err := s.Audit.Record(r.Context(), security.AuditEntry{At: s.Now(), Listener: security.ListenerPanel, SourceIP: ip.String(),
+	c, _ := r.Context().Value(callerKey{}).(caller)
+	err := s.Audit.Record(r.Context(), security.AuditEntry{At: s.Now(), Listener: security.ListenerPanel, AccessName: c.name, SourceIP: c.ip, Country: c.country,
 		Tool: "(" + action + ")", Outcome: "requested", Args: detail})
 	if err != nil {
 		s.fail(w, "audit "+action, err)
 		return false
 	}
-	fields := map[string]string{"source_ip": ip.String()}
+	fields := map[string]string{"source_ip": c.ip}
 	if detail != "" {
 		fields["detail"] = detail
 	}
-	s.Log.Info("panel action", "action", action, "source_ip", ip.String())
+	s.Log.Info("panel action", "action", action, "source_ip", c.ip)
 	s.Alerts.Send(r.Context(), action, fields)
 	return true
 }

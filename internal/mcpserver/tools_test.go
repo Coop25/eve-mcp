@@ -102,7 +102,7 @@ type caller struct {
 
 func setup(t *testing.T) *caller {
 	c := &caller{t: t, st: newStore(t), f: &fakeFresher{}}
-	c.cs = connect(t, buildServer((&deps{st: c.st, fresh: c.f, now: func() time.Time { return t0 }}).tools(), false, false))
+	c.cs = connect(t, buildServer((&deps{st: c.st, fresh: c.f, now: func() time.Time { return t0 }}).tools(), false))
 	return c
 }
 
@@ -381,24 +381,15 @@ func TestPublic_ToolSet(t *testing.T) {
 		return newTool(name, "Test.", e, func(context.Context, none) (none, error) { return none{}, nil })
 	}
 	var unset Exposure
-	all := append(d.tools(), extra("lan", LANOnly), extra("untagged", unset), extra("location", Location))
+	all := append(d.tools(), extra("private", Private), extra("untagged", unset), extra("location", Location))
 	public := []string{"can_fly", "get_skill_queue", "get_skills", "list_characters"}
-	for _, c := range []struct {
-		public, location bool
-		want             []string
-	}{
-		{true, false, public},
-		{true, true, []string{"can_fly", "get_skill_queue", "get_skills", "list_characters", "location"}},
-		{false, false, []string{"can_fly", "get_skill_queue", "get_skills", "lan", "list_characters", "location", "untagged"}},
-	} {
-		cs := connect(t, buildServer(all, c.public, c.location))
-		if got := toolNames(t, cs); !slices.Equal(got, c.want) {
-			t.Errorf("public %v location %v: %v, want %v", c.public, c.location, got, c.want)
+	for location, want := range map[bool][]string{false: public, true: append(slices.Clone(public), "location")} {
+		cs := connect(t, buildServer(all, location))
+		if got := toolNames(t, cs); !slices.Equal(got, want) {
+			t.Errorf("location %v: %v, want %v", location, got, want)
 		}
-		if c.public {
-			if res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "lan"}); err == nil && !res.IsError {
-				t.Error("a LAN-only tool can be called on the public listener")
-			}
+		if res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "private"}); err == nil && !res.IsError {
+			t.Error("a private tool can be called")
 		}
 	}
 }

@@ -5,8 +5,7 @@ name: eve-mcp
 
 x-hardened: &hardened
   restart: unless-stopped
-  # Host networking keeps client addresses real; everything binds loopback
-  # except Caddy.
+  # cloudflared reaches the app over loopback; nothing here listens beyond it.
   network_mode: host
   read_only: true
   tmpfs: [/tmp]
@@ -26,37 +25,19 @@ services:
       EVE_CLIENT_SECRET: ${EVE_CLIENT_SECRET:?}
       EVE_CALLBACK_URL: https://eve.${EVE_DOMAIN:?}/callback
       EVE_MCP_SECRET_KEY: ${EVE_MCP_SECRET_KEY:?}
-      ALLOWED_IPS: ${ALLOWED_IPS:?}
-      # A socket only Caddy can open. On a port, any process on this machine
-      # could claim to be the desktop.
-      PANEL_LISTEN_ADDR: unix:/run/eve-mcp/panel.sock
+      PANEL_LISTEN_ADDR: 127.0.0.1:8090
       PANEL_HOST: eve.${EVE_DOMAIN:?}
       MCP_LISTEN_ADDR: 127.0.0.1:8091
       PUBLIC_MCP_URL: https://eve-mcp.${EVE_DOMAIN:?}/mcp
       CF_ACCESS_TEAM_DOMAIN: ${CF_ACCESS_TEAM_DOMAIN:?}
       CF_ACCESS_AUD: ${CF_ACCESS_AUD:?}
       CF_ACCESS_CLIENT_ID: ${CF_ACCESS_CLIENT_ID:?}
+      CF_ACCESS_PANEL_AUD: ${CF_ACCESS_PANEL_AUD:?}
+      PANEL_EMAIL: ${PANEL_EMAIL:?}
       ALERT_DISCORD_WEBHOOK: ${ALERT_DISCORD_WEBHOOK:?}
       DATA_DIR: /data
     volumes:
       - eve-mcp-data:/data
-      - panel-socket:/run/eve-mcp
-
-  caddy:
-    <<: *hardened
-    build:
-      context: .
-      dockerfile: caddy.Dockerfile
-    cap_add: [NET_BIND_SERVICE]
-    group_add: ["65532"] # may open the panel's socket
-    environment:
-      EVE_DOMAIN: ${EVE_DOMAIN:?}
-      CF_API_TOKEN: ${CF_API_TOKEN:?}
-    volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
-      - caddy-data:/data
-      - caddy-config:/config
-      - panel-socket:/run/eve-mcp:ro
 
   cloudflared:
     <<: *hardened
@@ -69,6 +50,3 @@ services:
 
 volumes:
   eve-mcp-data:
-  panel-socket:
-  caddy-data:
-  caddy-config:

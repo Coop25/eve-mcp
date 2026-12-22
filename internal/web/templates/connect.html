@@ -1,9 +1,5 @@
 {{define "content"}}
-<table>
-<tr><th>Endpoint</th><th>URL</th><th>Tools</th><th>Needs</th></tr>
-<tr><td>LAN</td><td><code>{{.LANURL}}</code></td><td>all</td><td>bearer token, from an allowed IP</td></tr>
-<tr><td>Public</td><td><code>{{.PublicURL}}</code></td><td>public only</td><td>bearer token and the Cloudflare Access service token</td></tr>
-</table>
+<p>Endpoint: <code>{{.PublicURL}}</code>. It needs the bearer token and the Cloudflare Access service token.</p>
 
 <h2>Bearer token</h2>
 {{if .Token}}
@@ -26,8 +22,6 @@
 <h2>Claude Code</h2>
 <p>Keep the single quotes: with double quotes the shell would write the secrets themselves into the config.</p>
 <pre>claude mcp add --scope user --transport http eve {{.PublicURL}} --header 'Authorization: Bearer ${EVE_MCP_TOKEN}' --header 'CF-Access-Client-Id: ${EVE_CF_ID}' --header 'CF-Access-Client-Secret: ${EVE_CF_SECRET}'</pre>
-<p>On the LAN, with every tool:</p>
-<pre>claude mcp add --scope user --transport http eve-lan {{.LANURL}} --header 'Authorization: Bearer ${EVE_MCP_TOKEN}'</pre>
 
 <h2>Codex</h2>
 <p>In <code>~/.codex/config.toml</code>:</p>
