@@ -91,7 +91,7 @@ longer holds stays, marked withdrawn.
 | SEC-50 | `.gitignore` excludes `.env*` (except `.env.example`), `*.db*`, `*.age` | file review |
 | SEC-51 | gitleaks runs as a pre-commit hook and in CI; CI fails on findings | CI workflow |
 | SEC-52 | CI runs `go vet`, `go test -race ./...`, `govulncheck ./...`, `staticcheck` on every push; actions pinned by SHA. A release image is built only after all of that passed, and only that job may write packages | CI and release workflows |
-| SEC-53 | Base images pinned by digest; dependency list limited as in the architecture doc | Dockerfile review |
+| SEC-53 | Base images pinned by digest. The tunnel follows `cloudflare/cloudflared:latest`, so that it gets fixes with every redeploy; dependency list limited as in the architecture doc | Dockerfile review |
 
 ## Accounts
 

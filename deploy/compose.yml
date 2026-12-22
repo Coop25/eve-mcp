@@ -58,7 +58,7 @@ services:
   # Cloudflare Tunnel. It gets its own token and none of the app's secrets.
   eve-mcp-tunnel:
     container_name: eve-mcp-tunnel
-    image: cloudflare/cloudflared:2026.12.2@sha256:1984c699f48667554b8249e4f4953bf3d217ec20a9f6974a3770fb79712087e4
+    image: cloudflare/cloudflared:latest
     <<: *hardened
     # Without --metrics it would show its statistics to the whole LAN.
     command: tunnel --no-autoupdate --metrics 127.0.0.1:${EVE_MCP_TUNNEL_METRICS_PORT:-20241} run
