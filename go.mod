@@ -5,6 +5,7 @@ go 1.26.0
 toolchain go1.26.12
 
 require (
+	github.com/ulikunitz/xz v0.5.18
 	golang.org/x/sync v0.25.0
 	modernc.org/sqlite v1.64.0
 )
