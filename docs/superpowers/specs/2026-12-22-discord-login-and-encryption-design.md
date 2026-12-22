@@ -1,6 +1,7 @@
 # One login, encrypted data: design
 
-Status: waiting for the owner's approval. Changes `2026-12-22-multi-user-design.md`; what
+Status: approved by the owner on 2026-12-22, with the two additions under "Added on
+approval". Changes `2026-12-22-multi-user-design.md`; what
 this document doesn't mention stays as it is.
 
 ## What the owner asked for (2026-12-22)
@@ -15,6 +16,26 @@ Agreed limit: the server syncs in the background, so it holds the keys. "Can't s
 the app never shows it. Somebody with full control of the server could still get to it.
 
 Not part of this: more EVE data, write actions, corporations, a button that wipes everybody.
+
+## Added on approval
+
+The owner also asked for a good interface, for the admin's tasks and for people to see how
+healthy their data is, and for a compose file to paste into Arcane, with uniquely named
+services, where only the `.env` has to be filled in.
+
+**Health of your data.** The first page after login answers "is my data up to date?" in one
+line, then lists only what needs attention with the button that fixes it, then every
+character with what is fresh and what is late, in words rather than endpoint names. It also
+says whether an MCP client is connected and when it was last used.
+
+**Admin.** One page for people, one for security (bans and the audit log, which can be
+filtered), and the state of the server: item list, alerts, last backup, version. It never
+says whether another person's data is healthy; that is about their EVE data.
+
+**Arcane.** `deploy/compose.yml` stands alone: no build, no file next to it but `.env`.
+Services and containers are `eve-mcp-app` and `eve-mcp-tunnel`, the volume `eve-mcp-data`.
+Backup and restore go through `docker exec eve-mcp-app`, so they need no compose file. A
+restore is checked and laid ready by the running app and swapped in when it restarts.
 
 ## How it works for a person
 
@@ -60,7 +81,8 @@ The website's host serves login, consent, token and revocation; the MCP host ser
   connect itself unseen.
 - Access tokens last 8 hours, refresh tokens 30 days from last use and are replaced on each
   use. A replaced one used again after 60 seconds ends the connection, since it was copied.
-- All are random and stored only as hashes. Every request looks its token up, so every
+- All are random, carry a keyed checksum, and are stored only as hashes. The checksum
+  tells a token of ours that has ended from one that was made up. Every request looks its token up, so every
   button above works on the next request.
 - An expired or disconnected token gets "log in again" and never counts towards a ban, nor
   does a request without one: clients start that way. An unknown token counts, as does an
@@ -104,11 +126,10 @@ guessed, and the ban per address stays.
 
 - The MCP address is now public with only our own login in front. That is the price of
   dropping Cloudflare's.
-- There are user reports of Claude Code and Codex not renewing a login by themselves,
-  though Claude Code's documentation says it does. If it happens, people log in again after
-  8 hours.
-- Neither client has been tried against this yet. **The first step of the build is a
-  bare login that both real clients connect to.** If one fails, I come back before going on.
+- There are user reports of Claude Code and Codex not renewing a login by themselves. If
+  it happens, people log in again after 8 hours.
+- Both were tried on 2026-12-22 against a bare login (Claude Code 2.1.355, Codex 0.179.0):
+  they log in, call a tool, and renew an expired login by themselves.
 
 ## Done when
 
