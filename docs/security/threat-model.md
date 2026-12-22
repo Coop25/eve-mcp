@@ -1,9 +1,10 @@
 # eve-mcp threat model
 
-Status: decided 2026-12-22. Both the MCP endpoint and the admin panel are public through
-Cloudflare Tunnel and Access; the owner first planned a LAN-only panel and dropped that
-the same day to need nothing but Cloudflare. Later that day other people came in as
-members, and Discord became the panel's only login. "I" is the owner, who is the admin. Goal, in the owner's words: none of this data leaks, period.
+Status: decided 2026-12-22. Both the MCP endpoint and the panel are public through
+Cloudflare Tunnel. The owner first planned a LAN-only panel, then Cloudflare Access in front
+of both. When other people came in as members, one Discord login replaced all of that, for
+the panel and for MCP, and every private file was encrypted. "I" is the owner, who is the
+admin. Goal, in the owner's words: none of this data leaks, period.
 Companion documents: `security-architecture.md` (the controls) and
 `security-requirements.md` (the testable SEC-nn requirements every task cites).
 
@@ -11,15 +12,15 @@ Companion documents: `security-architecture.md` (the controls) and
 
 | Asset | Where it lives | If it leaks |
 | --- | --- | --- |
-| EVE refresh tokens (16 read scopes per character) | SQLite, AES-GCM sealed | Anyone can read every character's data until the token is revoked |
-| `EVE_MCP_SECRET_KEY` | `.env` on the home server, offline backup | Unseals every refresh token in any copy of the database |
-| Live location and current ship | SQLite, MCP responses | Hunters find and kill my ships; the most dangerous leak in practice |
-| Assets, wallet, journal, orders, blueprints, net worth | SQLite, MCP responses | Reveals wealth and where it is stored; makes me a target |
-| Skills, clones, implants, fittings | SQLite, MCP responses | Reveals capabilities and doctrine |
-| MCP token and Access service token of a user | Hash on the home server; users' desktop env vars | Both together open that user's data |
-| Members' data and trust | SQLite, one file per user | They trusted me with it; the same harm as above, to somebody else |
+| EVE refresh tokens (16 read scopes per character) | The user's encrypted file, sealed once more | Anyone can read every character's data until the token is revoked |
+| `EVE_MCP_SECRET_KEY` | `.env` on the home server, offline backup | Opens every file and every EVE login in any copy of the data. If it is lost, so is everything |
+| Live location and current ship | The user's encrypted file, MCP responses | Hunters find and kill my ships; the most dangerous leak in practice |
+| Assets, wallet, journal, orders, blueprints, net worth | The user's encrypted file, MCP responses | Reveals wealth and where it is stored; makes me a target |
+| Skills, clones, implants, fittings | The user's encrypted file, MCP responses | Reveals capabilities and doctrine |
+| MCP login of a user (access and refresh token) | Hashes on the home server; the client's own storage on the user's computer | Opens that user's data until it is ended |
+| Members' data and trust | One encrypted file per user | They trusted me with it; the same harm as above, to somebody else |
 | EVE app client secret | `.env` | Lets someone impersonate the app at SSO (no data by itself) |
-| Audit log | SQLite | Reveals what I asked and when |
+| Audit log, people and Discord IDs | The shared encrypted file | Reveals who uses this, what they asked and when |
 
 ESI is read-only for every scope we request, so no attacker can move ISK, items or
 ships through this system. Every threat below is a confidentiality threat.
@@ -34,30 +35,31 @@ ships through this system. Every threat below is a confidentiality threat.
    item names are chosen by other players and flow into tool results that an AI
    reads. They can carry prompt-injection text.
 4. **A compromised AI client or desktop.** Malware or a tricked agent on my desktop
-   holds the MCP credentials.
+   holds the MCP login.
 5. **A compromised dependency or build pipeline.** A malicious Go module, base image
    or GitHub Action.
 6. **A member,** curious or with a taken-over Discord account or desktop. Has a working
-   login and credentials, and wants what belongs to me or another member.
+   login, and wants what belongs to me or another member.
 7. **Me, by mistake.** Committing `.env`, pasting a token into a chat, misrouting a
-   tunnel, loosening an Access policy, leaving a debug log on.
+   tunnel, losing the key, leaving a debug log on.
 
 ## Trust boundaries
 
 ```
-Internet ──► Cloudflare edge (Access + WAF) ──► cloudflared (home server)
+Internet ──► Cloudflare edge (US only, rate limit) ──► cloudflared (home server)
                                                    │
                          eve-mcp.<domain>          ├─► 127.0.0.1:8091 MCP ───┐
-                         eve.<domain>              └─► 127.0.0.1:8090 panel ─┴─► SQLite
+                         eve.<domain>              └─► 127.0.0.1:8090 panel ─┴─► encrypted SQLite
 eve-mcp sync worker ──► ESI / EVE SSO / EVE Ref (outbound only)
+panel ──► Discord (outbound only)
 ```
 
-Crossing into the MCP listener requires: a Cloudflare Access service token, a valid
-Access JWT the app verifies itself, and the MCP token of the same user. Crossing into the
-panel requires a Discord login, with two-factor authentication, as a user I added. Both
-require coming from the US. The local door, while opened by hand, needs the LAN and my own
-Discord login. Between two users there is a boundary too: each request works on one user's
-file, chosen by who signed in and never by what the request says.
+Crossing into the panel requires a Discord login as a user I added. Crossing into the MCP
+listener requires an access token, which only that same login and a press on **Connect** give.
+Both require coming from the US. Cloudflare checks nobody's identity. The local door, while
+opened by hand, needs the LAN and my own Discord login. Between two users there is a boundary
+too: each request works on one user's file, chosen by who signed in and never by what the
+request says.
 
 ## Threats and answers
 
@@ -65,50 +67,67 @@ Each row names the requirement(s) in `security-requirements.md` that close it.
 
 | # | Threat | Answer |
 | --- | --- | --- |
-| T1 | Scanner reaches the panel over the internet | Only the login page answers; the app bans repeat offenders and serves only the US (SEC-08, SEC-17, SEC-18, SEC-31) |
-| T2 | Access is switched off or the tunnel is misrouted | Without a valid JWT the MCP listener refuses everything; neither listener takes the other's credentials (SEC-01, SEC-03, SEC-10) |
-| T3 | Request reaches the MCP listener without passing Cloudflare Access | App verifies `Cf-Access-Jwt-Assertion` signature, `aud`, `iss`, expiry and service-token identity on every request (SEC-10) |
-| T4 | Stolen Access service token | Still needs the same user's MCP token; the first wrong one raises an alert, the fifth bans the address (SEC-11, SEC-14, SEC-17) |
-| T5 | Stolen MCP token | Still needs the same user's service token; a new one from the panel takes effect on the next request (SEC-11, SEC-12) |
-| T6 | Brute force or flooding of `/mcp` | Cloudflare rate-limit rule plus address bans, US-only access and an app lockout (SEC-13, SEC-17, SEC-18, SEC-31) |
+| T1 | Scanner reaches the panel over the internet | Only the login pages answer; the app bans repeat offenders and serves only the US (SEC-08, SEC-17, SEC-18, SEC-31) |
+| T2 | The tunnel is misrouted, or a Cloudflare rule is switched off | Neither listener takes the other's credentials; the app checks country and bans itself (SEC-01, SEC-03, SEC-18) |
+| T3 | Stranger calls the public `/mcp` | Without a token of this server there is only the address of the login (SEC-02, SEC-11) |
+| T4 | A website or another program gets itself a login | Logins go only to this computer, need PKCE, and the person is always asked by name (SEC-80, SEC-81, SEC-83, SEC-88) |
+| T5 | Stolen MCP login | A copied refresh token ends the connection once both sides have used it; the user or I can disconnect it at once (SEC-84, SEC-86) |
+| T6 | Brute force or flooding of `/mcp` and the login | Tokens too long to guess, Cloudflare rate-limit rule, address bans, US only (SEC-17, SEC-18, SEC-31, SEC-85) |
 | T7 | Location leak to a hunter | Live location tools are not served unless that user switches `public_location` on (SEC-20) |
 | T8 | Prompt injection through player-chosen names | Strings sanitized and length-capped; tool descriptions mark results as data; no tool can send anything anywhere (SEC-21, SEC-22) |
 | T9 | Tokens or secrets in logs | Redacting logger; tests assert no token, code or `Authorization` value ever reaches a log line (SEC-40) |
-| T10 | Database copy or backup stolen | Refresh tokens sealed with a key kept outside the database and outside backups; backups encrypted with `age` (SEC-41, SEC-42) |
+| T10 | Data folder, disk or backup stolen | Every private file is encrypted with a key kept outside the data and outside backups; backups encrypted again with `age` (SEC-41, SEC-42, SEC-44) |
 | T11 | `.env` or a token committed to git | `.gitignore`, gitleaks pre-commit hook and CI job, private GitHub repo (SEC-50, SEC-51) |
-| T12 | Malicious dependency or action | `govulncheck` and dependency review in CI, actions pinned by SHA, base images pinned by digest, minimal dependencies (SEC-52, SEC-53) |
+| T12 | Malicious dependency or action | `govulncheck` in CI, dependency review where available, actions pinned by SHA, base images pinned by digest, minimal dependencies (SEC-52, SEC-53) |
 | T13 | Container escape or lateral movement | Distroless nonroot image, read-only root fs, all capabilities dropped, `no-new-privileges` (SEC-32) |
-| T14 | CSRF or DNS rebinding against the panel | Host header must equal the panel name; POSTs need a matching Origin; `/mcp` rejects any request with an `Origin` header (SEC-04, SEC-15) |
-| T15 | OAuth callback abuse (forged state, code injection) | State bound to a cookie, JWT verified against EVE's JWKS, route behind the panel login and tied to the session that asked (SEC-05, SEC-08) |
-| T16 | Cloudflare, GitHub or Discord account takeover | Hardware-key 2FA (YubiKey) on all of mine, two-factor authentication required of members; Access policy changes and every sensitive panel action alert (SEC-14, SEC-60) |
-| T17 | Unnoticed abuse | Audit log of every MCP call with Access identity and source IP, visible on the panel, to members for their own calls; alerts on bans, wrong bearers and every sensitive panel action (SEC-14, SEC-16) |
-| T18 | Desktop config files hold credentials in plain text | Claude Code and Codex read both credentials from environment variables, not config files (SEC-61) |
-| T19 | Another process on the home server passes for the owner | It has no Access JWT and no session (SEC-08, SEC-10) |
+| T14 | CSRF, framing or DNS rebinding against the panel | Host header must equal the panel name; POSTs need a matching Origin; no page can be framed; `/mcp` rejects any request with an `Origin` header (SEC-04, SEC-15, SEC-88) |
+| T15 | EVE callback abuse (forged state, code injection) | State bound to a cookie, JWT verified against EVE's JWKS, route behind the panel login and tied to the session that asked (SEC-05, SEC-08) |
+| T16 | Cloudflare, GitHub or Discord account takeover | Hardware-key 2FA (YubiKey) on all of mine; every sign-in and sensitive panel action alerts (SEC-14, SEC-60) |
+| T17 | Unnoticed abuse | Audit log of every MCP call with user and source IP, shown to me without members' arguments and to members for their own calls; alerts on bans, copied logins and every sensitive panel action (SEC-14, SEC-16) |
+| T18 | A credential is copied into a chat, a file or a repository | Nobody ever sees one: the client gets it through the browser and keeps it itself (SEC-83, SEC-85) |
+| T19 | Another process on the home server passes for the owner | It has no token and no session (SEC-08, SEC-11) |
 | T20 | Attacker provokes the emergency access | Only a command on the server opens the local door, for 30 minutes, with an alert (SEC-09, SEC-14) |
-| T21 | A member reaches another's data, or guesses which characters others have | One file and one key per user; the user comes from the credentials, never from the request; unknown and foreign look the same (SEC-70) |
+| T21 | A member reaches another's data, or guesses which characters others have | One file and one key per user; the user comes from the login, never from the request; unknown and foreign look the same (SEC-70) |
 | T22 | Two users sign in with one character, or one is tricked into adding a character to somebody else's account | One owner per character; the sign-in is tied to the session that started it (SEC-05, SEC-71) |
-| T23 | A member turns out hostile or their credentials are stolen | Suspend, remove or cut off everyone, on the next request, from the panel or the server (SEC-72) |
-| T24 | A member uses the admin's pages or locks the others out | Pages answer 404; lockouts by a user's service token hit only that user (SEC-13, SEC-74) |
+| T23 | A member turns out hostile or their login is stolen | Disconnect, suspend, remove or cut off everyone, on the next request, from the panel or the server (SEC-72, SEC-86) |
+| T24 | A member uses the admin's pages or shuts the others out | Pages answer 404; bans go by address, and nothing one address does closes MCP for all (SEC-17, SEC-74) |
 | T25 | A stranger's Discord account signs in | Only IDs the admin entered; strangers are banned after five tries, with an alert (SEC-08, SEC-14, SEC-17) |
+| T26 | An honest client gets its owner banned by retrying | Ended and expired tokens are recognised and never count (SEC-87) |
+| T27 | The admin looks into members' data | The app doesn't show it: no characters, no number of them, no arguments (SEC-73, SEC-75). See the accepted risks for what remains |
 
 ## Accepted risks
 
-- **The panel is on the internet, behind Discord alone.** Whoever takes over my Discord
+- **Discord is the only lock,** for the panel and for MCP. Whoever takes over my Discord
   account is the admin; a member's, that member. Discord sessions are a common target of
-  malware. Every sign-in sends an alert.
-- **Members trust the host.** The panel doesn't show me their data, but I hold the keys and
-  could read it. The README tells them.
+  malware. Every sign-in sends an alert. Two-factor authentication is not checked, so a
+  member's weak Discord account is a way to that member's data.
+- **The MCP address is public with only our own login in front.** A mistake in that code is
+  open to the internet. That is the price of dropping Cloudflare's login.
+- **A stolen MCP login works until it is noticed.** An access token up to 8 hours, a refresh
+  token for as long as the thief alone keeps renewing it. The real client's next renewal, or
+  Disconnect, ends it. A copy used within 60 seconds of the real one is not noticed.
+- **Any program on the user's computer can ask to be connected,** since the client has no
+  secret. The page can't tell which program asks. The person has to press **Connect**.
+- **Members trust the host.** The app doesn't show me their data, but the server holds the key,
+  so I could get at it. The log and the alerts also give away a little: character IDs, and when
+  a member adds or loses a character. The README tells them.
+- **Encryption doesn't notice tampering,** and file sizes and times stay visible.
+- **Without `EVE_MCP_SECRET_KEY` everything is lost,** backups included. I keep a copy offline.
+- **A new `EVE_MCP_SECRET_KEY` makes old MCP logins look made up,** so clients that weren't
+  logged out first get their address banned.
 - **Restoring a backup brings back old decisions,** such as removed users. So it starts cut
   off, and I check the users first.
 - **A removed member's data stays in backups** until those expire, 30 days by default.
 - **No Discord, no panel.** While Discord is down I can't sign in, on the local door
-  either. Syncing and the MCP endpoint go on.
+  either, and nobody who isn't signed in already can connect an MCP client. Syncing and
+  connected clients go on.
 - **The local door is plain HTTP.** While it is open, somebody on the LAN who can listen in
-  can take over the session, though not get an MCP token.
-- **Bans go by address.** Somebody on a network I share can get that network banned; I lift it on the panel. A VPN exit in the US passes
-  the country check, and still needs both credentials.
+  can take over the session, though not connect an MCP client.
+- **Bans go by address.** Somebody on a network I share can get that network banned; I lift it on
+  the panel. A VPN exit in the US passes the country check, and still needs a login.
 - **Home server root compromise** exposes everything: the key sits in `.env` next to
-  the database. Mitigated only by keeping that box patched and single-purpose.
+  the data. The same goes for whoever can use Docker or Arcane there. Mitigated only by
+  keeping that box patched and single-purpose.
 - **Cloudflare sees MCP and panel traffic in clear** at its edge, as with every other service
   behind Cloudflare.
 - **CCP sees what the app requests,** by design of ESI.

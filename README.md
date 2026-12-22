@@ -1,50 +1,45 @@
 # eve-mcp
 
-A self-hosted server that keeps EVE Online characters' data synced from ESI and serves it
-to Claude Code and Codex as an MCP server. It has one admin and any number of members the
-admin adds. Each signs in to the panel with Discord, adds their own characters and gets
-their own MCP token, which reaches those characters and no others. Everything is reached
-through Cloudflare Tunnel, and everything it asks ESI for is read-only.
+A server you run at home that lets Claude Code and Codex answer questions about your EVE
+Online characters. It keeps their data up to date from EVE's official API (ESI) and hands it
+over through MCP, the protocol those programs use to reach outside tools. It only reads.
 
-MCP tools so far: `list_characters`, `get_skills`, `get_skill_queue`, `can_fly`.
+You are the admin and decide who else may use it. Everybody logs in with Discord, adds their
+own characters, and connects their own Claude Code or Codex. Each person reaches their own
+characters and nobody else's.
 
-## Security model
+The tools so far: `list_characters`, `get_skills`, `get_skill_queue`, `can_fly`.
 
-Read these before changing anything; they win over every other document:
-[threat model](docs/security/threat-model.md),
-[architecture](docs/security/security-architecture.md),
-[requirements](docs/security/security-requirements.md) (the SEC-nn numbers below).
+**Setting up:** [what you need](#what-you-need) ·
+[EVE](#1-eve-application) · [Discord](#2-discord-application) ·
+[Cloudflare](#3-cloudflare) · [start it](#4-start-it) · [first login](#5-first-login) ·
+[connect a client](#6-connect-claude-code-or-codex) · [checklist](#7-checklist)
 
-| Listener | Bind | Address | Who gets in |
-| --- | --- | --- | --- |
-| Panel | `127.0.0.1:8090` | `https://eve.<domain>` | users the admin added, by Discord login with two-factor authentication |
-| MCP | `127.0.0.1:8091` | `https://eve-mcp.<domain>/mcp` | a user's Access service token plus the same user's MCP token |
+**Running it:** [people](#people) · [what the admin can see](#what-the-admin-can-and-cannot-see) ·
+[backups](#backups) · [local door](#if-cloudflare-is-down-the-local-door) ·
+[if something leaked](#if-something-leaked) · [development](#development)
 
-The app checks Cloudflare's signature on every MCP request itself, so that endpoint
-stays closed if Access is ever misconfigured. The panel has no Access login in front of
-it: Discord is its only lock, so protect that account well. Everything must come from
-the US: any other country bans the address on sight. Five failed sign-ins from one
-address in a day ban it too. Bans last until the admin lifts them on the Audit page. A
-browser where the admin is already signed in can open it from a banned address; signing
-in from one doesn't work, so use another network or the local door then. Five failures
-in 10 minutes spread over several addresses lock the MCP endpoint for 15 minutes: for
-one user if their service token was used, otherwise for everybody.
+## What you need
 
-After making a new MCP token, update `EVE_MCP_TOKEN` and restart the clients before
-using them, or the old token gets your own address banned.
+- A server at home that is always on, with Docker. [Arcane](https://getarcane.app), a web page
+  for managing Docker, is optional.
+- A domain whose DNS is at Cloudflare. The free plan is enough. Below it is `example.com`; the
+  server uses `eve.example.com` for its website, the panel, and `eve-mcp.example.com` for MCP.
+- An EVE account and a Discord account. **Discord is the only lock on this server.** Whoever
+  gets into your Discord account is the admin here. Turn on two-factor authentication there,
+  with a hardware key if you have one. The server doesn't check that you did.
+- To be in the US. Requests from any other country are refused, and the address is banned.
 
-Security alerts go to Discord; the
-[architecture](docs/security/security-architecture.md#3-lockout-rate-limits-alerts)
-lists them. An alert for something you didn't do on the panel means someone else is in.
+Every value you collect goes into one file, `.env`. Start from
+[`.env.example`](.env.example), which has them in the same order as the steps below.
 
-## Deploy
+## 1. EVE application
 
-### 1. EVE developer application
-
-At <https://developers.eveonline.com/applications> create an application:
+This lets people log their characters in. At <https://developers.eveonline.com/applications>
+create an application:
 
 - Connection type: **Authentication & API Access**
-- Callback URL: `https://eve.<domain>/callback`
+- Callback URL: `https://eve.example.com/callback`
 - Scopes, exactly these 16:
 
 ```
@@ -57,177 +52,317 @@ esi-location.read_ship_type.v1 esi-location.read_online.v1
 esi-fittings.read_fittings.v1 esi-characters.read_loyalty.v1
 ```
 
-### 2. Cloudflare
+The client ID and secret go into `EVE_CLIENT_ID` and `EVE_CLIENT_SECRET`.
 
-Create the Access application *before* the tunnel, so the MCP hostname is never reachable
-without it.
+## 2. Discord application
 
-1. **Service token** (Access > Service credentials) for yourself. Keep the client ID and
-   secret; the secret is shown once. The client ID goes into `CF_ACCESS_CLIENT_ID`.
-2. **MCP application**, self-hosted, on `eve-mcp.<domain>`, with exactly one policy:
-   action **Service Auth**, include that service token and later one per member, each by
-   name. Never "any service token". No login methods, no bypass. Its AUD tag goes into
-   `CF_ACCESS_AUD`.
-3. **Tunnel** with two public hostnames: `eve.<domain>` → `http://127.0.0.1:8090` and
-   `eve-mcp.<domain>` → `http://127.0.0.1:8091`. The catch-all stays `http_status:404`.
-   Copy the tunnel token.
-4. **WAF rate limit** on the MCP endpoint and the panel's sign-in: requests where
-   `http.request.uri.path eq "/mcp" or starts_with(http.request.uri.path, "/login")`,
-   block above 120 per minute per IP. Plans that only offer 10-second periods: 20 per 10
-   seconds.
-5. **WAF custom rule**, action Block:
-   `(http.host in {"eve.<domain>" "eve-mcp.<domain>"} and ip.src.country ne "US")`. The
-   app bans those addresses itself; this stops them before they reach the house. Keep
-   **Network > IP Geolocation** on: without the country header the app refuses everyone.
-
-Never forward ports 80 or 443 to the home server; the tunnel only connects outwards.
-
-### 3. Discord
+This is the login for everybody.
 
 1. At <https://discord.com/developers/applications> create an application. Its client ID
-   and secret (OAuth2 page) go into `DISCORD_CLIENT_ID` and `DISCORD_CLIENT_SECRET`.
-2. On the same page add the redirects `https://eve.<domain>/login/callback` and, for the
-   local door, `http://<server LAN IP>:47615/login/callback`. They must match exactly.
-3. `DISCORD_OWNER_ID`: turn on Settings > Advanced > Developer Mode in Discord,
-   right-click your name, **Copy User ID**.
-4. A webhook in a private channel for `ALERT_DISCORD_WEBHOOK`.
+   and secret, on the OAuth2 page, go into `DISCORD_CLIENT_ID` and `DISCORD_CLIENT_SECRET`.
+2. On the same page add the redirect `https://eve.example.com/login/callback`. It must match
+   exactly.
+3. Your own user ID goes into `DISCORD_OWNER_ID` and makes you the admin. In Discord turn on
+   Settings > Advanced > Developer Mode, then right-click your name and choose
+   **Copy User ID**.
+4. In a private channel of your own make a webhook. Its URL goes into
+   `ALERT_DISCORD_WEBHOOK`. Security alerts arrive there.
 
-### 4. Start it
+## 3. Cloudflare
+
+Cloudflare Tunnel makes the server reachable without opening your home network: a small
+program at home connects outwards, and Cloudflare passes requests through it. Nobody logs in
+at Cloudflare. Never forward ports to the server.
+
+1. **Tunnel.** [Create a tunnel](https://developers.cloudflare.com/tunnel/setup/) in the
+   dashboard. You don't need to run the install command it shows, but copy the long token out
+   of it into `TUNNEL_TOKEN`. Give the tunnel two published applications:
+
+   | Hostname | Service |
+   | --- | --- |
+   | `eve.example.com` | `http://127.0.0.1:8090` |
+   | `eve-mcp.example.com` | `http://127.0.0.1:8091` |
+
+   Everything else stays at the default, which answers 404.
+
+2. **Rule: only the US.** Under the domain's security rules make a custom rule with action
+   **Block**:
+
+   ```
+   (http.host in {"eve.example.com" "eve-mcp.example.com"} and ip.src.country ne "US")
+   ```
+
+   The server bans those addresses itself. This stops them before they reach your house. Keep
+   **Network > IP Geolocation** on: without the country the server refuses everyone.
+
+3. **Rule: not too fast.** Make a rate limiting rule for the paths that answer before anybody
+   has logged in:
+
+   ```
+   http.request.uri.path eq "/mcp" or starts_with(http.request.uri.path, "/login") or starts_with(http.request.uri.path, "/oauth/")
+   ```
+
+   Block above 120 requests per minute per IP. The free plan only counts per 10 seconds: use
+   20 there. It also has only one such rule, and it covers the whole domain.
+
+4. **No bot checks on these two hosts.** Cloudflare can ask visitors to prove they are human.
+   Claude Code and Codex are programs and can't. Claude Code even fetches its login from the
+   *panel's* host with a program and not with your browser (it calls itself `Bun/1.5.0`, in our
+   test). With a check in the way, the browser part works and the login still fails. So:
+   - Turn **Bot Fight Mode** off, in the security settings under bot traffic. It covers the
+     whole domain, and a rule can't make an exception.
+   - On paid plans with Super Bot Fight Mode, make a custom rule with action **Skip** for the
+     two hosts.
+   - Turn **Browser integrity check** off, for the domain or for the two hosts with a
+     configuration rule.
+   - Add no rule that sends a challenge to these hosts, and don't leave "Under Attack" mode on.
+
+## 4. Start it
+
+Make the key that encrypts everything, and put it into `EVE_MCP_SECRET_KEY`:
+
+```sh
+openssl rand -hex 32
+```
+
+> **Keep a copy of this key in your password manager, now.** Without it nobody can read the
+> data or any backup again. You would start from nothing.
+
+### The image
+
+The finished image, `ghcr.io/coop25/eve-mcp`, comes from the release workflow. **It isn't
+published yet.** Until it is, build it on the server, in a copy of this repository:
+
+```sh
+docker build -t eve-mcp:local .
+```
+
+and set `EVE_MCP_IMAGE=eve-mcp:local` in `.env`. Once it is published, remove that line, or set
+it to a version such as `ghcr.io/coop25/eve-mcp:0.1.0` to decide yourself when to update. If the
+package on GitHub is private, the server has to be logged in to `ghcr.io` first.
+
+### With Arcane
+
+1. Open **Projects**, choose **Create Project** and name it `eve-mcp`.
+2. Paste all of [`deploy/compose.yml`](deploy/compose.yml). Change nothing in it.
+3. Choose **Add .env file** and paste your filled-in `.env`.
+4. Choose **Create Project**, then **Up**.
+
+To update later: with the published image choose **Redeploy**, which fetches the newest one.
+With an image you built yourself, build it again and choose **Up**. If Arcane tries to download
+`eve-mcp:local`, set the pull policy in the **Deploy** menu to never pull.
+
+Whoever can log in to Arcane can read the key. Protect it like the server itself.
+
+### With plain Docker Compose
+
+In a copy of this repository:
 
 ```sh
 cp .env.example .env && chmod 600 .env   # then fill it in
-openssl rand -hex 32                     # EVE_MCP_SECRET_KEY
-docker compose --env-file .env -f deploy/compose.yml up -d --build
-docker compose --env-file .env -f deploy/compose.yml logs app
+docker compose --env-file .env -f deploy/compose.yml up -d
 ```
 
-Put an offline copy of `EVE_MCP_SECRET_KEY` in the password manager. Then open
-`https://eve.<domain>`, sign in and add the characters.
+To update later: build or `docker pull` the new image, then run the last line again.
 
-### 5. Check it (every time the deployment changes)
+### Did it start?
 
-- [ ] SEC-30: the tunnel has the two hostnames above, then 404. The router forwards no
-      ports.
-- [ ] SEC-31: the Access application has its one policy. In a private window
-      `https://eve.<domain>` shows the panel's Discord sign-in, and a Discord account
-      that is not a user is refused.
-      `curl -i https://eve-mcp.<domain>/mcp` without headers is refused by Cloudflare.
-      Both WAF rules are on.
-- [ ] SEC-32: `docker inspect -f '{{.Config.User}} {{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}} {{.HostConfig.PidsLimit}} {{.HostConfig.Memory}}' eve-mcp-app-1`
+`docker logs eve-mcp-app` shows a line with `listening`. If a setting is missing or wrong, it
+says which.
+
+## 5. First login
+
+Open `https://eve.example.com`, sign in with Discord, and add a character. EVE asks you to log
+in and to agree. For a character on another EVE account, choose "Log in with a different
+account" there, or use a private window. The Overview page shows how fresh each character's
+data is.
+
+## 6. Connect Claude Code or Codex
+
+The Connect page has these commands with your address filled in.
+
+**Claude Code:**
+
+```sh
+claude mcp add --scope user --transport http --client-id eve-mcp eve https://eve-mcp.example.com/mcp
+claude mcp login eve
+```
+
+**Codex**, which starts the login by itself:
+
+```sh
+codex mcp add eve --url https://eve-mcp.example.com/mcp --oauth-client-id eve-mcp
+```
+
+The browser opens and asks whether to connect the program to your account. Press **Connect**
+only if you just started this yourself. There is no password or token to copy.
+
+The login renews itself while you use it, and ends after 30 days without use. If a client says
+it isn't logged in, run `claude mcp login eve` or `codex mcp login eve`. The Connect page lists
+what is connected and when it was last used, with a **Disconnect** button for each.
+
+## 7. Checklist
+
+Go through this after setting up, and whenever you change the deployment. The numbers are from
+the [security requirements](docs/security/security-requirements.md).
+
+- [ ] SEC-30: the tunnel has the two hostnames above, then 404. The router forwards no ports.
+- [ ] SEC-31: both Cloudflare rules are on, and the bot checks are off.
+- [ ] A program gets through to the login. This prints JSON, not a web page:
+      `curl -A 'Bun/1.5.0' https://eve.example.com/.well-known/oauth-authorization-server`
+- [ ] MCP is closed without a login. This prints `401` and a `www-authenticate` line:
+      `curl -i https://eve-mcp.example.com/mcp`
+- [ ] A Discord account that you didn't add is refused.
+- [ ] SEC-32: `docker inspect -f '{{.Config.User}} {{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}} {{.HostConfig.PidsLimit}} {{.HostConfig.Memory}}' eve-mcp-app`
       prints `65532:65532 true [ALL] [no-new-privileges:true] 128 536870912`.
-- [ ] `sudo ss -ltnp` on the home server shows 8090, 8091 and 20241 (cloudflared metrics)
-      on 127.0.0.1 only, and nothing on 47615.
-- [ ] Make a token on the panel: a `token_created` alert arrives in Discord.
-- [ ] With a second user: neither sees the other's characters on the panel or through MCP.
+- [ ] `sudo ss -ltnp` on the server shows ports 8090, 8091 and 20241 on 127.0.0.1 only, and
+      nothing on 47615.
+- [ ] Signing in sends a `panel_login` alert to your Discord channel.
+- [ ] With a second person: neither sees the other's characters, on the panel or through MCP.
+- [ ] The key is in your password manager, and a backup has been restored once as a test.
+- [ ] SEC-60: two-factor authentication with a hardware key on your Discord, Cloudflare and
+      GitHub accounts, and on the EVE account that owns the application.
 
-### Accounts (SEC-60, SEC-61)
-
-- [ ] Hardware-key 2FA (YubiKey) on Cloudflare, GitHub, the EVE account that owns the
-      developer application, and Discord. Discord is the panel's only login.
-- [ ] Cloudflare notification for Access policy changes, by email.
-- [ ] MCP credentials only in environment variables on the desktop, as below.
-
-## If Cloudflare is down: the local door
-
-Set `LOCAL_PANEL_URL=http://<server LAN IP>:47615` once (any unusual port will do; give
-the server a fixed address). When you need it, on the home server:
-
-```sh
-docker compose --env-file .env -f deploy/compose.yml exec app /eve-mcp local-access       # open for 30 minutes
-docker compose --env-file .env -f deploy/compose.yml exec app /eve-mcp local-access off   # shut it now
-```
-
-Then open that address from the LAN and sign in with Discord. Only the admin can. The
-connection is not encrypted, so making a token, adding characters and adding, editing or
-removing users work only at the normal address.
-A lockout is no reason to use it: that closes the MCP endpoint, not the panel. If the
-server runs a firewall, allow the port from the LAN only.
-
-## Connect Claude Code and Codex
-
-Set three user environment variables on the desktop: `EVE_MCP_TOKEN` (panel >
-Connect > New token, shown once), `EVE_CF_ID` and `EVE_CF_SECRET` (your
-Access service token; members get theirs from the admin).
-The Connect page has these snippets with the real URLs filled in.
-
-Claude Code. Keep the **single** quotes: in double quotes the shell replaces the
-variables and the secrets themselves end up in Claude's config file.
-
-```sh
-claude mcp add --scope user --transport http eve https://eve-mcp.<domain>/mcp --header 'Authorization: Bearer ${EVE_MCP_TOKEN}' --header 'CF-Access-Client-Id: ${EVE_CF_ID}' --header 'CF-Access-Client-Secret: ${EVE_CF_SECRET}'
-```
-
-Afterwards check that `~/.claude.json` contains `${EVE_MCP_TOKEN}` and not the token.
-
-Codex, in `~/.codex/config.toml`:
-
-```toml
-[mcp_servers.eve]
-url = "https://eve-mcp.<domain>/mcp"
-bearer_token_env_var = "EVE_MCP_TOKEN"
-env_http_headers = { "CF-Access-Client-Id" = "EVE_CF_ID", "CF-Access-Client-Secret" = "EVE_CF_SECRET" }
-```
-
-## Users
+## People
 
 To add somebody:
 
-1. They send you their Discord ID (Settings > Advanced > Developer Mode, right-click their
-   own name, **Copy User ID**) and turn on two-factor authentication in Discord.
-2. In Cloudflare make a service token for them and add it to the MCP application's policy.
-3. On the panel's Admin page add them: name, Discord ID, the token's client ID.
-4. Send them the token's ID and secret privately. The app never stores the secret.
-5. They sign in at `https://eve.<domain>`, add their characters, make an MCP token and set
-   up their client as above.
+1. They send you their Discord user ID, found as in [step 2](#2-discord-application). Ask them
+   to turn on two-factor authentication in Discord.
+2. Add their name and ID on the People page.
+3. They open `https://eve.example.com`, sign in, add characters and connect their client.
 
-What you can do about a user, on the Admin page:
+What you can do on the People page:
 
-- **Suspend** stops their panel, MCP and syncing at the next request and keeps their data.
-- **Remove** deletes their data and what they asked for in the audit log, and revokes their
-  EVE tokens. Afterwards delete their
-  service token in Cloudflare too. Backups keep their data until they expire.
-- **Cut off everyone** stops all members, and MCP for you as well. If the panel is out of
-  reach, run it on the server:
-  `docker compose --env-file .env -f deploy/compose.yml exec app /eve-mcp cut-off`
+| Button | What it does | Undo |
+| --- | --- | --- |
+| Disconnect MCP | Their Claude Code and Codex stop at the next request | They log in again |
+| Disconnect MCP for everyone | The same for all, you included | Each logs in again |
+| Suspend | Stops their website, MCP and syncing. Their data stays | Restore |
+| Cut off everyone | Suspends all members, and closes MCP for you too | Let everyone back in |
+| Remove | Deletes the account and all its data, and ends its EVE access | None |
 
-Members should know: the panel doesn't show you their characters or what they ask, but
-whoever runs the server holds the keys and could read all of it.
+Backups made earlier keep a removed person's data until they expire, 30 days unless you change
+that. If the panel is out of reach, cut everybody off on the server:
+
+```sh
+docker exec eve-mcp-app /eve-mcp cut-off
+```
+
+**Banned addresses.** Five failed logins from one address in a day ban it, and so does a single
+request from outside the US. An expired or disconnected client doesn't count. You lift bans on
+the Security page. From a banned address that works only in a browser where you are already
+signed in. Otherwise use another network, or the local door.
+
+## What the admin can and cannot see
+
+Members should know this, so show it to them.
+
+The panel shows the admin each person's name, Discord ID, status and last use of MCP. In the
+audit log it shows when they called which tool, from which address and with what result. It
+does not show their characters, how many they have, whether their data is up to date, or what
+they asked. The audit log and the alerts do say when a member added or removed a character, but
+not which one.
+
+Everything private is encrypted on disk, with a different key for each person. That protects a
+stolen disk or backup. **It does not protect anybody from the person who runs the server.** The
+server fetches data while you sleep, so it has the key. Whoever controls the server has it too
+and could get at all the data. The container's log also contains the EVE IDs of characters. Only
+join a server whose admin you trust.
 
 ## Backups
 
-`scripts/backup.sh` writes one `age`-encrypted archive with all users' data and never
-touches `.env` (SEC-42). It needs `sqlite3` and `age` on the home server. Create the key pair
-with `age-keygen` on another machine, keep the private key offline, and run it nightly
-as root:
+`scripts/backup.sh` writes one file with everybody's data, still encrypted with your secret key
+and encrypted again with [age](https://age-encryption.org). It never includes `.env`. It needs
+`docker` and `age` on the server.
 
-```
-15 4 * * * root BACKUP_AGE_RECIPIENT=age1... /opt/eve-mcp/scripts/backup.sh
-```
+1. On another computer run `age-keygen -o key.txt`. Keep `key.txt` off the server. It prints a
+   public key that starts with `age1`.
+2. Copy the `scripts` folder to the server and run the backup every night, for example with this
+   line in `/etc/cron.d/eve-mcp`:
 
-To restore, on the home server as root, from the repository root, with `.env` in place. It
-works on a new server too:
+   ```
+   15 4 * * * root BACKUP_AGE_RECIPIENT=age1... /opt/eve-mcp/scripts/backup.sh
+   ```
+
+3. Copy the files somewhere else as well. A backup on the same disk dies with it.
+
+`BACKUP_DIR` is where they go (`/var/backups/eve-mcp`), and `BACKUP_KEEP_DAYS` how long they stay
+(30). The Server page shows when the last one was made.
+
+### Restore
+
+The server must be running with the `EVE_MCP_SECRET_KEY` the backup was made with. On a new
+server, start it as in [step 4](#4-start-it) first. Then:
 
 ```sh
-scripts/restore.sh key.txt <file>.tar.age
+scripts/restore.sh key.txt eve-mcp-<time>.tar.age
 ```
 
-It checks the backup before touching anything, moves the current data to
-`/var/backups/eve-mcp/before-restore-<time>`, and starts the server **cut off**. A backup
-brings back old decisions: people you removed since, suspensions you made since, MCP
-tokens that were replaced. So sign in, put the users right on the Admin page, and only then
-choose **Let everyone back in**. Then delete the moved data.
+It checks the whole backup before it changes anything, then restarts the server with the old
+data, **cut off**. A backup also brings back old decisions, such as people you removed since. So
+sign in, put the People page right, and only then choose **Let everyone back in**. Every
+Claude Code and Codex has to log in again.
 
-If a user's file is damaged, that user gets errors, everybody else carries on, and an alert
-says so. Restoring a backup is the way to repair it; a member can also be removed and added
-again.
+The data from before stays in the volume as `before-restore-<time>`. Delete it once all is well,
+and take `key.txt` off the server again.
 
-`EVE_MCP_SECRET_KEY` must be the one the backup was made with. Take the private key
-off the server again afterwards.
+Without the scripts, the same by hand:
 
-If something leaked, follow
+```sh
+docker exec eve-mcp-app /eve-mcp backup > backup.tar
+docker exec -i eve-mcp-app /eve-mcp restore < backup.tar && docker restart -t 45 eve-mcp-app
+```
+
+If one person's file is damaged, that person gets errors, everybody else carries on, and an alert
+says so. Restore a backup, or remove that member and add them again.
+
+## If Cloudflare is down: the local door
+
+The local door opens the panel on your home network for 30 minutes, for the admin only. Set it up
+beforehand:
+
+1. Give the server a fixed address and set `LOCAL_PANEL_URL=http://192.168.1.10:47615` in `.env`,
+   with that address. Any unusual port will do.
+2. Add `http://192.168.1.10:47615/login/callback` as a second redirect in the Discord
+   application.
+
+When you need it, run this on the server and open that address:
+
+```sh
+docker exec eve-mcp-app /eve-mcp local-access       # open for 30 minutes
+docker exec eve-mcp-app /eve-mcp local-access off   # shut it now
+```
+
+The connection is not encrypted, so connecting clients, adding characters, and adding, editing or
+removing people work only at the normal address. It still needs Discord. If the server has a
+firewall, allow the port from your own network only.
+
+## If something leaked
+
+If you aren't sure what is going on, choose **Cut off everyone**, or run the `cut-off` command
+above. Then:
+
+| What leaked | What to do |
+| --- | --- |
+| Somebody's computer, or their MCP login | Disconnect MCP for that person |
+| A member's Discord account | Suspend them and disconnect their MCP, until they have the account back |
+| Your own Discord account | `docker stop eve-mcp-app` until you have it back |
+| A backup or the data folder, without the key | Nothing readable got out. Find out how it happened |
+| The secret key or `.env` | Everything counts as leaked: end the EVE logins, replace every secret, start afresh |
+
+The exact steps are in
 [section 11 of the architecture](docs/security/security-architecture.md#11-if-something-leaks).
+Read them before you change the key: clients that are still logged in would get their own address
+banned.
 
 ## Development
+
+The security documents win over every other document. Read them before changing anything:
+[threat model](docs/security/threat-model.md),
+[architecture](docs/security/security-architecture.md) (with the
+[list of alerts](docs/security/security-architecture.md#3-bans-rate-limits-alerts)) and
+[requirements](docs/security/security-requirements.md).
 
 Go 1.26; the right toolchain downloads itself.
 
@@ -239,3 +374,6 @@ go vet ./... && go test -race ./...
 Tests generate every key at run time. Never put a real secret in the repository, not
 even in a test. New MCP tools are not served until they are tagged `Public` after a
 review (SEC-20).
+
+A tag such as `v0.1.0` starts the release workflow. It runs every check, then builds the image for
+amd64 and arm64 and pushes it as `0.1.0` and `latest`.
