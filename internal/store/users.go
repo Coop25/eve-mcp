@@ -121,8 +121,12 @@ func (s *Shared) UserBy(ctx context.Context, key UserKey, value string) (u UserR
 }
 
 // ListUsers returns every user, the admin first, then by name.
-func (s *Shared) ListUsers(ctx context.Context) ([]UserRow, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT "+userCols+" FROM users ORDER BY admin DESC, name")
+func (s *Shared) ListUsers(ctx context.Context) ([]UserRow, error) { return listUsers(ctx, s.db) }
+
+func listUsers(ctx context.Context, db interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}) ([]UserRow, error) {
+	rows, err := db.QueryContext(ctx, "SELECT "+userCols+" FROM users ORDER BY admin DESC, name")
 	if err != nil {
 		return nil, err
 	}

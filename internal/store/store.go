@@ -60,6 +60,7 @@ const (
 
 // file is one database file. Safe for concurrent use.
 type file struct {
+	path  string
 	db    *sql.DB
 	crypt io.Closer // nil when not encrypted
 	// writeMu serializes writers: SQLite allows one at a time.
@@ -197,8 +198,9 @@ func openFile(path string, flags int, key []byte) (*file, error) {
 	if err := f.Close(); err != nil {
 		return nil, err
 	}
+	// mode=rw: SQLite must not make the file again if it was deleted by now.
 	dsn := "file:" + (&url.URL{Path: filepath.ToSlash(path)}).EscapedPath() +
-		"?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_txlock=immediate"
+		"?mode=rw&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_txlock=immediate"
 	var crypt io.Closer
 	if key == nil {
 		dsn += "&_pragma=journal_mode(WAL)"
@@ -213,7 +215,7 @@ func openFile(path string, flags int, key []byte) (*file, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &file{db: db, crypt: crypt}, nil
+	return &file{path: path, db: db, crypt: crypt}, nil
 }
 
 func version(tx *sql.Tx) (v int, err error) {
