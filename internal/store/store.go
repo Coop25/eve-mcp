@@ -209,6 +209,10 @@ func OpenUser(path, userID string, key []byte) (*User, error) {
 	return &User{file: f}, nil
 }
 
+// FastForTests, set in a TestMain, does not wait for the disk after each write.
+// A power cut could then damage a file, so nothing but tests may set it.
+var FastForTests bool
+
 // openFile opens a file, encrypted when there is a key. The key is of this file
 // alone: under a shared one, equal blocks of two files could be told.
 func openFile(path string, flags int, key []byte) (*file, error) {
@@ -228,6 +232,9 @@ func openFile(path string, flags int, key []byte) (*file, error) {
 	// mode=rw: SQLite must not make the file again if it was deleted by now.
 	dsn := "file:" + (&url.URL{Path: filepath.ToSlash(path)}).EscapedPath() +
 		"?mode=rw&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_txlock=immediate"
+	if FastForTests {
+		dsn += "&_pragma=synchronous(0)"
+	}
 	var crypt io.Closer
 	if key == nil {
 		dsn += "&_pragma=journal_mode(WAL)"
