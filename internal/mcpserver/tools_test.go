@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -36,6 +37,7 @@ const (
 
 // fakeESI is EVE as tools see it. Fresh data never arrives in time.
 type fakeESI struct {
+	mu    sync.Mutex // tools ask several things at once
 	asked []string
 	names map[int64]store.Name
 	calls []syncer.Call
@@ -52,7 +54,9 @@ func (f *fakeESI) Names(_ context.Context, _ int64, ids []int64) (map[int64]stor
 }
 
 func (f *fakeESI) Call(ctx context.Context, _ int64, r syncer.Call) (esi.Meta, error) {
+	f.mu.Lock()
 	f.calls = append(f.calls, r)
+	f.mu.Unlock()
 	return f.Public(ctx, r.Method, r.Path, r.Body, r.Out)
 }
 
@@ -86,6 +90,8 @@ func (f *fakeMarket) Jita(_ context.Context, types []int32) (map[int32]market.Qu
 }
 
 func (f *fakeESI) EnsureFresh(_ context.Context, _ int64, endpoint string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.asked = append(f.asked, endpoint)
 	return context.DeadlineExceeded // tools must answer from the store anyway
 }
