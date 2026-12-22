@@ -8,9 +8,9 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"path/filepath"
 	"time"
 
+	"github.com/Coop25/eve-mcp/internal/accounts"
 	"github.com/Coop25/eve-mcp/internal/config"
 	"github.com/Coop25/eve-mcp/internal/store"
 )
@@ -38,7 +38,7 @@ func localAccess(args []string, getenv func(string) string, out io.Writer) error
 	if cfg.LocalPanelURL == "" {
 		return errors.New("LOCAL_PANEL_URL is not set, so there is no local door")
 	}
-	st, err := store.Open(filepath.Join(cfg.DataDir, "eve-mcp.db"))
+	st, err := store.OpenShared(accounts.SharedPath(cfg.DataDir))
 	if err != nil {
 		return err
 	}
@@ -61,7 +61,7 @@ func localAccess(args []string, getenv func(string) string, out io.Writer) error
 // door opens and shuts the local door as doorSetting says.
 type door struct {
 	addr   string
-	st     *store.Store
+	st     *store.Shared
 	log    *slog.Logger
 	panel  func() http.Handler // a new one each time, so no session outlives the door
 	opened func()

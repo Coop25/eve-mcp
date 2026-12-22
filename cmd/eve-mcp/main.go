@@ -14,18 +14,16 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
-	"path/filepath"
-	"strconv"
 	"sync"
 	"syscall"
 	"time"
 
+	"github.com/Coop25/eve-mcp/internal/accounts"
 	"github.com/Coop25/eve-mcp/internal/config"
 	"github.com/Coop25/eve-mcp/internal/discord"
 	"github.com/Coop25/eve-mcp/internal/esi"
 	"github.com/Coop25/eve-mcp/internal/mcpserver"
 	"github.com/Coop25/eve-mcp/internal/refdata"
-	"github.com/Coop25/eve-mcp/internal/secret"
 	"github.com/Coop25/eve-mcp/internal/security"
 	"github.com/Coop25/eve-mcp/internal/sso"
 	"github.com/Coop25/eve-mcp/internal/store"
@@ -37,6 +35,7 @@ import (
 const (
 	daily           = 24 * time.Hour
 	refRetry        = 10 * time.Minute
+	usersPoll       = time.Second // how soon a cut-off from the command line stops a sync
 	refTimeout      = 15 * time.Minute
 	shutdownTimeout = 10 * time.Second
 )
@@ -45,9 +44,12 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if len(os.Args) > 1 {
-		err := errors.New("usage: eve-mcp [local-access [off]]")
-		if os.Args[1] == "local-access" {
+		err := errors.New("usage: eve-mcp [local-access [off] | cut-off]")
+		switch os.Args[1] {
+		case "local-access":
 			err = localAccess(os.Args[2:], os.Getenv, os.Stdout)
+		case "cut-off":
+			err = cutOff(os.Args[2:], os.Getenv, os.Stdout)
 		}
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "eve-mcp:", err)
@@ -85,59 +87,68 @@ func serve(ctx context.Context, cfg config.Config, o options) error {
 	log := security.NewLogger(o.logTo, slog.LevelInfo)
 	logf := func(format string, args ...any) { log.Warn(fmt.Sprintf(format, args...)) }
 
-	st, err := store.Open(filepath.Join(cfg.DataDir, "eve-mcp.db"))
-	if err != nil {
-		return err
-	}
-	defer st.Close()
-	box, err := secret.New(cfg.SecretKey)
-	if err != nil {
-		return err
-	}
-	if _, err := web.EnsureMCPToken(ctx, st); err != nil {
-		return err
-	}
-
 	alerts := security.NewAlerter(cfg.AlertDiscordWebhook, nil, log)
+	defer alerts.Wait()
+	o.sso.ClientID, o.sso.ClientSecret, o.sso.CallbackURL = cfg.EVEClientID, cfg.EVEClientSecret, cfg.EVECallbackURL
+	eve := sso.New(o.sso)
+	users, err := accounts.Open(ctx, accounts.Options{Dir: cfg.DataDir, Key: cfg.SecretKey,
+		AdminDiscordID: cfg.DiscordOwnerID, AdminClientID: cfg.CFAccessClientID, Revoke: eve.Revoke, Alert: alerts.Notify, Log: log})
+	if err != nil {
+		return err
+	}
+	defer users.Close()
+	st := users.Shared()
+
 	audit := security.NewAudit(st)
 	bans := security.NewBans(st, alerts, time.Now)
-	defer alerts.Wait()
 	if cfg.AlertDiscordWebhook == "" {
 		log.Warn("ALERT_DISCORD_WEBHOOK is not set: nobody will hear about an intrusion")
 	}
-	var bg sync.WaitGroup // finished before the store closes
+	var bg sync.WaitGroup // finished before the databases close
 	defer bg.Wait()
 	lockout := security.NewLockout(time.Now, func() {
 		log.Warn("public listener locked after repeated failed sign-ins")
 		bg.Go(func() { alerts.Send(ctx, "lockout_started", nil) })
 	})
-
-	o.sso.ClientID, o.sso.ClientSecret, o.sso.CallbackURL = cfg.EVEClientID, cfg.EVEClientSecret, cfg.EVECallbackURL
-	eve := sso.New(o.sso)
-	source := tokens.New(st, box, eve, time.Now)
-	source.OnRevoked = func(id int64) {
-		log.Warn("EVE revoked a character's grant; it has to be authorized again", "character", id)
+	nameOf := func(userID string) (accounts.User, map[string]string) {
+		u, _, err := users.Get(context.WithoutCancel(ctx), userID)
+		if err != nil {
+			log.Error("read user", "err", err)
+		}
+		return u, map[string]string{"user": u.Name}
+	}
+	userLockouts := security.NewUserLockouts(time.Now, func(userID string) {
+		log.Warn("MCP locked for a user after repeated wrong tokens", "user", userID)
 		bg.Go(func() {
-			fields := map[string]string{"character_id": strconv.FormatInt(id, 10)}
-			if c, err := st.GetCharacter(context.WithoutCancel(ctx), id); err == nil {
-				fields["character"] = c.Name
+			_, fields := nameOf(userID)
+			alerts.Send(ctx, "user_lockout_started", fields)
+		})
+	})
+
+	source := tokens.New(eve, time.Now)
+	source.OnRevoked = func(sp *accounts.Space, id int64) {
+		log.Warn("EVE revoked a character's grant; it has to be authorized again", "user", sp.UserID(), "character", id)
+		bg.Go(func() {
+			u, fields := nameOf(sp.UserID())
+			if u.Admin { // which characters members have is not the admin's business
+				if c, err := sp.Store.GetCharacter(context.WithoutCancel(ctx), id); err == nil {
+					fields["character"] = c.Name
+				}
 			}
 			alerts.Send(ctx, "character_revoked", fields)
 		})
 	}
-	worker := syncer.New(st, esi.NewClient(o.esiBase, config.UserAgent(), nil), source, time.Now, logf)
+	worker := syncer.New(users, esi.NewClient(o.esiBase, config.UserAgent(), nil), source, time.Now, logf)
 
 	o.discord.ClientID, o.discord.ClientSecret = cfg.DiscordClientID, cfg.DiscordClientSecret
 	panelDeps := web.Deps{
-		Discord: discord.New(o.discord), DiscordOwner: cfg.DiscordOwnerID,
-		Store: st, Box: box, SSO: eve, Audit: audit, Lockout: lockout, Bans: bans, Alerts: alerts, Log: log, Now: time.Now,
-		Access: security.NewOwnerVerifier(cfg.CFAccessTeamDomain, cfg.CFAccessPanelAUD, cfg.PanelEmail, o.access, time.Now),
+		Users: users, Discord: discord.New(o.discord), SSO: eve, Audit: audit, Lockout: lockout, UserLockouts: userLockouts, Bans: bans, Alerts: alerts, Log: log, Now: time.Now,
 		Forget: source.Forget, SyncNow: worker.SyncNow,
 		PanelHost: cfg.PanelHost, PublicURL: cfg.PanelOrigin(), PublicMCPURL: cfg.PublicMCPURL,
 	}
 	panel := web.NewServer(panelDeps)
-	publicSec := mcpserver.Security{Access: security.NewAccessVerifier(cfg.CFAccessTeamDomain, cfg.CFAccessAUD, cfg.CFAccessClientID, o.access, time.Now),
-		Lockout: lockout, Bans: bans, Alerts: alerts, Audit: audit, Log: log, Now: time.Now}
+	publicSec := mcpserver.Security{Access: security.NewAccessVerifier(cfg.CFAccessTeamDomain, cfg.CFAccessAUD, o.access, time.Now),
+		Users: users, Lockout: lockout, UserLockouts: userLockouts, Bans: bans, Alerts: alerts, Audit: audit, Log: log, Now: time.Now}
 	public := mcpserver.PublicMux(mcpserver.Handler(st, worker, publicSec), publicSec)
 
 	panelLn, err := net.Listen("tcp", cfg.PanelListenAddr)
@@ -154,11 +165,12 @@ func serve(ctx context.Context, cfg config.Config, o options) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	bg.Go(func() { loadRefData(ctx, cfg.RefDataURL, st, log) })
+	bg.Go(func() { users.Watch(ctx, usersPoll) })
 	bg.Go(func() { _ = worker.Run(ctx) })
 	bg.Go(func() { pruneAudit(ctx, audit, log) })
 	if cfg.LocalPanelURL != "" {
 		local := panelDeps
-		local.Local, local.Access = true, nil
+		local.Local = true
 		local.PanelHost, local.PublicURL = cfg.LocalPanelAddr(), cfg.LocalPanelURL
 		d := &door{addr: cfg.LocalPanelAddr(), st: st, log: log, panel: func() http.Handler { return web.NewServer(local) }, opened: func() {
 			if err := audit.Record(ctx, security.AuditEntry{At: time.Now(), Listener: security.ListenerLocal, Tool: "(local_door_opened)", Outcome: "ok"}); err != nil {
@@ -175,7 +187,7 @@ func serve(ctx context.Context, cfg config.Config, o options) error {
 		warnIfNotLoopback(ln.Addr(), log)
 		bg.Go(func() { failed <- servers[i].Serve(ln) })
 	}
-	logStart(ctx, cfg, st, panelLn.Addr(), publicLn.Addr(), log)
+	logStart(ctx, users, panelLn.Addr(), publicLn.Addr(), log)
 	if o.ready != nil {
 		o.ready(panelLn.Addr().String(), publicLn.Addr().String())
 	}
@@ -213,21 +225,21 @@ func warnIfNotLoopback(a net.Addr, log *slog.Logger) {
 	}
 }
 
-func logStart(ctx context.Context, cfg config.Config, st *store.Store, panel, public net.Addr, log *slog.Logger) {
-	chars, err := st.ListCharacters(ctx)
+func logStart(ctx context.Context, users *accounts.Registry, panel, public net.Addr, log *slog.Logger) {
+	list, err := users.List(ctx)
 	if err != nil {
-		log.Error("list characters", "err", err)
+		log.Error("list users", "err", err)
 	}
-	build, err := st.RefBuild(ctx)
+	build, err := users.Shared().RefBuild(ctx)
 	if err != nil {
 		log.Error("read reference data build", "err", err)
 	}
 	log.Info("listening", "version", config.Version, "panel", panel.String(), "public_mcp", public.String(),
-		"characters", len(chars), "ref_build", build)
+		"users", len(list), "ref_build", build)
 }
 
 // loadRefData loads reference data now and then daily, sooner after a failure.
-func loadRefData(ctx context.Context, url string, st *store.Store, log *slog.Logger) {
+func loadRefData(ctx context.Context, url string, st *store.Shared, log *slog.Logger) {
 	hc := &http.Client{Timeout: refTimeout}
 	for {
 		wait := daily

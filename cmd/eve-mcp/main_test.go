@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -12,18 +13,24 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/Coop25/eve-mcp/internal/accounts"
 	"github.com/Coop25/eve-mcp/internal/config"
 	"github.com/Coop25/eve-mcp/internal/discord"
 	"github.com/Coop25/eve-mcp/internal/sso"
 	"github.com/Coop25/eve-mcp/internal/store"
 	"github.com/Coop25/eve-mcp/internal/testjwt"
+)
+
+const (
+	owner = "80351110224678912" // the admin at Discord
+	anna  = "1002"              // a member
 )
 
 func env(t *testing.T) map[string]string {
@@ -36,8 +43,7 @@ func env(t *testing.T) map[string]string {
 		"EVE_MCP_SECRET_KEY": hex.EncodeToString(key), "PANEL_HOST": "eve.test",
 		"PANEL_LISTEN_ADDR": "127.0.0.1:0", "MCP_LISTEN_ADDR": "127.0.0.1:0",
 		"CF_ACCESS_TEAM_DOMAIN": "team.invalid", "CF_ACCESS_AUD": "aud", "CF_ACCESS_CLIENT_ID": "abc.access",
-		"CF_ACCESS_PANEL_AUD": "panel-aud", "PANEL_EMAIL": "me@example.com",
-		"DISCORD_CLIENT_ID": "1", "DISCORD_CLIENT_SECRET": "discord-s3cret-seed", "DISCORD_OWNER_ID": "80351110224678912",
+		"DISCORD_CLIENT_ID": "1", "DISCORD_CLIENT_SECRET": "discord-s3cret-seed", "DISCORD_OWNER_ID": owner,
 		"PUBLIC_MCP_URL": "https://eve-mcp.test/mcp", "DATA_DIR": t.TempDir(), "REFDATA_URL": down.URL,
 	}
 }
@@ -80,31 +86,30 @@ type cloudflare struct{ *testjwt.Issuer }
 
 func (c cloudflare) client() *http.Client { return &http.Client{Transport: toIssuer(c.Srv.URL)} }
 
-// owner and desktop are the headers of requests Access let through.
-func (c cloudflare) owner() []string {
-	return append(fromUS("203.0.113.9"), "Cf-Access-Jwt-Assertion", c.Token(map[string]any{"iss": "https://team.invalid", "aud": []string{"panel-aud"},
-		"email": "me@example.com", "exp": time.Now().Add(time.Minute).Unix()}))
-}
-func (c cloudflare) desktop() []string {
+// desktop is the headers of a request Access let through with a service token.
+func (c cloudflare) desktop(clientID string) []string {
 	return append(fromUS("203.0.113.9"), "Cf-Access-Jwt-Assertion", c.Token(map[string]any{"iss": "https://team.invalid", "aud": []string{"aud"},
-		"common_name": "abc.access", "exp": time.Now().Add(time.Minute).Unix()}))
+		"common_name": clientID, "exp": time.Now().Add(time.Minute).Unix()}))
 }
 
-// fakeDiscord signs everybody in as the owner.
+// fakeDiscord signs in whoever the end of the code names.
 func fakeDiscord(t *testing.T) discord.Options {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/token" {
-			_, _ = w.Write([]byte(`{"access_token":"discord-token-seed"}`))
+			_ = r.ParseForm()
+			_, id, _ := strings.Cut(r.PostForm.Get("code"), ".")
+			_, _ = w.Write([]byte(`{"access_token":"discord-token-seed.` + id + `"}`))
 			return
 		}
-		_, _ = w.Write([]byte(`{"id":"80351110224678912"}`))
+		_, id, _ := strings.Cut(r.Header.Get("Authorization"), ".")
+		_, _ = w.Write([]byte(`{"id":"` + id + `","mfa_enabled":true}`))
 	}))
 	t.Cleanup(srv.Close)
 	return discord.Options{TokenURL: srv.URL + "/token", UserURL: srv.URL + "/me"}
 }
 
 // signIn goes through the Discord login and returns the session cookie.
-func signIn(t *testing.T, addr, host, origin string, headers ...string) string {
+func signIn(t *testing.T, addr, host, origin, discordID string, headers ...string) string {
 	t.Helper()
 	w, _ := do(t, "POST", addr, "/login", host, "", append(slices.Clone(headers), "Origin", origin)...)
 	loc, _ := url.Parse(w.Header.Get("Location"))
@@ -112,7 +117,7 @@ func signIn(t *testing.T, addr, host, origin string, headers ...string) string {
 		t.Fatalf("login: %d", w.StatusCode)
 	}
 	c := w.Cookies()[0]
-	w, body := do(t, "GET", addr, "/login/callback?code=discord-code-seed&state="+url.QueryEscape(loc.Query().Get("state")), host, "", append(slices.Clone(headers), "Cookie", c.Name+"="+c.Value)...)
+	w, body := do(t, "GET", addr, "/login/callback?code=discord-code-seed."+discordID+"&state="+url.QueryEscape(loc.Query().Get("state")), host, "", append(slices.Clone(headers), "Cookie", c.Name+"="+c.Value)...)
 	for _, c := range w.Cookies() {
 		if strings.Contains(c.Name, "session") {
 			return c.Name + "=" + c.Value
@@ -122,66 +127,287 @@ func signIn(t *testing.T, addr, host, origin string, headers ...string) string {
 	return ""
 }
 
-func TestServe_TwoListeners(t *testing.T) {
-	e := env(t)
-	cfg, err := config.Load(func(k string) string { return e[k] })
-	if err != nil {
+// running is a server under test and the world around it.
+type running struct {
+	t             *testing.T
+	cf            cloudflare
+	cfg           config.Config
+	getenv        func(string) string
+	panel, public string
+	stop          func()
+}
+
+// start serves with the environment e until the test ends or stop is called.
+func start(t *testing.T, e map[string]string, o options) *running {
+	t.Helper()
+	r := &running{t: t, getenv: func(k string) string { return e[k] }, cf: cloudflare{testjwt.New(t, "k")}}
+	var err error
+	if r.cfg, err = config.Load(r.getenv); err != nil {
 		t.Fatal(err)
 	}
-	cf := cloudflare{testjwt.New(t, "k")}
+	if o.logTo == nil {
+		o.logTo = io.Discard
+	}
+	o.access, o.discord = r.cf.client(), fakeDiscord(t)
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	addrs, done := make(chan [2]string, 1), make(chan error, 1)
-	go func() {
-		done <- serve(ctx, cfg, options{logTo: io.Discard, access: cf.client(), discord: fakeDiscord(t), ready: func(panel, public string) { addrs <- [2]string{panel, public} }})
-	}()
-	var a [2]string
+	ready, done := make(chan struct{}), make(chan error, 1)
+	o.ready = func(panel, public string) { r.panel, r.public = panel, public; close(ready) }
+	go func() { done <- serve(ctx, r.cfg, o) }()
 	select {
-	case a = <-addrs:
+	case <-ready:
 	case err := <-done:
+		cancel()
 		t.Fatal(err)
 	}
-	panel, public := a[0], a[1]
-	if panel == public {
+	r.stop = sync.OnceFunc(func() {
+		cancel()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Error(err)
+			}
+		case <-time.After(15 * time.Second):
+			t.Error("no shutdown")
+		}
+	})
+	t.Cleanup(r.stop)
+	return r
+}
+
+// browser is a user's browser, signed in.
+type browser struct {
+	*running
+	session string
+}
+
+func (r *running) browser(discordID string) browser {
+	r.t.Helper()
+	return browser{r, signIn(r.t, r.panel, "eve.test", "https://eve.test", discordID, fromUS("203.0.113.9")...)}
+}
+
+func (b browser) get(path string) (*http.Response, string) {
+	b.t.Helper()
+	return do(b.t, "GET", b.panel, path, "eve.test", "", append(fromUS("203.0.113.9"), "Cookie", b.session)...)
+}
+
+func (b browser) post(path string, form url.Values) (*http.Response, string) {
+	b.t.Helper()
+	return do(b.t, "POST", b.panel, path, "eve.test", form.Encode(), append(fromUS("203.0.113.9"), "Cookie", b.session, "Origin", "https://eve.test", "Content-Type", "application/x-www-form-urlencoded")...)
+}
+
+// addCharacter signs in at EVE with a code; it returns the state used.
+func (b browser) addCharacter(code string) (state string, cookie *http.Cookie) {
+	b.t.Helper()
+	add, _ := b.post("/characters/add", nil)
+	loc, _ := url.Parse(add.Header.Get("Location"))
+	state = loc.Query().Get("state")
+	if len(add.Cookies()) == 0 {
+		b.t.Fatalf("add: %d", add.StatusCode)
+	}
+	cookie = add.Cookies()[0]
+	cb, body := do(b.t, "GET", b.panel, "/callback?code="+code+"&state="+state, "eve.test", "", append(fromUS("203.0.113.9"), "Cookie", b.session+"; "+cookie.Name+"="+cookie.Value)...)
+	if cb.StatusCode != 303 {
+		b.t.Fatalf("callback: %d %s", cb.StatusCode, body)
+	}
+	return state, cookie
+}
+
+func (b browser) newToken() string {
+	b.t.Helper()
+	r, body := b.post("/connect/token", nil)
+	_, rest, ok := strings.Cut(body, `<code class="token">`)
+	if r.StatusCode != 200 || !ok {
+		b.t.Fatalf("token: %d", r.StatusCode)
+	}
+	return rest[:64]
+}
+
+func (b browser) addAnna() {
+	b.t.Helper()
+	if r, body := b.post("/admin/users", url.Values{"name": {"Anna"}, "discord_id": {anna}, "client_id": {"a.access"}}); r.StatusCode != 303 {
+		b.t.Fatalf("add user: %d %s", r.StatusCode, body)
+	}
+}
+
+const listCharacters = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_characters","arguments":{}}}`
+
+// mcp asks for the characters as an MCP client does.
+func (r *running) mcp(clientID, token string) (int, string) {
+	r.t.Helper()
+	resp, body := do(r.t, "POST", r.public, "/mcp", "eve-mcp.test", listCharacters, append(r.cf.desktop(clientID),
+		"Content-Type", "application/json", "Accept", "application/json, text/event-stream", "Authorization", "Bearer "+token)...)
+	return resp.StatusCode, body
+}
+
+// fakeEVE signs in and serves the characters 7, Zed, and 8, Abe: the code and
+// the refresh token end in the ID. calls counts ESI requests.
+type fakeEVE struct {
+	options
+	calls atomic.Int64
+}
+
+func newEVE(t *testing.T) *fakeEVE {
+	f := &fakeEVE{}
+	iss := testjwt.New(t, "k")
+	names := map[string]string{"7": "Zed", "8": "Abe"}
+	ssoSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		id := cmp.Or(r.PostForm.Get("code"), r.PostForm.Get("refresh_token"))
+		id = id[len(id)-1:]
+		_ = json.NewEncoder(w).Encode(map[string]any{"refresh_token": "refresh." + id, "expires_in": 1200,
+			"access_token": iss.Token(map[string]any{"iss": "login.eveonline.com", "aud": []string{"cid", "EVE Online"}, "sub": "CHARACTER:EVE:" + id,
+				"name": names[id], "scp": sso.Scopes, "exp": time.Now().Add(time.Hour).Unix()})})
+	}))
+	t.Cleanup(ssoSrv.Close)
+	esiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.calls.Add(1)
+		id := strings.Split(r.URL.Path, "/")[2]
+		body := map[string]string{
+			"skills":     `{"skills":[],"total_sp":100` + id + `}`,
+			"skillqueue": `[]`,
+			"attributes": `{"charisma":20,"intelligence":20,"memory":20,"perception":20,"willpower":20}`,
+		}[strings.Split(r.URL.Path+"//", "/")[3]]
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(cmp.Or(body, `{}`)))
+	}))
+	t.Cleanup(esiSrv.Close)
+	f.options = options{esiBase: esiSrv.URL, sso: sso.Options{TokenURL: ssoSrv.URL, RevokeURL: ssoSrv.URL, JWKSURL: iss.Srv.URL}}
+	return f
+}
+
+func eventually(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); !ok(); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("never: " + what)
+		}
+	}
+}
+
+// From the Discord login to the MCP answer, for the admin and a member.
+func TestServe_TwoUsers(t *testing.T) {
+	eve := newEVE(t)
+	s := start(t, env(t), eve.options)
+	admin := s.browser(owner)
+	admin.addAnna()
+	member := s.browser(anna)
+	admin.addCharacter("code.7")
+	member.addCharacter("code.8")
+	adminToken, memberToken := admin.newToken(), member.newToken()
+	for _, c := range []struct{ client, token, own, sp, other, otherSP string }{
+		{"abc.access", adminToken, "Zed", "1007", "Abe", "1008"},
+		{"a.access", memberToken, "Abe", "1008", "Zed", "1007"},
+	} {
+		var code int
+		var body string
+		eventually(t, c.own+" synced", func() bool { code, body = s.mcp(c.client, c.token); return strings.Contains(body, c.sp) })
+		if code != 200 || !strings.Contains(body, c.own) || strings.Contains(body, c.other) || strings.Contains(body, c.otherSP) {
+			t.Errorf("%s: %d %s", c.client, code, body)
+		}
+	}
+	if _, body := admin.get("/"); strings.Contains(body, "Abe") {
+		t.Error("the admin's panel shows Anna's character")
+	}
+	if _, body := member.get("/"); strings.Contains(body, "Zed") || !strings.Contains(body, "Abe") {
+		t.Error("Anna's panel is wrong")
+	}
+	for _, c := range [][2]string{{"a.access", adminToken}, {"abc.access", memberToken}} {
+		if code, body := s.mcp(c[0], c[1]); code != 401 || strings.Contains(body, "Abe") || strings.Contains(body, "Zed") {
+			t.Errorf("%s with the other's token: %d %s", c[0], code, body)
+		}
+	}
+}
+
+func TestCutOff_WhileServing(t *testing.T) {
+	eve := newEVE(t)
+	s := start(t, env(t), eve.options)
+	admin := s.browser(owner)
+	admin.addAnna()
+	member := s.browser(anna)
+	member.addCharacter("code.8")
+	adminToken, memberToken := admin.newToken(), member.newToken()
+	works := func() bool {
+		a, _ := s.mcp("abc.access", adminToken)
+		m, _ := s.mcp("a.access", memberToken)
+		return a == 200 && m == 200
+	}
+	if !works() {
+		t.Fatal("MCP does not work to begin with")
+	}
+	var out bytes.Buffer
+	if err := cutOff(nil, s.getenv, &out); err != nil || !strings.Contains(out.String(), "Let everyone back in") {
+		t.Fatalf("%v %s", err, out.String())
+	}
+	for client, token := range map[string]string{"abc.access": adminToken, "a.access": memberToken} {
+		if code, _ := s.mcp(client, token); code != 403 {
+			t.Errorf("%s: %d", client, code)
+		}
+	}
+	if r, _ := member.get("/"); r.StatusCode != 303 {
+		t.Errorf("Anna's session: %d", r.StatusCode)
+	}
+	if r, body := admin.get("/admin"); r.StatusCode != 200 || !strings.Contains(body, "Let everyone back in") {
+		t.Errorf("the admin's panel: %d", r.StatusCode)
+	}
+	if r, _ := admin.post("/admin/let-in", nil); r.StatusCode != 303 {
+		t.Errorf("let in: %d", r.StatusCode)
+	}
+	if !works() {
+		t.Error("MCP does not work again")
+	}
+}
+
+func TestCutOff_BeforeStart(t *testing.T) {
+	e := env(t)
+	getenv := func(k string) string { return e[k] }
+	if err := cutOff([]string{"now"}, getenv, io.Discard); err == nil {
+		t.Error("unknown argument accepted")
+	}
+	if err := cutOff(nil, getenv, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	s := start(t, e, options{})
+	admin := s.browser(owner)
+	if _, body := admin.get("/admin"); !strings.Contains(body, "Let everyone back in") {
+		t.Error("started without the cut-off")
+	}
+	if code, _ := s.mcp("abc.access", admin.newToken()); code != 403 {
+		t.Errorf("MCP: %d", code)
+	}
+}
+
+func TestServe_TwoListeners(t *testing.T) {
+	s := start(t, env(t), options{})
+	if s.panel == s.public {
 		t.Fatal("one listener")
 	}
-	session := signIn(t, panel, "eve.test", "https://eve.test", cf.owner()...)
-	if r, body := do(t, "GET", panel, "/", "eve.test", "", append(cf.owner(), "Cookie", session)...); r.StatusCode != 200 || !strings.Contains(body, "Add character") {
+	admin := s.browser(owner)
+	if r, body := admin.get("/"); r.StatusCode != 200 || !strings.Contains(body, "Add character") {
 		t.Errorf("panel /: %d", r.StatusCode)
 	}
-	if r, _ := do(t, "GET", panel, "/", "eve-mcp.test", "", cf.owner()...); r.StatusCode != 421 {
+	us := fromUS("203.0.113.9")
+	if r, _ := do(t, "GET", s.panel, "/", "eve-mcp.test", "", us...); r.StatusCode != 421 {
 		t.Errorf("panel under another host: %d", r.StatusCode)
 	}
-	if r, _ := do(t, "GET", panel, "/", "eve.test", "", append(cf.desktop(), "Cookie", session)...); r.StatusCode != 403 {
-		t.Errorf("Discord session without the Access login: %d", r.StatusCode)
-	}
 	// Neither credential opens the other door.
-	if r, _ := do(t, "GET", panel, "/", "eve.test", "", cf.desktop()...); r.StatusCode != 403 {
+	if r, _ := do(t, "GET", s.panel, "/", "eve.test", "", s.cf.desktop("abc.access")...); r.StatusCode != 303 || r.Header.Get("Location") != "/login" {
 		t.Errorf("panel with the MCP service token: %d", r.StatusCode)
 	}
-	if r, _ := do(t, "POST", public, "/mcp", "eve-mcp.test", "{}", cf.owner()...); r.StatusCode != 403 {
-		t.Errorf("/mcp with the owner's login: %d", r.StatusCode)
+	if r, _ := do(t, "POST", s.public, "/mcp", "eve-mcp.test", "{}", append(us, "Cookie", admin.session)...); r.StatusCode != 403 {
+		t.Errorf("/mcp with the panel's session: %d", r.StatusCode)
 	}
-	if r, _ := do(t, "GET", panel, "/", "eve.test", ""); r.StatusCode != 403 {
+	if r, _ := do(t, "GET", s.panel, "/", "eve.test", ""); r.StatusCode != 403 {
 		t.Errorf("panel from a local process: %d", r.StatusCode)
 	}
-	if r, _ := do(t, "POST", public, "/mcp", "eve-mcp.test", "{}", cf.desktop()...); r.StatusCode != 401 {
+	if r, _ := do(t, "POST", s.public, "/mcp", "eve-mcp.test", "{}", s.cf.desktop("abc.access")...); r.StatusCode != 401 {
 		t.Errorf("public /mcp without a bearer: %d", r.StatusCode)
 	}
-	for _, p := range []string{"/", "/connect", "/callback", "/audit"} {
-		if r, body := do(t, "GET", public, p, "eve.test", "", cf.owner()...); r.StatusCode != 404 || body != "" {
+	for _, p := range []string{"/", "/login", "/connect", "/callback", "/audit", "/admin"} {
+		if r, body := do(t, "GET", s.public, p, "eve.test", "", append(us, "Cookie", admin.session)...); r.StatusCode != 404 || body != "" {
 			t.Errorf("public %s: %d %q", p, r.StatusCode, body)
 		}
 	}
-	cancel()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(15 * time.Second):
-		t.Fatal("no shutdown")
-	}
+	s.stop()
 }
 
 func TestRun_BadConfig(t *testing.T) {
@@ -222,10 +448,6 @@ func TestLog_Redaction(t *testing.T) {
 	hook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "no", http.StatusInternalServerError) }))
 	defer hook.Close()
 	e["ALERT_DISCORD_WEBHOOK"] = hook.URL + "/api/webhooks/1/webhook-credential-seed"
-	cfg, err := config.Load(func(k string) string { return e[k] })
-	if err != nil {
-		t.Fatal(err)
-	}
 	iss := testjwt.New(t, "k")
 	access := iss.Token(map[string]any{"iss": "login.eveonline.com", "aud": []string{"cid", "EVE Online"}, "sub": "CHARACTER:EVE:7",
 		"name": "Zed", "scp": sso.Scopes, "exp": time.Now().Add(time.Hour).Unix()})
@@ -251,66 +473,29 @@ func TestLog_Redaction(t *testing.T) {
 	defer esiSrv.Close()
 
 	logs := &syncBuffer{}
-	cf := cloudflare{iss}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	addrs, done := make(chan [2]string, 1), make(chan error, 1)
-	go func() {
-		done <- serve(ctx, cfg, options{
-			logTo: logs, esiBase: esiSrv.URL, access: cf.client(), discord: fakeDiscord(t), ready: func(a, b string) { addrs <- [2]string{a, b} },
-			sso: sso.Options{TokenURL: ssoSrv.URL, RevokeURL: ssoSrv.URL, JWKSURL: iss.Srv.URL},
-		})
-	}()
-	var a [2]string
-	select {
-	case a = <-addrs:
-	case err := <-done:
-		t.Fatal(err)
-	}
-	panel, public := a[0], a[1]
-
-	session := signIn(t, panel, "eve.test", "https://eve.test", cf.owner()...)
-	add, _ := do(t, "POST", panel, "/characters/add", "eve.test", "", append(cf.owner(), "Origin", "https://eve.test", "Cookie", session)...)
-	loc, _ := url.Parse(add.Header.Get("Location"))
-	state := loc.Query().Get("state")
-	cookie := add.Cookies()[0]
-	cb, body := do(t, "GET", panel, "/callback?code=auth-code-seed&state="+state, "eve.test", "", append(cf.owner(), "Cookie", session+"; "+cookie.Name+"="+cookie.Value)...)
-	if cb.StatusCode != 303 {
-		t.Fatalf("callback: %d %s", cb.StatusCode, body)
-	}
+	srv := start(t, e, options{logTo: logs, esiBase: esiSrv.URL, sso: sso.Options{TokenURL: ssoSrv.URL, RevokeURL: ssoSrv.URL, JWKSURL: iss.Srv.URL}})
+	admin := srv.browser(owner)
+	admin.addAnna()
+	member := srv.browser(anna)
+	state, cookie := member.addCharacter("auth-code-seed")
 	// Tokens expire at once, so the background sync refreshes, fails at ESI,
 	// refreshes again and finds the character revoked.
-	st, err := store.Open(filepath.Join(cfg.DataDir, "eve-mcp.db"))
-	if err != nil {
-		t.Fatal(err)
+	eventually(t, "character revoked and an alert not delivered", func() bool {
+		_, body := member.get("/")
+		return strings.Contains(body, `class="badge revoked"`) && strings.Contains(logs.String(), "alert not delivered")
+	})
+	bearer, adminBearer := member.newToken(), admin.newToken()
+	if code, body := srv.mcp("a.access", bearer); code != 200 || !strings.Contains(body, "Zed") {
+		t.Errorf("MCP call: %d %s", code, body)
 	}
-	defer st.Close()
-	deadline := time.Now().Add(15 * time.Second)
-	for {
-		c, err := st.GetCharacter(ctx, 7)
-		if err == nil && c.TokenStatus == store.TokenRevoked && strings.Contains(logs.String(), "alert not delivered") {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("character never revoked (%+v, %v)\n%s", c.TokenStatus, err, logs)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	bearer, _, _ := st.GetSetting(ctx, "mcp_token")
-	mcpHeaders := []string{"Content-Type", "application/json", "Accept", "application/json, text/event-stream", "Authorization", "Bearer " + bearer}
-	list := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_characters","arguments":{}}}`
-	if r, body := do(t, "POST", public, "/mcp", "eve-mcp.test", list, append(cf.desktop(), mcpHeaders...)...); r.StatusCode != 200 || !strings.Contains(body, "Zed") {
-		t.Errorf("MCP call: %d %s", r.StatusCode, body)
-	}
-	do(t, "POST", public, "/mcp", "eve-mcp.test", list, append(append(mcpHeaders, "Cf-Access-Jwt-Assertion", access), fromUS("203.0.113.9")...)...)
-	do(t, "GET", panel, "/callback?code=auth-code-seed&state=wrong", "eve.test", "", append(cf.owner(), "Cookie", session+"; "+cookie.Name+"="+cookie.Value)...)
-	cancel()
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
+	srv.mcp("a.access", adminBearer)
+	srv.mcp("nobody.access", bearer)
+	do(t, "POST", srv.public, "/mcp", "eve-mcp.test", listCharacters, append(fromUS("203.0.113.9"), "Cf-Access-Jwt-Assertion", access)...)
+	do(t, "GET", srv.panel, "/callback?code=auth-code-seed&state=wrong", "eve.test", "", append(fromUS("203.0.113.9"), "Cookie", member.session+"; "+cookie.Name+"="+cookie.Value)...)
+	srv.stop()
 	for name, s := range map[string]string{
-		"access token": access, "refresh token": "refresh-token-seed", "code": "auth-code-seed", "state": state, "bearer": bearer,
-		"client secret": e["EVE_CLIENT_SECRET"], "discord secret": e["DISCORD_CLIENT_SECRET"], "discord token": "discord-token-seed", "discord code": "discord-code-seed", "session": session, "secret key": e["EVE_MCP_SECRET_KEY"], "webhook": "webhook-credential-seed", "authorization scheme": "Bearer ey",
+		"access token": access, "refresh token": "refresh-token-seed", "code": "auth-code-seed", "state": state, "bearer": bearer, "admin's bearer": adminBearer,
+		"client secret": e["EVE_CLIENT_SECRET"], "discord secret": e["DISCORD_CLIENT_SECRET"], "discord token": "discord-token-seed", "discord code": "discord-code-seed", "session": strings.SplitN(member.session, "=", 2)[1], "admin's session": strings.SplitN(admin.session, "=", 2)[1], "secret key": e["EVE_MCP_SECRET_KEY"], "webhook": "webhook-credential-seed", "authorization scheme": "Bearer ey",
 	} {
 		if strings.Contains(logs.String(), s) {
 			t.Errorf("%s in the log", name)
@@ -330,7 +515,7 @@ func TestServe_LockoutAlertAndPrune(t *testing.T) {
 	hook := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { _, _ = io.Copy(alerts, r.Body) }))
 	defer hook.Close()
 	e["ALERT_DISCORD_WEBHOOK"] = hook.URL
-	st, err := store.Open(filepath.Join(e["DATA_DIR"], "eve-mcp.db"))
+	st, err := store.OpenShared(accounts.SharedPath(e["DATA_DIR"]))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -380,6 +565,51 @@ func TestServe_LockoutAlertAndPrune(t *testing.T) {
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+}
+
+// What the admin hears: about a member, their name and never a character's.
+func TestServe_AlertsAboutMembers(t *testing.T) {
+	e := env(t)
+	alerts := &syncBuffer{}
+	hook := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { _, _ = io.Copy(alerts, r.Body) }))
+	defer hook.Close()
+	e["ALERT_DISCORD_WEBHOOK"] = hook.URL
+	eve := newEVE(t)
+	refused := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		if r.PostForm.Get("grant_type") == "refresh_token" {
+			w.WriteHeader(400)
+			_, _ = w.Write([]byte(`{"error":"invalid_grant"}`))
+			return
+		}
+		resp, err := http.PostForm(eve.sso.RevokeURL, r.PostForm)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer resp.Body.Close()
+		var tok map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&tok)
+		tok["expires_in"] = 1 // so the sync refreshes
+		_ = json.NewEncoder(w).Encode(tok)
+	}))
+	defer refused.Close()
+	eve.sso.TokenURL = refused.URL
+	s := start(t, e, eve.options)
+	admin := s.browser(owner)
+	admin.addAnna()
+	member := s.browser(anna)
+	member.addCharacter("code.8")
+	eventually(t, "revoked alert", func() bool { return strings.Contains(alerts.String(), "character_revoked") })
+	admin.addCharacter("code.7")
+	eventually(t, "revoked alert with the admin's character", func() bool { return strings.Count(alerts.String(), "Zed") >= 2 })
+	for i := range 5 {
+		do(t, "POST", s.public, "/mcp", "eve-mcp.test", "{}", append(s.cf.desktop("a.access"), "Cf-Connecting-Ip", fmt.Sprintf("198.51.100.%d", i))...)
+	}
+	eventually(t, "lockout alert", func() bool { return strings.Contains(alerts.String(), "user_lockout_started") })
+	if got := alerts.String(); strings.Contains(got, "Abe") || !strings.Contains(got, "Anna") {
+		t.Errorf("alerts %s", got)
 	}
 }
 
@@ -438,7 +668,7 @@ func TestLocalDoor(t *testing.T) {
 	if r, _ := do(t, "GET", local, "/", local, ""); r.StatusCode != 303 {
 		t.Errorf("without a login: %d", r.StatusCode)
 	}
-	session := signIn(t, local, local, "http://"+local)
+	session := signIn(t, local, local, "http://"+local, owner)
 	if r, body := do(t, "GET", local, "/audit", local, "", "Cookie", session); r.StatusCode != 200 || !strings.Contains(body, "local_door_opened") {
 		t.Errorf("with a login: %d", r.StatusCode)
 	}
@@ -448,7 +678,7 @@ func TestLocalDoor(t *testing.T) {
 	becomes(false)
 
 	// A session ends with the door, and a door left open closes by itself.
-	st, err := store.Open(filepath.Join(cfg.DataDir, "eve-mcp.db"))
+	st, err := store.OpenShared(accounts.SharedPath(cfg.DataDir))
 	if err != nil {
 		t.Fatal(err)
 	}
