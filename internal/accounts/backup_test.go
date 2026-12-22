@@ -27,7 +27,11 @@ import (
 func backup(t *testing.T, o accounts.Options) []byte {
 	t.Helper()
 	var b bytes.Buffer
-	must(t, accounts.Backup(ctx, o, &b))
+	left, err := accounts.Backup(ctx, o, &b)
+	must(t, err)
+	if len(left) > 0 {
+		t.Errorf("left out: %+v", left)
+	}
 	return b.Bytes()
 }
 
@@ -104,7 +108,6 @@ func TestBackup_RestoreRoundTrip(t *testing.T) {
 	f.Character(f.A, 7, "Zed")
 	f.Character(f.B, 8, "Abe")
 	login := f.Login(f.A)
-	began := time.Now().Add(-time.Second)
 	b := backup(t, f.Options)
 	names := []string{}
 	for _, e := range unpack(t, b) {
@@ -122,9 +125,6 @@ func TestBackup_RestoreRoundTrip(t *testing.T) {
 			t.Errorf("%q can be read in the backup", x)
 		}
 	}
-	if at, err := f.Shared().LastBackup(ctx); err != nil || at.Before(began) {
-		t.Errorf("last backup: %v %v", at, err)
-	}
 
 	// Life goes on: Bert is removed, Carl comes.
 	must(t, f.Remove(ctx, f.B.ID))
@@ -132,7 +132,7 @@ func TestBackup_RestoreRoundTrip(t *testing.T) {
 	carl := f.User("1004")
 	r, err := accounts.Restore(ctx, f.Options, bytes.NewReader(b))
 	must(t, err)
-	if r != (accounts.Restored{Users: 3}) {
+	if r.Users != 3 || r.Removed != 0 || len(r.Missing) != 0 {
 		t.Errorf("%+v", r)
 	}
 	if _, ok, err := f.ByDiscord(ctx, "1004"); err != nil || !ok {
@@ -219,7 +219,7 @@ func TestBackup_NoDatabase(t *testing.T) {
 	f := accountstest.New(t)
 	f.Options.Dir = t.TempDir()
 	var b bytes.Buffer
-	if err := accounts.Backup(ctx, f.Options, &b); err == nil || b.Len() > 0 {
+	if _, err := accounts.Backup(ctx, f.Options, &b); err == nil || b.Len() > 0 {
 		t.Errorf("%v, %d bytes", err, b.Len())
 	}
 	if l := entriesIn(t, f.Options.Dir); len(l) > 0 {
@@ -239,54 +239,112 @@ func (p *brokenPipe) Write(b []byte) (int, error) {
 func TestBackup_Failures(t *testing.T) {
 	f := accountstest.New(t)
 	whole := len(backup(t, f.Options))
-	must(t, f.Shared().SetLastBackup(ctx, time.Unix(1, 0)))
 	fails := func(what string, out io.Writer) {
 		t.Helper()
-		if err := accounts.Backup(ctx, f.Options, out); err == nil {
+		if _, err := accounts.Backup(ctx, f.Options, out); err == nil {
 			t.Errorf("%s: no error", what)
-		}
-		if at, err := f.Shared().LastBackup(ctx); err != nil || at.Unix() != 1 {
-			t.Errorf("%s: counted as a backup: %v %v", what, at, err)
 		}
 	}
 	for _, n := range []int{0, 5000, whole - 1} {
 		fails(fmt.Sprintf("cut off after %d bytes", n), &brokenPipe{n})
 	}
-	f.Close() // Windows deletes no open file
-	must(t, os.Rename(userFile(f, f.A), userFile(f, f.A)+".away"))
-	defer func() { f.Reopen() }()
-	st, err := accounts.OpenShared(f.Options.Dir, f.Options.Key)
-	must(t, err)
-	defer st.Close()
-	if err := accounts.Backup(ctx, f.Options, io.Discard); err == nil {
-		t.Error("a user's file is missing: no error")
+	ended, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := accounts.Backup(ended, f.Options, io.Discard); err == nil {
+		t.Error("interrupted: no error")
 	}
-	// But not if they are being removed.
-	must(t, st.SetRemoving(ctx, f.A.ID))
-	var b bytes.Buffer
-	must(t, accounts.Backup(ctx, f.Options, &b))
-	if n := len(unpack(t, b.Bytes())); n != 3 {
-		t.Errorf("%d files", n)
-	}
-	if l := entriesIn(t, f.Options.Dir); len(l) != 2 {
-		t.Errorf("left behind: %v", l)
+	f.Close()
+	defer f.Reopen()
+	for _, path := range []string{userFile(f, f.Admin), filepath.Join(f.Options.Dir, "eve-mcp.db")} {
+		undo := damage(t, path)
+		fails("damaged: "+path, io.Discard)
+		undo()
 	}
 }
 
-// Somebody whose file was gone by the time it was their turn was being removed:
-// a restore finishes that.
-func TestRestore_UserWithoutFile(t *testing.T) {
-	f := accountstest.New(t)
-	all := unpack(t, backup(t, f.Options))
-	r, err := accounts.Restore(ctx, f.Options, bytes.NewReader(pack(t, all[:3]...)))
+// damage spoils the end of a file, which nothing reads when it opens it.
+func damage(t *testing.T, path string) (undo func()) {
+	t.Helper()
+	good, err := os.ReadFile(path)
 	must(t, err)
-	if r != (accounts.Restored{Users: 2, Removed: 1}) {
-		t.Errorf("%+v", r)
+	bad := bytes.Clone(good)
+	for i := len(bad) - 8192; i < len(bad); i++ {
+		bad[i] ^= 0xff
 	}
-	f.Close()
-	f.Reopen()
-	if got := userNames(t, f); !slices.Equal(got, []string{"Admin", "Anna"}) {
-		t.Errorf("%v", got)
+	must(t, os.WriteFile(path, bad, 0o600))
+	return func() { must(t, os.WriteFile(path, good, 0o600)) }
+}
+
+// One person's bad file must not cost everybody else their backup, and a
+// restore must not take that person for one who was being removed.
+func TestBackup_LeavesOutABadFile(t *testing.T) {
+	for name, spoil := range map[string]func(t *testing.T, path string){
+		"damaged": func(t *testing.T, path string) { damage(t, path) },
+		"gone":    func(t *testing.T, path string) { must(t, os.Remove(path)) },
+		"junk":    func(t *testing.T, path string) { must(t, os.WriteFile(path, []byte("junk"), 0o600)) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := accountstest.New(t)
+			f.Character(f.B, 8, "Abe")
+			f.Close() // Windows deletes no open file
+			spoil(t, userFile(f, f.A))
+			var b bytes.Buffer
+			left, err := accounts.Backup(ctx, f.Options, &b)
+			must(t, err)
+			if len(left) != 1 || left[0].Name != "Anna" {
+				t.Errorf("left out: %+v", left)
+			}
+			if n := len(unpack(t, b.Bytes())); n != 3 {
+				t.Errorf("%d files", n)
+			}
+			r, err := accounts.Restore(ctx, f.Options, &b)
+			must(t, err)
+			if r.Users != 2 || r.Removed != 0 || !slices.Equal(r.Missing, []string{"Anna"}) {
+				t.Errorf("%+v", r)
+			}
+			f.Reopen()
+			if got := userNames(t, f); !slices.Equal(got, []string{"Admin", "Anna", "Bert"}) {
+				t.Errorf("users: %v", got)
+			}
+			if !slices.Contains(f.Alerts(), "user_file_unusable") {
+				t.Error("no alert at the start")
+			}
+			if got := names(t, f.Of(f.B)); !slices.Equal(got, []string{"Abe"}) {
+				t.Errorf("Bert has %v", got)
+			}
+			must(t, f.Remove(ctx, f.A.ID)) // the way out
+		})
+	}
+}
+
+// A user who was being removed is in the backup without a file, or with the
+// rest of one. A restore finishes the removal.
+func TestBackup_UserBeingRemoved(t *testing.T) {
+	for name, file := range map[string]bool{"file gone": false, "file still there": true} {
+		t.Run(name, func(t *testing.T) {
+			f := accountstest.New(t)
+			f.Close()
+			st, err := accounts.OpenShared(f.Options.Dir, f.Options.Key)
+			must(t, err)
+			must(t, st.SetRemoving(ctx, f.A.ID))
+			must(t, st.Close())
+			if !file {
+				must(t, os.Remove(userFile(f, f.A)))
+			}
+			b := backup(t, f.Options)
+			if l := entriesIn(t, f.Options.Dir); len(l) != 2 {
+				t.Errorf("left behind: %v", l)
+			}
+			r, err := accounts.Restore(ctx, f.Options, bytes.NewReader(b))
+			must(t, err)
+			if r.Users != 2 || r.Removed != 1 || len(r.Missing) != 0 {
+				t.Errorf("%+v", r)
+			}
+			f.Reopen()
+			if got := userNames(t, f); !slices.Equal(got, []string{"Admin", "Bert"}) {
+				t.Errorf("%v", got)
+			}
+		})
 	}
 }
 

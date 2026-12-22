@@ -288,7 +288,10 @@ and encrypted again with [age](https://age-encryption.org). It never includes `.
 3. Copy the files somewhere else as well. A backup on the same disk dies with it.
 
 `BACKUP_DIR` is where they go (`/var/backups/eve-mcp`), and `BACKUP_KEEP_DAYS` how long they stay
-(30). The Server page shows when the last one was made.
+(30). The Server page shows when the last complete one was stored.
+
+If somebody's file is damaged, the backup has everybody else's and you get an alert. No old backup
+is deleted then, because one of them may still have that person's data.
 
 ### Restore
 
@@ -320,12 +323,13 @@ start it, and restore there.
 Without the scripts, the same by hand:
 
 ```sh
-docker exec eve-mcp-app /eve-mcp backup > backup.tar
+docker exec eve-mcp-app /eve-mcp backup > backup.tar && docker exec eve-mcp-app /eve-mcp backup-stored
 docker exec -i eve-mcp-app /eve-mcp restore < backup.tar && docker restart -t 45 eve-mcp-app
 ```
 
 If one person's file is damaged, that person gets errors, everybody else carries on, and an alert
-says so. Restore a backup, or remove that member and add them again.
+says so. Restore a backup from before that, which takes everybody back to that day, or remove that
+member and add them again.
 
 ## If Cloudflare is down: the local door
 

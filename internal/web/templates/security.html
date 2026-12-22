@@ -10,6 +10,8 @@
 <thead><tr><th>Address</th><th>Country</th><th>Why</th><th>Since</th><th><span class="unseen">Action</span></th></tr></thead>
 <tbody>{{range .Bans}}{{template "ban" .}}{{end}}</tbody></table>
 {{with .MoreBans}}<details class="more"><summary class="button">Show {{len .}} more</summary><table class="stack"><tbody>{{range .}}{{template "ban" .}}{{end}}</tbody></table></details>{{end}}
+{{if .Unlisted}}<p class="hint">Only the newest bans are listed. To lift an older one, type its address.</p>
+<form class="filters" method="post" action="/bans/remove"><label>Address <input name="addr" required maxlength="50" autocomplete="off" spellcheck="false"></label><button>Unban</button></form>{{end}}
 {{else}}<p class="empty">No address is banned.</p>{{end}}
 </section>
 

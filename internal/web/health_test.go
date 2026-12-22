@@ -51,6 +51,7 @@ func TestItemState(t *testing.T) {
 		"just added":                      {with(func(c *store.Character) { c.AddedAt = noon.Add(-time.Minute) }), skills, nil, noon, stateFirst},
 		"added long ago, never tried":     {fine, skills, nil, noon, stateLate},
 		"one failure":                     {fine, skills, failed(1, noon.Add(-10*time.Second)), noon, stateRetrying},
+		"never fetched, one failure":      {fine, skills, &store.SyncState{ExpiresAt: noon.Add(50 * time.Second), LastError: "esi: HTTP 502", Failures: 1}, noon, stateFirst},
 		"failing a few minutes":           {fine, skills, failed(4, noon.Add(-5*time.Minute)), noon, stateRetrying},
 		"failing for long":                {fine, skills, failed(6, noon.Add(-16*time.Minute)), noon, stateFailing},
 		"failed, but not tried again":     {fine, skills, failed(6, noon.Add(-3*time.Hour)), noon, stateLate},

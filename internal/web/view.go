@@ -50,6 +50,7 @@ var notes = map[string]string{
 	"cut_off":        "Everyone is cut off.",
 	"let_in":         "Everyone can sign in again.",
 	"unbanned":       "The ban was lifted.",
+	"not_banned":     "That address is not banned.",
 }
 
 const noteCookie = "eve_note"

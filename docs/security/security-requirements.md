@@ -81,7 +81,7 @@ longer holds stays, marked withdrawn.
 | --- | --- | --- |
 | SEC-40 | Logs never contain tokens, codes, the secret key or `Authorization` values | `TestLog_Redaction` (drives sign-in, refresh, MCP login and MCP calls, and searches the log), `TestLog_RedactsKeysAndValues`, `TestConnect_ThroughTheDiscordLogin` |
 | SEC-41 | EVE refresh tokens are sealed with AES-256-GCM before storage, under a key of their user's derived from `EVE_MCP_SECRET_KEY`, which is never stored in a database | `TestCallback_StoresCharacterSealed`, `TestForUser_KeysDiffer`, `TestBox_*`, schema review |
-| SEC-42 | A backup holds the shared database and every user's, still encrypted, in one `age`-encrypted file, and never `.env`; restoring checks the backup first and starts cut off | `TestBackupAndRestore_*`, `TestBackup_*`, `TestRestore_*`, `TestSwapIn_*`, `TestCopy_IsTheFile`, `scripts/restore_test.sh` |
+| SEC-42 | A backup holds the shared database and every user's, still encrypted, in one `age`-encrypted file, and never `.env`; restoring checks the backup first and starts cut off. One member's damaged file spoils nobody else's backup | `TestBackupAndRestore_*`, `TestBackup_*`, `TestRestore_*`, `TestSwapIn_*`, `TestCopy_IsTheFile`, `scripts/restore_test.sh` |
 | SEC-44 | Every file but EVE's public item list is encrypted as a whole with AES-256 (XTS), each under a key of its own derived from `EVE_MCP_SECRET_KEY`, journals included. A wrong key is refused and changes nothing | `TestFiles_NothingReadable`, `TestOpen_WrongKey`, `TestServe_TwoUsers` (searches every file after real use) |
 
 ## Repository and supply chain

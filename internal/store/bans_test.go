@@ -22,7 +22,11 @@ func TestBans(t *testing.T) {
 	if banned, err := s.IsBanned(ctx, b.Addr); !banned || err != nil {
 		t.Errorf("%v %v", banned, err)
 	}
-	must(t, s.RemoveBan(ctx, b.Addr))
+	for _, there := range []bool{true, false} {
+		if lifted, err := s.RemoveBan(ctx, b.Addr); lifted != there || err != nil {
+			t.Errorf("lifted %v, want %v, %v", lifted, there, err)
+		}
+	}
 	if banned, err := s.IsBanned(ctx, b.Addr); banned || err != nil {
 		t.Errorf("after removal: %v %v", banned, err)
 	}

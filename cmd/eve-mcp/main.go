@@ -46,7 +46,7 @@ func main() {
 	defer stop()
 	if len(os.Args) > 1 {
 		stop() // a command simply ends on Ctrl+C
-		err := errors.New("usage: eve-mcp [local-access [off] | cut-off | backup | restore]")
+		err := errors.New("usage: eve-mcp [local-access [off] | cut-off | backup | backup-stored | restore]")
 		switch os.Args[1] {
 		case "local-access":
 			err = localAccess(os.Args[2:], os.Getenv, os.Stdout)
@@ -54,11 +54,16 @@ func main() {
 			err = cutOff(os.Args[2:], os.Getenv, os.Stdout)
 		case "backup":
 			err = backup(context.Background(), os.Args[2:], os.Getenv, os.Stdout)
+		case "backup-stored":
+			err = backupStored(context.Background(), os.Args[2:], os.Getenv)
 		case "restore":
 			err = restore(context.Background(), os.Args[2:], os.Getenv, os.Stdin, os.Stdout)
 		}
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "eve-mcp:", err)
+			if errors.As(err, new(leftOutError)) {
+				os.Exit(3) // backup.sh knows it
+			}
 			os.Exit(1)
 		}
 		return

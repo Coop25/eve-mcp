@@ -89,6 +89,7 @@ type auditRow struct {
 
 type securityData struct {
 	Bans, MoreBans         []security.Ban
+	Unlisted               bool // there are bans beyond those
 	People, Kinds, Periods []choice
 	Source                 string
 	Filtered               bool
@@ -151,7 +152,7 @@ func (s *adminPages) security(w http.ResponseWriter, r *http.Request) {
 		}
 		d.Rows = append(d.Rows, row)
 	}
-	if d.Bans, err = s.bans.List(r.Context()); err != nil {
+	if d.Bans, d.Unlisted, err = s.bans.List(r.Context()); err != nil {
 		s.fail(w, "read bans", err)
 		return
 	}
@@ -162,15 +163,20 @@ func (s *adminPages) security(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *adminPages) removeBan(w http.ResponseWriter, r *http.Request) {
-	addr := security.Sanitize(r.PostFormValue("addr"))
+	addr := strings.TrimSpace(security.Sanitize(r.PostFormValue("addr")))
 	if !s.sensitive(w, r, "ip_unbanned", addr) {
 		return
 	}
-	if err := s.bans.Remove(r.Context(), addr); err != nil {
+	lifted, err := s.bans.Remove(r.Context(), addr)
+	if err != nil {
 		s.fail(w, "remove ban", err)
 		return
 	}
-	s.back(w, r, "/admin/security", "unbanned")
+	note := "unbanned"
+	if !lifted {
+		note = "not_banned"
+	}
+	s.back(w, r, "/admin/security", note)
 }
 
 // check is one line about the state of the server.

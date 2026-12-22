@@ -43,62 +43,74 @@ func (o Options) path(userID string) string {
 // Backup writes a tar with the shared database and every user's to out, all
 // still encrypted. The server may be running, but in another process: see
 // store.Shared.Copy. After an error what was written is worthless.
-func Backup(ctx context.Context, o Options, out io.Writer) error {
+//
+// Members whose file is damaged or lost are left out and returned: with a bad
+// file in it, nobody could be restored. Restore knows them by its absence.
+func Backup(ctx context.Context, o Options, out io.Writer) (left []User, err error) {
 	if _, err := os.Stat(filepath.Join(o.Dir, sharedFile)); err != nil {
-		return fmt.Errorf("there is no database to back up: %w", err)
+		return nil, fmt.Errorf("there is no database to back up: %w", err)
 	}
 	shared, err := OpenShared(o.Dir, o.Key)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer shared.Close()
+	if err := shared.Check(ctx); err != nil {
+		return nil, fmt.Errorf("%s: %w", sharedFile, err)
+	}
 
 	// Each file is copied here first: the server cannot write while that goes
 	// on, and whoever reads out may be slow.
 	tmp, err := os.CreateTemp(o.Dir, "backup-*.tmp")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	_ = os.Remove(tmp.Name()) // at once where that is possible, so that a crash leaves nothing
 	defer func() { _, _ = tmp.Close(), os.Remove(tmp.Name()) }()
 	b := &backup{tmp: tmp, tar: tar.NewWriter(out)}
 
 	// The shared file says whose files belong with it. Who is added after it
-	// was copied is in neither; who is removed is missing one, see Restore.
+	// was copied is in neither; who is removed meanwhile is missing one.
 	var users []User
 	err = b.add(sharedFile, func(w io.Writer) error {
 		users, err = shared.Copy(ctx, w)
 		return err
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for _, u := range users {
-		var gone bool
-		err := b.add(usersDir+"/"+u.ID+".db", func(w io.Writer) error {
-			err := o.copyUser(ctx, u.ID, w)
+		var gone, bad bool
+		err := b.add(usersDir+"/"+u.ID+".db", func(w io.Writer) (err error) {
+			bad, err = o.copyUser(ctx, u.ID, w)
 			if err != nil {
 				now, ok, e := shared.UserBy(ctx, store.ByID, u.ID)
 				gone = e == nil && (!ok || now.Removing)
 			}
 			return err
 		})
-		if err != nil && !gone {
-			return err
+		switch {
+		case err == nil || gone:
+		case bad && !u.Admin && ctx.Err() == nil:
+			left = append(left, u)
+		default:
+			return nil, err
 		}
 	}
-	if err := b.tar.Close(); err != nil {
-		return err
-	}
-	return shared.SetLastBackup(ctx, time.Now())
+	return left, b.tar.Close()
 }
 
-func (o Options) copyUser(ctx context.Context, id string, w io.Writer) error {
+// copyUser writes a user's file to w. bad means that it is the file's fault if
+// there is an error.
+func (o Options) copyUser(ctx context.Context, id string, w io.Writer) (bad bool, err error) {
 	st, err := store.OpenUser(o.path(id), id, o.userKey(id))
 	if err != nil {
-		return err
+		return true, err
 	}
-	return errors.Join(st.Copy(ctx, w), st.Close())
+	if err := st.Check(ctx); err != nil {
+		return true, errors.Join(err, st.Close())
+	}
+	return false, errors.Join(st.Copy(ctx, w), st.Close())
 }
 
 type backup struct {
@@ -148,7 +160,8 @@ func rewind(f *os.File) error {
 // Restored says what is in a backup that was laid ready.
 type Restored struct {
 	Users   int
-	Removed int // had no file any more; the next start finishes their removal
+	Removed int      // were being removed; the next start finishes that
+	Missing []string // names of those without a file, see Backup
 }
 
 // Restore reads a backup, checks all of it and lays it ready for the next
@@ -307,13 +320,13 @@ func (o Options) prepare(ctx context.Context, ids []string) (r Restored, err err
 		if !u.Admin && u.DiscordID == o.AdminDiscordID {
 			return r, errors.New("DISCORD_OWNER_ID belongs to a member in this backup, so the server would not start with it; set it to the admin's")
 		}
-		if has {
+		switch {
+		case u.Removing:
+			r.Removed++
+		case has:
 			r.Users++
-			continue
-		}
-		r.Removed++
-		if err := shared.SetRemoving(ctx, u.ID); err != nil {
-			return r, err
+		default: // they stay, and the next start says that their file cannot be used
+			r.Missing = append(r.Missing, u.Name)
 		}
 	}
 	if !admin {

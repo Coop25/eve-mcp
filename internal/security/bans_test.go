@@ -155,12 +155,12 @@ func TestBans_Remove(t *testing.T) {
 	for range 5 {
 		f.fail(t, "203.0.113.9")
 	}
-	list, err := f.List(ctx)
+	list, _, err := f.List(ctx)
 	if err != nil || len(list) != 1 || list[0].Addr != "203.0.113.9" {
 		t.Fatalf("%+v %v", list, err)
 	}
-	if err := f.Remove(ctx, list[0].Addr); err != nil {
-		t.Fatal(err)
+	if ok, err := f.Remove(ctx, list[0].Addr); !ok || err != nil {
+		t.Fatal(ok, err)
 	}
 	if v := f.admit(t, "203.0.113.9", "US"); v != Admitted {
 		t.Errorf("after removal: %v", v)

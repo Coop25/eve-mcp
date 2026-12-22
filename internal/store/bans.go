@@ -45,7 +45,7 @@ func (s *Shared) ListBans(ctx context.Context, limit int) ([]Ban, error) {
 }
 
 // RemoveBan lifts a ban; an address that is not banned is no error.
-func (s *Shared) RemoveBan(ctx context.Context, addr string) error {
-	_, err := s.exec(ctx, "DELETE FROM bans WHERE addr = ?", addr)
-	return err
+func (s *Shared) RemoveBan(ctx context.Context, addr string) (bool, error) {
+	n, err := s.exec(ctx, "DELETE FROM bans WHERE addr = ?", addr)
+	return n > 0, err
 }

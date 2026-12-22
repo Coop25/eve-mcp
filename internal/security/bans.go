@@ -56,6 +56,8 @@ const (
 // Bans refuses addresses for good (SEC-17, SEC-18). Only the panel lifts a
 // ban, so the panel lets its owner in from a banned address.
 type Bans struct {
+	Listed int // how many List returns at most
+
 	st     *store.Shared
 	alerts *Alerter
 	now    func() time.Time
@@ -66,7 +68,7 @@ type Bans struct {
 
 // NewBans builds a Bans.
 func NewBans(st *store.Shared, alerts *Alerter, now func() time.Time) *Bans {
-	return &Bans{st: st, alerts: alerts, now: now, failures: map[string][]time.Time{}}
+	return &Bans{Listed: maxBanRows, st: st, alerts: alerts, now: now, failures: map[string][]time.Time{}}
 }
 
 // banKey is what a ban covers: an IPv4 address, or an IPv6 /64, since anyone
@@ -144,11 +146,25 @@ func (b *Bans) ban(ctx context.Context, ip netip.Addr, country, reason string) e
 	return err
 }
 
-// List returns the newest bans, newest first.
-func (b *Bans) List(ctx context.Context) ([]Ban, error) { return b.st.ListBans(ctx, maxBanRows) }
+// List returns the newest bans, newest first, and whether there are more.
+func (b *Bans) List(ctx context.Context) (bans []Ban, more bool, err error) {
+	bans, err = b.st.ListBans(ctx, b.Listed+1)
+	if len(bans) > b.Listed {
+		bans, more = bans[:b.Listed], true
+	}
+	return bans, more, err
+}
 
-// Remove lifts the ban on addr, as List shows it.
-func (b *Bans) Remove(ctx context.Context, addr string) error {
-	b.forget(addr)
-	return b.st.RemoveBan(ctx, addr)
+// Remove lifts the ban that covers addr: an address, or a network as List shows
+// it. It reports whether there was one.
+func (b *Bans) Remove(ctx context.Context, addr string) (bool, error) {
+	ip, err := netip.ParseAddr(addr)
+	if net, e := netip.ParsePrefix(addr); e == nil && net.Bits() == 64 {
+		ip, err = net.Addr(), nil
+	}
+	if err != nil {
+		return false, nil
+	}
+	b.forget(banKey(ip))
+	return b.st.RemoveBan(ctx, banKey(ip))
 }

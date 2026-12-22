@@ -10,14 +10,15 @@ cat > "$w/bin/docker" <<'STUB'
 #!/bin/sh
 echo "$*" >> "$LOG"
 case "$*" in
-  "exec $NAME /eve-mcp backup") [ "$BREAK" = empty ] || cat "$DATA"; [ -z "$BREAK" ] || { echo "it broke" >&2; exit 1; } ;;
+  "exec $NAME /eve-mcp backup") [ "$BREAK" = empty ] || cat "$DATA"; [ "$BREAK" != lacks ] || exit 3; [ -z "$BREAK" ] || { echo "it broke" >&2; exit 1; } ;;
+  "exec $NAME /eve-mcp backup-stored") ls "$BACKUP_DIR"/*.age > /dev/null || exit 1; [ -z "$BREAK_NOTE" ] || exit 1 ;;
   "exec -i $NAME /eve-mcp restore") cat > "$DATA.restored"; [ -z "$BREAK" ] || exit 1; echo "laid ready" ;;
   "restart -t 45 $NAME") [ -z "$BREAK_RESTART" ] || exit 1 ;;
   *) echo "unexpected: docker $*" >&2; exit 99 ;;
 esac
 STUB
 chmod +x "$w/bin/docker"
-export PATH="$w/bin:$PATH" TMPDIR="$w/tmp" LOG="$w/log" DATA="$w/data" NAME=eve-mcp-app BREAK='' BREAK_RESTART='' BACKUP_DIR="$w/backups"
+export PATH="$w/bin:$PATH" TMPDIR="$w/tmp" LOG="$w/log" DATA="$w/data" NAME=eve-mcp-app BREAK='' BREAK_NOTE='' BREAK_RESTART='' BACKUP_DIR="$w/backups"
 head -c 300000 /dev/urandom > "$DATA"
 age-keygen -o "$w/key.txt" 2>/dev/null; age-keygen -o "$w/other.txt" 2>/dev/null
 BACKUP_AGE_RECIPIENT=$(age-keygen -y "$w/key.txt"); export BACKUP_AGE_RECIPIENT
@@ -36,16 +37,28 @@ b=$(files); [ -f "$b" ] || fail "not one file: $b"
 says "$b"
 [ "$(stat -c %a "$b")" = 600 ] || fail "others can read it"
 age -d -i "$w/key.txt" "$b" | cmp - "$DATA" || fail "not what the server gave"
+stored() { grep -q backup-stored "$LOG"; }
+stored || fail "the server was not told"
 
 # A failed one leaves no file and deletes no old one.
 touch -d '2020-01-01 00:00' "$old"; before=$(files)
-for BREAK in late empty; do run backup.sh && fail "a failed backup counts ($BREAK)"; says "No backup was made"; [ "$(files)" = "$before" ] || fail "left: $(files)"; done
+for BREAK in late empty; do run backup.sh && fail "a failed backup counts ($BREAK)"; says "No backup was made"; stored && fail "told the server of a failed one"; [ "$(files)" = "$before" ] || fail "left: $(files)"; done
 BREAK=''
 (BACKUP_AGE_RECIPIENT=age1wrong; run backup.sh) && fail "went on without a good key"
 [ "$(files)" = "$before" ] || fail "left: $(files)"
 (unset BACKUP_AGE_RECIPIENT; run backup.sh) && fail "went on without a key"
 [ ! -s "$LOG" ] || fail "asked for a backup without a key"
-rm "$old"
+
+# One that lacks somebody is kept, but so are the old ones, and it is no success.
+rm "$b"; BREAK=lacks; run backup.sh && fail "an incomplete backup counts as a complete one"; BREAK=''
+says "lacks somebody"; stored && fail "told the server of an incomplete one"
+[ -e "$old" ] && [ "$(files | wc -l)" = 2 ] || fail "not kept: $(files)"
+rm "$BACKUP_DIR"/*.age
+
+# If only telling the server fails, there is a backup all the same.
+BREAK_NOTE=yes; run backup.sh || fail "no backup"; BREAK_NOTE=''
+b=$(files); [ -f "$b" ] || fail "not one file: $b"
+says "will not show it"
 
 # Restore: what was in the backup goes in, then the restart.
 run restore.sh "$w/key.txt" "$b" || fail "no restore"

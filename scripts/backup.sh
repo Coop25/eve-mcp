@@ -23,11 +23,18 @@ trap 'exit 1' HUP INT TERM
 
 # A pipe only tells how its last command ended, so docker's result takes a way
 # of its own, past age. Without it a backup cut short would look complete.
-if ! result=$({ { docker exec "$container" /eve-mcp backup && echo complete >&3; } |
-    age -r "$BACKUP_AGE_RECIPIENT" -o "$out.partial"; } 3>&1) || [ "$result" != complete ]; then
+# 3 means that it is good but lacks somebody whose file is damaged.
+if ! result=$({ { docker exec "$container" /eve-mcp backup && echo 0 >&3 || echo $? >&3; } |
+    age -r "$BACKUP_AGE_RECIPIENT" -o "$out.partial"; } 3>&1) || { [ "$result" != 0 ] && [ "$result" != 3 ]; }; then
   echo "backup: No backup was made; see the message above. Older backups are still there." >&2
   exit 1
 fi
 mv "$out.partial" "$out"
+if [ "$result" = 3 ]; then
+  echo "backup: $out lacks somebody; see the message above. No old backup was deleted, since one of them may have their data." >&2
+  exit 3
+fi
+docker exec "$container" /eve-mcp backup-stored ||
+  echo "backup: The backup is fine, but the Server page will not show it." >&2
 find "$dir" -name 'eve-mcp-*.tar.age' -mtime "+$keep" -exec rm -f {} +
 echo "backup: $out"

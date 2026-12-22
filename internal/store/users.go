@@ -235,12 +235,12 @@ func (s *Shared) CutOff(ctx context.Context) (bool, error) {
 	return on, err
 }
 
-// SetLastBackup records that a complete backup was handed over at that time.
+// SetLastBackup records that a complete backup was stored at that time.
 func (s *Shared) SetLastBackup(ctx context.Context, at time.Time) error {
 	return s.SetSetting(ctx, lastBackupSetting, strconv.FormatInt(at.UnixMilli(), 10))
 }
 
-// LastBackup is when the last complete backup was made, zero if never.
+// LastBackup is when the last complete backup was stored, zero if never.
 func (s *Shared) LastBackup(ctx context.Context) (time.Time, error) {
 	v, ok, err := s.GetSetting(ctx, lastBackupSetting)
 	if err != nil || !ok {

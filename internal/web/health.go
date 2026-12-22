@@ -93,10 +93,10 @@ func itemOf(c store.Character, ep syncer.Endpoint, st *store.SyncState, now time
 		it.State = stateLate
 	case behind:
 		it.State, it.Stuck = stateFailing, now.Sub(since) > stuckAfter
+	case st.LastOK.IsZero(): // also after a failure: there is nothing to see yet
+		it.State = stateFirst
 	case st.Failures > 0:
 		it.State = stateRetrying
-	case st.LastOK.IsZero():
-		it.State = stateFirst
 	}
 	return it
 }

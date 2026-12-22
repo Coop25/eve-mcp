@@ -194,7 +194,7 @@ func TestLocalDoor_AdminOnly(t *testing.T) {
 	for range 6 {
 		f.discordLogin(state, cookie)
 	}
-	if bans, _ := f.bans.List(ctx); len(bans) != 0 {
+	if bans, _, _ := f.bans.List(ctx); len(bans) != 0 {
 		t.Errorf("bans from the LAN: %+v", bans)
 	}
 }

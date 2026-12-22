@@ -438,7 +438,7 @@ func TestPanel_OnlyFromTheUS(t *testing.T) {
 		if w := f.do(r); w.Code != 403 { // even the admin
 			t.Errorf("country %q: %d", country, w.Code)
 		}
-		if bans, _ := f.bans.List(ctx); banned == 1 && (len(bans) != 1 || bans[0].Country != "NL") {
+		if bans, _, _ := f.bans.List(ctx); banned == 1 && (len(bans) != 1 || bans[0].Country != "NL") {
 			t.Errorf("country %q: bans %+v", country, bans)
 		}
 	}
@@ -544,6 +544,42 @@ func TestAuditPage_BansCanBeLifted(t *testing.T) {
 	}
 }
 
+// Only the newest bans are listed, so an older one is lifted by typing it.
+func TestSecurityPage_UnbanByAddress(t *testing.T) {
+	f := setup(t)
+	f.bans.Listed = 2
+	const form = `name="addr" required`
+	for i := range 3 {
+		if i == 2 && strings.Contains(f.get("/admin/security").Body.String(), form) {
+			t.Error("asks for an address though every ban is listed")
+		}
+		_, err := f.Shared().AddBan(ctx, security.Ban{Addr: fmt.Sprintf("198.51.100.%d", i), Reason: "x", At: time.Now()})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !strings.Contains(f.get("/admin/security").Body.String(), form) {
+		t.Error("no way to lift a ban that is not listed")
+	}
+	for typed, ip := range map[string]string{" 203.0.113.9 ": "203.0.113.9", "2001:DB8::1": "2001:db8::7", "2001:db8:1::/64": "2001:db8:1::7", "::ffff:203.0.113.8": "203.0.113.8"} {
+		addr := netip.MustParseAddr(ip)
+		if v, err := f.bans.Admit(ctx, addr, "NL"); v != security.NewlyBanned || err != nil {
+			t.Fatal(v, err)
+		}
+		if w := f.post("/bans/remove", "addr", typed); w.Code != http.StatusSeeOther {
+			t.Errorf("%q: %d", typed, w.Code)
+		}
+		if v, _ := f.bans.Admit(ctx, addr, "US"); v != security.Admitted {
+			t.Errorf("%q: still banned", typed)
+		}
+	}
+	for _, typed := range []string{"203.0.113.77", "nonsense", ""} {
+		if w := f.post("/bans/remove", "addr", typed); !strings.Contains(w.Header().Get("Set-Cookie"), noteCookie+"=not_banned;") {
+			t.Errorf("%q: not told that nothing happened", typed)
+		}
+	}
+}
+
 func TestLogin_NoSessionNoPage(t *testing.T) {
 	for _, local := range []bool{false, true} {
 		f := setupPanel(t, local)
@@ -569,7 +605,7 @@ func TestLogin_NoSessionNoPage(t *testing.T) {
 			}
 		}
 		// Looking around is not a failed sign-in.
-		if bans, _ := f.bans.List(ctx); len(bans) != 0 {
+		if bans, _, _ := f.bans.List(ctx); len(bans) != 0 {
 			t.Errorf("bans %+v", bans)
 		}
 	}
@@ -688,7 +724,7 @@ func TestLogin_WhoIsRefused(t *testing.T) {
 					t.Fatalf("%d %q", w.Code, w.Body)
 				}
 			}
-			bans, _ := f.bans.List(ctx)
+			bans, _, _ := f.bans.List(ctx)
 			if (len(bans) == 1) != c.counts {
 				t.Errorf("bans %+v", bans)
 			}

@@ -29,13 +29,21 @@ type Character struct {
 }
 
 // UpsertCharacter adds a character, or on re-authorization replaces its name,
-// scopes, token and status while keeping its label, affiliation and data.
+// scopes, token and status while keeping its label, affiliation and data. What
+// failed with the old authorization is due at once then, not after its backoff.
 func (s *User) UpsertCharacter(ctx context.Context, c Character) error {
-	_, err := s.exec(ctx, `INSERT INTO characters (id, name, scopes, token_status, refresh_token, added_at)
+	err := s.write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO characters (id, name, scopes, token_status, refresh_token, added_at)
 		VALUES (?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET name = excluded.name, scopes = excluded.scopes,
 			token_status = excluded.token_status, refresh_token = excluded.refresh_token`,
-		c.ID, c.Name, strings.Join(c.Scopes, " "), c.TokenStatus, c.RefreshTokenEnc, toMillis(c.AddedAt))
+			c.ID, c.Name, strings.Join(c.Scopes, " "), c.TokenStatus, c.RefreshTokenEnc, toMillis(c.AddedAt))
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, "UPDATE sync_state SET expires_at = ?, last_error = '', failures = 0 WHERE character_id = ? AND failures > 0", toMillis(c.AddedAt), c.ID)
+		return err
+	})
 	if err == nil {
 		s.mu.Lock()
 		delete(s.hidden, c.ID)

@@ -114,6 +114,7 @@ In this order:
     another one has
   - `user_file_unusable`, `user_file_unknown`: a user's database can't be opened, or belongs
     to nobody
+  - `backup_incomplete`: a backup lacks a member whose file is damaged or gone. Names them.
   - `local_door_opened`, `local_door_denied`
   - every sensitive panel action: `panel_login`, `mcp_connected`, `mcp_disconnected`,
     `mcp_disconnected_all`, `ip_unbanned`,
@@ -184,6 +185,8 @@ What it does not protect against:
 - Backups: `eve-mcp backup` writes a tar of the files, still encrypted. The script encrypts that
   again with `age`, to a public key whose private half is offline. The secret key is backed up
   separately.
+- A member whose file is damaged is left out, with an alert, and the script then deletes no old
+  backup. Without the shared file or the admin's there is no backup at all.
 - A restore is checked first and laid ready by the running app, and swapped in at the next
   start, cut off and with every MCP login ended. The replaced data stays in the volume as `before-restore-<time>` until
   somebody deletes it.
@@ -215,13 +218,13 @@ What it does not protect against:
   calls).
 - The admin also: People, Security and Server.
   - People: name, Discord ID, status and last MCP use.
-  - Security: banned addresses, and the last 1,000 MCP calls and panel actions with time,
+  - Security: banned addresses, and the MCP calls and panel actions of the last 90 days with time,
     listener, user, source IP and country (`Cf-Connecting-IP`, `Cf-IPCountry`), tool, outcome
-    and response size. Arguments are stored; results are not. Kept 90 days.
+    and response size, 100 to a page. Arguments are stored; results are not.
   - Server: its state and the last backup.
 - The admin is not shown members' characters, how many they have, whether their data is up to
-  date, or the arguments of their calls. The audit log and the alerts do show that a member
-  added or removed a character, or that EVE revoked one, without saying which.
+  date, or the arguments of their calls. The audit log does show that a member added or removed
+  a character, without saying which. No alert does.
 
 ### Local door
 

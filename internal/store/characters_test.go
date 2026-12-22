@@ -179,3 +179,28 @@ func must(t *testing.T, err error) {
 		t.Fatal(err)
 	}
 }
+
+// Whoever has just authorized a character again must not wait for the end of a
+// pause that was only for the old permission.
+func TestUpsertCharacter_ReauthEndsTheWait(t *testing.T) {
+	s := newUser(t)
+	addChar(t, s, 7, "Zed")
+	addChar(t, s, 8, "Abe")
+	later, ok := time.Unix(9000, 0), time.Unix(500, 0)
+	failed := func(id int64) SyncState {
+		return SyncState{CharacterID: id, Endpoint: "skills", ETag: "e", ExpiresAt: later, LastOK: ok, LastError: "esi: HTTP 403", Failures: 8}
+	}
+	good := SyncState{CharacterID: 7, Endpoint: "attributes", ETag: "a", ExpiresAt: later, LastOK: ok}
+	for _, st := range []SyncState{failed(7), failed(8), good} {
+		must(t, s.PutSyncState(ctx, st))
+	}
+	must(t, s.UpsertCharacter(ctx, Character{ID: 7, Name: "Zed", TokenStatus: TokenOK, RefreshTokenEnc: []byte{3}, AddedAt: time.Unix(2000, 0)}))
+	due := failed(7)
+	due.ExpiresAt, due.LastError, due.Failures = time.Unix(2000, 0), "", 0
+	for _, want := range []SyncState{due, good, failed(8)} { // EVE's own expiry stays
+		got, _, err := s.GetSyncState(ctx, want.CharacterID, want.Endpoint)
+		if err != nil || !got.ExpiresAt.Equal(want.ExpiresAt) || !got.LastOK.Equal(want.LastOK) || got.LastError != want.LastError || got.Failures != want.Failures || got.ETag != want.ETag {
+			t.Errorf("%d %s: %+v, want %+v, %v", want.CharacterID, want.Endpoint, got, want, err)
+		}
+	}
+}
