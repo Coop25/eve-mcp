@@ -1,6 +1,5 @@
 // Package discord finds out which Discord user is signing in. It keeps no
-// token: the user's ID, and whether they use two-factor authentication, is all
-// the panel needs.
+// token: the user's ID is all the panel needs.
 package discord
 
 import (

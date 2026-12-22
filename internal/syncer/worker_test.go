@@ -45,6 +45,7 @@ type fixture struct {
 	expires time.Duration // Expires header relative to now
 	reqs    []*http.Request
 	delay   time.Duration
+	gate    chan struct{}     // when set, answers wait until it is closed
 	header  map[string]string // extra response headers
 }
 
@@ -67,12 +68,15 @@ func (f *fixture) requests(path string) int {
 func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	f.reqs = append(f.reqs, r)
-	status, expires, delay := f.status, f.now.Add(f.expires), f.delay
+	status, expires, delay, gate := f.status, f.now.Add(f.expires), f.delay, f.gate
 	for k, v := range f.header {
 		w.Header().Set(k, v)
 	}
 	f.mu.Unlock()
 	time.Sleep(delay)
+	if gate != nil {
+		<-gate
+	}
 	w.Header().Set("Expires", expires.Format(http.TimeFormat))
 	w.Header().Set("ETag", `"e1"`)
 	if status != 0 {
@@ -475,13 +479,16 @@ func TestWorker_StopsWhenStopped(t *testing.T) {
 		"remove":  func(f *fixture) error { return f.Remove(ctx, f.A.ID) },
 	} {
 		f := setup(t)
-		f.delay = 200 * time.Millisecond
-		done := make(chan error)
+		gate := make(chan struct{}) // holds the answer back until the user is stopped
+		f.gate = gate
+		done := make(chan error, 1)
 		go func() { done <- f.w.EnsureFresh(ctx, f.sp, 7, "skills") }()
 		for f.requests("/characters/7/skills/") == 0 {
 			time.Sleep(time.Millisecond)
 		}
-		if err := stop(f); err != nil {
+		err := stop(f)
+		close(gate)
+		if err != nil {
 			t.Fatal(err)
 		}
 		if err := <-done; err == nil {

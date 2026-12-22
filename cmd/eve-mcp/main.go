@@ -111,24 +111,21 @@ func serve(ctx context.Context, cfg config.Config, o options) error {
 	}
 	var bg sync.WaitGroup // finished before the databases close
 	defer bg.Wait()
-	nameOf := func(userID string) (accounts.User, map[string]string) {
-		u, _, err := users.Get(context.WithoutCancel(ctx), userID)
-		if err != nil {
-			log.Error("read user", "err", err)
-		}
-		return u, map[string]string{"user": u.Name}
-	}
-
 	source := tokens.New(eve, time.Now)
 	defer source.Close()
 	source.OnRevoked = func(sp *accounts.Space, id int64) {
-		log.Warn("EVE revoked a character's grant; it has to be authorized again", "user", sp.UserID(), "character", id)
+		log.Warn("EVE revoked a character's grant; it has to be authorized again")
 		bg.Go(func() {
-			u, fields := nameOf(sp.UserID())
-			if u.Admin { // which characters members have is not the admin's business
-				if c, err := sp.Store.GetCharacter(context.WithoutCancel(ctx), id); err == nil {
-					fields["character"] = c.Name
-				}
+			u, _, err := users.Get(context.WithoutCancel(ctx), sp.UserID())
+			if err != nil {
+				log.Error("read user", "err", err)
+			}
+			if !u.Admin { // the panel tells them; it is not the admin's business
+				return
+			}
+			fields := map[string]string{"user": u.Name}
+			if c, err := sp.Store.GetCharacter(context.WithoutCancel(ctx), id); err == nil {
+				fields["character"] = c.Name
 			}
 			alerts.Send(ctx, "character_revoked", fields)
 		})

@@ -721,9 +721,12 @@ func TestServe_AlertsAboutMembers(t *testing.T) {
 	admin.addAnna()
 	member := s.browser(anna)
 	member.addCharacter("code.8")
-	eventually(t, "revoked alert", func() bool { return strings.Contains(alerts.String(), "character_revoked") })
+	eventually(t, "Anna told", func() bool { _, body := member.get("/"); return strings.Contains(body, "revoked") })
 	admin.addCharacter("code.7")
 	eventually(t, "revoked alert with the admin's character", func() bool { return strings.Count(alerts.String(), "Zed") >= 2 })
+	if n := strings.Count(alerts.String(), "character_revoked"); n != 1 {
+		t.Errorf("%d alerts about revoked characters, want the admin's own only", n)
+	}
 	if got := alerts.String(); strings.Contains(got, "Abe") || !strings.Contains(got, "Anna") {
 		t.Errorf("alerts %s", got)
 	}

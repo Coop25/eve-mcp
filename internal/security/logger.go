@@ -26,6 +26,7 @@ var secretValues = []struct {
 }{
 	{regexp.MustCompile(`eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*`), redacted},
 	{regexp.MustCompile(`\b[0-9A-Fa-f]{64}\b`), redacted},
+	{regexp.MustCompile(`\beve-(?:access|refresh|code)\.[A-Za-z0-9_-]+`), redacted},
 	{regexp.MustCompile(`(?i)\b(bearer)\s+[^\s"',]+`), "$1 " + redacted},
 	{regexp.MustCompile(`(?i)(/api/webhooks/)[^\s"']+`), "${1}" + redacted},
 	{regexp.MustCompile(`(?i)([?&](?:code|state|access_token|refresh_token|client_secret|token)=)[^&\s"']+`), "${1}" + redacted},
@@ -39,6 +40,13 @@ func Redact(s string) string {
 	return s
 }
 
+// characterIDs are how errors and addresses name characters.
+var characterIDs = regexp.MustCompile(`(?i)(characters?(?:[ /]|:eve:))[0-9]+`)
+
+// logText is Redact, without the characters people have: the admin reads the
+// log, and is not to know (SEC-73).
+func logText(s string) string { return characterIDs.ReplaceAllString(Redact(s), "${1}"+redacted) }
+
 // NewLogger builds the only logger the program uses: JSON lines with secrets
 // removed by attribute name and by value (SEC-40).
 func NewLogger(w io.Writer, level slog.Level) *slog.Logger {
@@ -49,12 +57,12 @@ func redactAttr(groups []string, a slog.Attr) slog.Attr {
 	if len(groups) == 0 && (a.Key == slog.TimeKey || a.Key == slog.LevelKey) {
 		return a
 	}
-	if secretKey(a.Key) || slices.ContainsFunc(groups, secretKey) {
+	if secretKey(a.Key) || a.Key == "character" || slices.ContainsFunc(groups, secretKey) {
 		return slog.String(a.Key, redacted)
 	}
 	switch a.Value.Kind() {
 	case slog.KindString:
-		return slog.String(a.Key, Redact(a.Value.String()))
+		return slog.String(a.Key, logText(a.Value.String()))
 	case slog.KindAny:
 		return slog.Any(a.Key, redactAny(a.Value.Any()))
 	}
@@ -65,13 +73,13 @@ func redactAttr(groups []string, a slog.Attr) slog.Attr {
 func redactAny(v any) any {
 	switch v := v.(type) {
 	case error:
-		return Redact(v.Error())
+		return logText(v.Error())
 	case fmt.Stringer:
-		return Redact(v.String())
+		return logText(v.String())
 	}
 	b, err := json.Marshal(v)
 	if err != nil {
-		return Redact(fmt.Sprint(v))
+		return logText(fmt.Sprint(v))
 	}
 	var tree any
 	if err := json.Unmarshal(b, &tree); err != nil {
@@ -83,7 +91,7 @@ func redactAny(v any) any {
 func redactTree(v any) any {
 	switch v := v.(type) {
 	case string:
-		return Redact(v)
+		return logText(v)
 	case []any:
 		for i := range v {
 			v[i] = redactTree(v[i])

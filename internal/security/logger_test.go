@@ -38,7 +38,7 @@ func TestLog_RedactsKeysAndValues(t *testing.T) {
 			t.Errorf("%s: %s", name, b.String())
 		}
 	}
-	for _, v := range []string{fakeJWT, fakeHex} {
+	for _, v := range []string{fakeJWT, fakeHex, "eve-access." + strings.Repeat("aB-_", 16), "eve-refresh." + strings.Repeat("x", 64), "eve-code." + strings.Repeat("9", 64)} {
 		var b bytes.Buffer
 		l := NewLogger(&b, slog.LevelInfo)
 		l.Info("plain "+v, "a", v, "err", errors.New("x "+v), slog.Group("g", "b", v))
@@ -48,10 +48,21 @@ func TestLog_RedactsKeysAndValues(t *testing.T) {
 	}
 }
 
+// Whoever reads the log is not told which characters people have.
+func TestLog_NamesNoCharacter(t *testing.T) {
+	var b bytes.Buffer
+	l := NewLogger(&b, slog.LevelInfo)
+	l.Info("sync: skills for character 90000007: x", "character", int64(90000007),
+		"err", errors.New(`Get "https://esi.evetech.net/characters/90000007/skills/": EOF`), "sub", "CHARACTER:EVE:90000007")
+	if strings.Contains(b.String(), "90000007") {
+		t.Error(b.String())
+	}
+}
+
 func TestLog_KeepsOrdinaryValues(t *testing.T) {
 	var b bytes.Buffer
-	NewLogger(&b, slog.LevelInfo).Info("sync failed", "character", 7, "err", errors.New("esi: HTTP 503"), "ips", []string{"192.168.1.20"})
-	for _, want := range []string{`"msg":"sync failed"`, `"character":7`, "esi: HTTP 503", "192.168.1.20"} {
+	NewLogger(&b, slog.LevelInfo).Info("sync failed", "attempt", 7, "err", errors.New("esi: HTTP 503"), "ips", []string{"192.168.1.20"})
+	for _, want := range []string{`"msg":"sync failed"`, `"attempt":7`, "esi: HTTP 503", "192.168.1.20"} {
 		if !strings.Contains(b.String(), want) {
 			t.Errorf("missing %s in %s", want, b.String())
 		}
