@@ -186,12 +186,12 @@ func corpTransactions(ctx context.Context, f *Fetch, division int) (esi.Meta, er
 
 // corpOrderHistory is fetchOrderHistory for the corporation's orders.
 func corpOrderHistory(ctx context.Context, f *Fetch) (esi.Meta, error) {
+	first, err := f.first(ctx)
+	if err != nil {
+		return esi.Meta{}, err
+	}
 	return history("/corporations/%d/orders/history", "corp_order_history", func(o esidata.CorpOrder) (int64, time.Time) {
-		ended := o.Issued.AddDate(0, 0, o.Duration)
-		if ended.After(f.Now) {
-			ended = f.Now
-		}
-		return o.ID, ended
+		return o.ID, orderEnded(o.Issued, o.Duration, first, f.Now)
 	})(ctx, f)
 }
 

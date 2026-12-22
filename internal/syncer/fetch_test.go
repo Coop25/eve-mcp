@@ -180,6 +180,47 @@ func TestNames_CachedAndStructures(t *testing.T) {
 	}
 }
 
+// One character's refusal and one failure must not hide names from the others.
+func TestNames_RefusedAndFailed(t *testing.T) {
+	f := setup(t)
+	if err := f.sp.AddCharacter(ctx, store.Character{ID: 8, Name: "Alt", Scopes: perms.Core, TokenStatus: store.TokenOK, RefreshTokenEnc: []byte{1}}); err != nil {
+		t.Fatal(err)
+	}
+	f.token = func(_ context.Context, id int64) (string, error) { return fmt.Sprint("tok", id), nil }
+	asked := 0
+	f.api(func(w http.ResponseWriter, r *http.Request) {
+		asked++
+		switch {
+		case r.URL.Path == "/universe/structures/1000000000001":
+			w.WriteHeader(500)
+		case r.Header.Get("Authorization") == "Bearer tok7":
+			w.WriteHeader(403)
+		default:
+			_, _ = w.Write([]byte(`{"name":"Keepstar","solar_system_id":30000142}`))
+		}
+	})
+	ids := []int64{1000000000001, 1000000000002}
+	if got, err := f.w.Names(ctx, f.sp, 7, ids[1:]); err != nil || got[ids[1]].Name != "" {
+		t.Errorf("%v %v", got, err)
+	}
+	if _, _ = f.w.Names(ctx, f.sp, 7, ids[1:]); asked != 1 {
+		t.Errorf("asked %d times for what was refused", asked)
+	}
+	if got, err := f.w.Names(ctx, f.sp, 8, ids); err == nil || got[ids[1]].Name != "Keepstar" {
+		t.Errorf("%v %v", got, err)
+	}
+	if got, err := f.w.Names(ctx, f.sp, 7, ids[1:]); err != nil || got[ids[1]].Name != "Keepstar" {
+		t.Errorf("not kept: %v %v", got, err)
+	}
+	// It stops when all fail.
+	asked = 0
+	f.api(func(w http.ResponseWriter, _ *http.Request) { asked++; w.WriteHeader(500) })
+	_, err := f.w.Names(ctx, f.sp, 8, []int64{1000000000011, 1000000000012, 1000000000013, 1000000000014, 1000000000015})
+	if err == nil || asked > 2*maxFailedNames {
+		t.Errorf("%v after %d requests", err, asked)
+	}
+}
+
 // Leaving a corporation takes its data along.
 func TestAffiliation_NewCorporationDropsTheOldOnesData(t *testing.T) {
 	f := setup(t)

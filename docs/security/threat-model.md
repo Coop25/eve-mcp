@@ -124,8 +124,9 @@ Each row names the requirement(s) in `security-requirements.md` that close it.
 - **Without `EVE_MCP_SECRET_KEY` everything is lost,** backups included. I keep a copy offline.
 - **A new `EVE_MCP_SECRET_KEY` makes old MCP logins look made up,** so clients that weren't
   logged out first get their address banned.
-- **Restoring a backup brings back old decisions,** such as removed users. So it starts cut
-  off, and I check the users first.
+- **Restoring a backup brings back old decisions,** such as removed users and options
+  that members turned off since. So it starts cut off, and I check the users first and tell
+  members to check their options.
 - **A removed member's data stays in backups** until those expire, 30 days by default.
 - **No Discord, no panel.** While Discord is down I can't sign in, on the local door
   either, and nobody who isn't signed in already can connect an MCP client. Syncing and

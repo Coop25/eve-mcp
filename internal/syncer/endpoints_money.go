@@ -191,15 +191,28 @@ func walkTransactions(ctx context.Context, f *Fetch, path, kind string) (esi.Met
 	return first, f.Record(ctx, kind, records)
 }
 
+// orderEnded is when an order ended. EVE does not say when one was filled or
+// cancelled. A record keeps the time it was first seen with, which is close
+// enough, except for the first ones: they may be months old, and get the time
+// they were issued.
+func orderEnded(issued time.Time, days int, first bool, now time.Time) time.Time {
+	ended := issued.AddDate(0, 0, days)
+	switch {
+	case !ended.After(now):
+		return ended
+	case first:
+		return issued
+	}
+	return now
+}
+
 func fetchOrderHistory(ctx context.Context, f *Fetch) (esi.Meta, error) {
-	// EVE does not say when an order was cancelled. A record keeps the time it
-	// was first seen with, which is close enough.
+	first, err := f.first(ctx)
+	if err != nil {
+		return esi.Meta{}, err
+	}
 	return history("/characters/%d/orders/history", "order_history", func(o esidata.Order) (int64, time.Time) {
-		ended := o.Issued.AddDate(0, 0, o.Duration)
-		if ended.After(f.Now) {
-			ended = f.Now
-		}
-		return o.ID, ended
+		return o.ID, orderEnded(o.Issued, o.Duration, first, f.Now)
 	})(ctx, f)
 }
 

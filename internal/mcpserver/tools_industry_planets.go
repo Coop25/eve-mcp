@@ -19,6 +19,7 @@ const (
 	storedAtMost = 10
 	// groupProcessors is the item group of factories on planets.
 	groupProcessors = 1028
+	groupExtractors = 1063
 )
 
 type planetsIn struct {
@@ -174,7 +175,7 @@ func describeColony(c esidata.Colony, schematics map[int32]store.RefSchematic, i
 		}
 	}
 	var next time.Time
-	var expired, unset, idle, full int
+	var expired, unset, unused, idle, full int
 	raw := map[int32]bool{}
 	made, used := map[int32]float64{}, map[int32]bool{}
 	factories := map[int32]*factoryOut{}
@@ -235,6 +236,8 @@ func describeColony(c esidata.Colony, schematics map[int32]store.RefSchematic, i
 			r.Storage = append(r.Storage, s)
 		case items[p.TypeID].GroupID == groupProcessors:
 			unset++
+		case items[p.TypeID].GroupID == groupExtractors:
+			unused++
 		}
 	}
 	for _, id := range slices.Sorted(maps.Keys(factories)) {
@@ -252,6 +255,7 @@ func describeColony(c esidata.Colony, schematics map[int32]store.RefSchematic, i
 	}
 	r.NextExpiry = optionalTime(next)
 	attend(expired, "extractors stand still: restart them")
+	attend(unused, "extractors were never started")
 	attend(unset, "factories without a schematic")
 	attend(idle, "factories had nothing to work on at the last visit")
 	attend(full, "storages nearly full at the last visit")

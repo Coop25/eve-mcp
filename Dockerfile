@@ -18,4 +18,6 @@ COPY --from=build /out/eve-mcp /eve-mcp
 # A new named volume takes this directory's owner, so nonroot can write to it.
 COPY --from=build --chown=65532:65532 /out/data /data
 USER 65532:65532
+# Below mem_limit in the compose file: Go frees memory sooner when it gets near.
+ENV GOMEMLIMIT=400MiB
 ENTRYPOINT ["/eve-mcp"]

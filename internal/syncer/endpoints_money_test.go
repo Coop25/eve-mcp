@@ -150,17 +150,33 @@ func TestTransactions_WalkBackToWhatIsKnown(t *testing.T) {
 	}
 }
 
+// EVE does not say when an order was cancelled: one that shows up later was
+// just now, but of those there from the start only the day of issue is known.
 func TestOrderHistory_WhenItEnded(t *testing.T) {
 	f := setup(t)
-	f.eve(map[string]string{"/characters/7/orders/history": `[
-		{"order_id":1,"state":"expired","issued":"2026-12-01T00:00:00Z","duration":3,"type_id":34,"price":5,"volume_remain":1,"volume_total":2,"location_id":1,"region_id":1,"range":"region","is_corporation":false},
-		{"order_id":2,"state":"cancelled","issued":"2026-12-20T00:00:00Z","duration":90,"type_id":34,"price":5,"volume_remain":1,"volume_total":2,"location_id":1,"region_id":1,"range":"region","is_corporation":false}]`})
+	const path = "/characters/7/orders/history"
+	order := func(id int, state, issued string, days int) string {
+		return fmt.Sprintf(`{"order_id":%d,"state":%q,"issued":"2026-12-%sT00:00:00Z","duration":%d,"type_id":34,"price":5,"volume_remain":1,"volume_total":2,"location_id":1,"region_id":1,"range":"region","is_corporation":false}`, id, state, issued, days)
+	}
+	old := order(1, "expired", "01", 3) + "," + order(2, "cancelled", "20", 90)
+	answers := map[string]string{path: "[" + old + "]"}
+	f.eve(answers)
 	f.syncMoney("order_history")
 	f.advance(48 * time.Hour)
+	later := f.clock()
+	f.mu.Lock()
+	answers[path] = "[" + old + "," + order(3, "cancelled", "19", 90) + "]"
+	f.mu.Unlock()
 	f.syncMoney("order_history")
+	want := map[int64]time.Time{1: time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC), 2: time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC), 3: later}
 	l := f.records("order_history")
-	if len(l) != 2 || !l[0].At.Equal(t0) || !l[1].At.Equal(time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)) {
-		t.Errorf("%+v", l)
+	for _, r := range l {
+		if !r.At.Equal(want[r.ID]) {
+			t.Errorf("%d ended %v, want %v", r.ID, r.At, want[r.ID])
+		}
+	}
+	if len(l) != 3 {
+		t.Errorf("%d records", len(l))
 	}
 }
 

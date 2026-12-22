@@ -60,7 +60,9 @@ type userESI interface {
 
 type boundESI struct {
 	ESI
-	sp *accounts.Space
+	sp  *accounts.Space
+	lim *limits
+	now func() time.Time
 }
 
 func (b boundESI) EnsureFresh(ctx context.Context, charID int64, endpoint string) error {
@@ -72,7 +74,12 @@ func (b boundESI) Names(ctx context.Context, charID int64, ids []int64) (map[int
 }
 
 func (b boundESI) Call(ctx context.Context, charID int64, r syncer.Call) (esi.Meta, error) {
-	return b.ESI.Call(ctx, b.sp, charID, r)
+	if err := b.lim.mayAsk(b.sp.UserID(), b.now()); err != nil {
+		return esi.Meta{}, err
+	}
+	m, err := b.ESI.Call(ctx, b.sp, charID, r)
+	b.lim.asked(b.sp.UserID(), b.now(), err)
+	return m, err
 }
 
 // RefData is EVE's reference data, the same for everybody.
@@ -130,6 +137,7 @@ type handler struct {
 	Security
 	mcp     http.Handler
 	timeout time.Duration
+	limits  *limits
 }
 
 type spaceKey struct{}
@@ -139,8 +147,9 @@ type spaceKey struct{}
 // whose it is and whether they are stopped, the call itself, whether they are
 // stopped or disconnected by now, audit log (SEC-16).
 func Handler(ref RefData, e ESI, m Market, sec Security) http.Handler {
+	lim := newLimits()
 	return newHandler(func(sp *accounts.Space) []tool {
-		return (&deps{st: sp.Store, ref: ref, esi: boundESI{e, sp}, market: m, now: sec.Now, log: sec.Log}).tools()
+		return (&deps{st: sp.Store, ref: ref, esi: boundESI{e, sp, lim, sec.Now}, market: m, now: sec.Now, log: sec.Log}).tools()
 	}, sec)
 }
 
@@ -164,7 +173,7 @@ func newHandler(tools func(*accounts.Space) []tool, sec Security) *handler {
 		}
 		return buildServer(tools(sp), options)
 	}
-	return &handler{Security: sec, timeout: callTimeout,
+	return &handler{Security: sec, timeout: callTimeout, limits: newLimits(),
 		mcp: mcp.NewStreamableHTTPHandler(forUser, &mcp.StreamableHTTPOptions{
 			// No sessions: every request stands on its own credentials.
 			Stateless:    true,
@@ -369,12 +378,22 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request, sp *accounts.Spa
 	defer release()
 	rec := &recorder{}
 	buf := &bufferedResponse{header: http.Header{}, status: http.StatusOK}
-	h.mcp.ServeHTTP(buf, r.WithContext(context.WithValue(context.WithValue(ctx, recorderKey{}, rec), spaceKey{}, sp)))
+	var before, after []store.Character
+	var err error
+	if leave, ok := h.limits.enter(ctx, sp.UserID()); ok {
+		func() {
+			defer leave()
+			if before, err = sp.Store.ListCharacters(ctx); err == nil {
+				h.mcp.ServeHTTP(buf, r.WithContext(context.WithValue(context.WithValue(ctx, recorderKey{}, rec), spaceKey{}, sp)))
+				after, err = sp.Store.ListCharacters(context.WithoutCancel(ctx))
+			}
+		}()
+	}
 
 	calls := rec.take()
-	still, err := h.Users.Connected(context.WithoutCancel(ctx), sp.UserID(), connID)
+	still, connErr := h.Users.Connected(context.WithoutCancel(ctx), sp.UserID(), connID)
 	switch {
-	case err != nil || !still:
+	case connErr != nil || !still:
 		buf = &bufferedResponse{header: http.Header{"Content-Type": {"text/plain; charset=utf-8"}}, status: http.StatusForbidden}
 		buf.body.WriteString("forbidden\n")
 		if len(calls) == 0 {
@@ -392,6 +411,16 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request, sp *accounts.Spa
 		}
 		for i := range calls {
 			calls[i].outcome = "timeout"
+		}
+	case err != nil || turnedOff(before, after):
+		// What was read may be of an option that is off by now.
+		buf = &bufferedResponse{header: http.Header{"Content-Type": {"text/plain; charset=utf-8"}}, status: http.StatusConflict}
+		buf.body.WriteString("error: a character or its options changed meanwhile; ask again\n")
+		if len(calls) == 0 {
+			calls = []recordedCall{{}}
+		}
+		for i := range calls {
+			calls[i].outcome = "rejected"
 		}
 	case len(calls) == 0 && r.Method == http.MethodPost && buf.status != http.StatusAccepted: // 202 answers a notification
 		calls = []recordedCall{{outcome: "rejected"}}

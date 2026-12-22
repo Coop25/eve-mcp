@@ -194,7 +194,7 @@ func (d *deps) activitiesOf(ctx context.Context, c store.Character, asked []stri
 	dens := activityDoc[[]esidata.MercenaryDen](ctx, d, c, asked, "mercenary_dens", notes, &err)
 	operations := first(activityDoc[[]esidata.MercenaryOperation](ctx, d, c, asked, "mercenary_operations", notes, &err), limit, &out.Omitted)
 	skins := activityDoc[[]esidata.Skin](ctx, d, c, asked, "skins", notes, &err)
-	sales := first(activityDoc[[]esidata.SkinListing](ctx, d, c, asked, "skin_sales", notes, &err), limit, &out.Omitted)
+	sales := activityDoc[[]esidata.SkinListing](ctx, d, c, asked, "skin_sales", notes, &err)
 	medals := activityDoc[[]esidata.Medal](ctx, d, c, asked, "medals", notes, &err)
 	lists := first(activityDoc[[]esidata.AccessList](ctx, d, c, asked, "access_lists", notes, &err), limit, &out.Omitted)
 	if err != nil {
@@ -202,6 +202,10 @@ func (d *deps) activitiesOf(ctx context.Context, c store.Character, asked []stri
 	}
 	slices.SortStableFunc(skins, func(a, b esidata.Skin) int { return cmp.Compare(b.Unactivated, a.Unactivated) })
 	slices.SortFunc(medals, func(a, b esidata.Medal) int { return b.Date.Compare(a.Date) })
+	slices.SortStableFunc(sales, func(a, b esidata.SkinListing) int { // what is still for sale, then the newest
+		return cmp.Or(corpFirst(a.State == "listed", b.State == "listed"), b.Created.Compare(a.Created))
+	})
+	sales = first(sales, limit, &out.Omitted)
 	skins, medals = first(skins, limit, &out.Omitted), first(medals, limit, &out.Omitted)
 
 	var types []int32

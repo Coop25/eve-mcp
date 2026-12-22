@@ -56,11 +56,12 @@ type key struct {
 
 // Worker syncs every active user's characters.
 type Worker struct {
-	users Users
-	esi   *esi.Client
-	tok   TokenSource
-	now   func() time.Time
-	logf  func(string, ...any)
+	refusals refusals
+	users    Users
+	esi      *esi.Client
+	tok      TokenSource
+	now      func() time.Time
+	logf     func(string, ...any)
 	// Set these before Run: Prices lets it record net worth, and Types tells
 	// ships and containers from other items. Either may be nil.
 	Prices Prices

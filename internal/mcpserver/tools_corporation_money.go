@@ -61,7 +61,7 @@ type corpWalletsOut struct {
 	Days     int           `json:"days"`
 	Income   float64       `json:"income" jsonschema:"over those days, for the entries that match; without transfers between divisions"`
 	Spending float64       `json:"spending"`
-	Internal float64       `json:"moved_between_divisions"`
+	Internal float64       `json:"moved_between_divisions" jsonschema:"with division: what came in from the others, less what went to them"`
 	ByType   []corpFlow    `json:"by_type"`
 	Entries  []corpEntry   `json:"entries"`
 	Omitted  int           `json:"omitted"`
@@ -123,7 +123,12 @@ func (d *deps) corpWallets(ctx context.Context, in corpWalletsIn) (corpWalletsOu
 	flows := map[string]*corpFlow{}
 	for _, e := range entries {
 		if e.FirstPartyID == v.id && e.SecondPartyID == v.id {
-			out.Internal += max(e.Amount, 0)
+			// Of all divisions, each transfer is there twice.
+			if in.Division == 0 {
+				out.Internal += max(e.Amount, 0)
+			} else {
+				out.Internal += e.Amount
+			}
 			continue
 		}
 		f := flows[e.RefType]

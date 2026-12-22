@@ -94,3 +94,21 @@ func TestDailyBrief_SocialOnlyWhereItIsOn(t *testing.T) {
 		t.Error("mail is shown with the option off")
 	}
 }
+
+// Many new contracts that can wait do not push out the old one that cannot.
+func TestDailyBrief_FindsTheUrgentContract(t *testing.T) {
+	c := rich(t)
+	var ids []int64
+	var all []any
+	for i := range int64(60) {
+		ids = append(ids, 100+i)
+		all = append(all, esidata.Contract{ID: 100 + i, Type: "item_exchange", Status: "outstanding", IssuerID: 1, Issued: t0.Add(-time.Hour), Expires: t0.AddDate(0, 0, 9)})
+	}
+	ids = append(ids, 99)
+	all = append(all, esidata.Contract{ID: 99, Type: "item_exchange", Status: "outstanding", IssuerID: 1, Issued: t0.AddDate(0, 0, -13), Expires: t0.Add(5 * time.Hour)})
+	c.doc(1, "contracts", ids)
+	c.records(1, "contract", all...)
+	if l := list(c.ok("daily_brief", nil)["contracts_needing_attention"]); len(l) != 1 || l[0]["contract_id"] != 99.0 {
+		t.Errorf("%v", l)
+	}
+}

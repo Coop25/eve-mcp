@@ -31,6 +31,8 @@ const (
 	// firstStructure is where the IDs of player structures begin. Items have
 	// such IDs too: don't ask for their names.
 	firstStructure = 1_000_000_000_000
+	// maxFailedNames is how many structures may fail in one go.
+	maxFailedNames = 3
 )
 
 // Fetch is one run of an endpoint.
@@ -79,6 +81,12 @@ func (f *Fetch) Get(ctx context.Context, path string, out any) (esi.Meta, error)
 // Post is Get for the few reads that take a body.
 func (f *Fetch) Post(ctx context.Context, path string, body, out any) (esi.Meta, error) {
 	return f.w.esi.Do(ctx, esi.Request{Method: http.MethodPost, Path: path, Character: f.Char.ID, Token: f.tok, Body: body, Out: out})
+}
+
+// first says whether the endpoint never succeeded before.
+func (f *Fetch) first(ctx context.Context) (bool, error) {
+	st, _, err := f.Store.GetSyncState(ctx, f.Char.ID, f.ep.Name)
+	return st.LastOK.IsZero(), err
 }
 
 // Put stores v as the endpoint's document.
@@ -221,6 +229,9 @@ type Call struct {
 // ErrNotAllowed means that a character lacks the option or the permission.
 var ErrNotAllowed = errors.New("syncer: the character does not have the option or permission for this")
 
+// ErrNotSent means that a request never went to EVE.
+var ErrNotSent = errors.New("syncer: not sent")
+
 // Call makes a request with a character's token.
 func (w *Worker) Call(ctx context.Context, sp *accounts.Space, charID int64, r Call) (esi.Meta, error) {
 	ctx, cancel := sp.Bind(ctx)
@@ -237,7 +248,7 @@ func (w *Worker) Call(ctx context.Context, sp *accounts.Space, charID int64, r C
 	}
 	tok, err := w.tok.AccessToken(ctx, sp, charID)
 	if err != nil {
-		return esi.Meta{}, err
+		return esi.Meta{}, fmt.Errorf("%w: %w", ErrNotSent, err)
 	}
 	return w.esi.Do(ctx, esi.Request{Method: r.Method, Path: r.Path, Character: charID, Token: tok, Body: r.Body, Out: r.Out})
 }
@@ -285,17 +296,21 @@ func (w *Worker) Names(ctx context.Context, sp *accounts.Space, charID int64, id
 	if len(plain) > 0 {
 		got, err := w.esi.Names(ctx, plain)
 		errs = append(errs, err)
-		if err == nil {
-			for _, id := range plain {
-				n := store.Name{ID: id, UpdatedAt: now}
-				if i := slices.IndexFunc(got, func(g esi.Named) bool { return g.ID == id }); i >= 0 {
-					n.Name, n.Category = got[i].Name, got[i].Category
-				}
-				fresh = append(fresh, n)
+		found := map[int64]esi.Named{}
+		for _, g := range got {
+			found[g.ID] = g
+		}
+		for _, id := range plain {
+			if g, ok := found[id]; ok || err == nil { // else it may have one all the same
+				fresh = append(fresh, store.Name{ID: id, Name: g.Name, Category: g.Category, UpdatedAt: now})
 			}
 		}
 	}
+	failed := 0
 	for _, id := range structures {
+		if w.refusals.has(sp.UserID(), charID, id, now) {
+			continue
+		}
 		n := store.Name{ID: id, Category: "structure", UpdatedAt: now}
 		var s struct {
 			Name     string `json:"name"`
@@ -303,20 +318,35 @@ func (w *Worker) Names(ctx context.Context, sp *accounts.Space, charID int64, id
 		}
 		_, err := w.Call(ctx, sp, charID, Call{Scope: "esi-universe.read_structures.v1", Path: fmt.Sprintf("/universe/structures/%d", id), Out: &s})
 		var se *esi.StatusError
-		if err != nil && !(errors.As(err, &se) && (se.Status == http.StatusForbidden || se.Status == http.StatusNotFound)) {
+		switch {
+		case err == nil:
+			n.Name, n.SystemID = s.Name, s.SystemID
+			fresh = append(fresh, n)
+			continue
+		case !errors.As(err, &se):
 			errs = append(errs, err)
-			break // the others would fail too
+			failed = maxFailedNames // the others would fail too
+		case se.Status == http.StatusForbidden, se.Status == http.StatusNotFound:
+			// Another of the user's characters may be allowed to see it, so
+			// this is not stored for all of them.
+			w.refusals.add(sp.UserID(), charID, id, now)
+			continue
+		default:
+			errs = append(errs, err)
+			failed++
 		}
-		if n.Name, n.SystemID = s.Name, s.SystemID; err != nil && have[id].Name != "" { // no longer allowed to dock
-			n.Name, n.SystemID = have[id].Name, have[id].SystemID
+		if failed >= maxFailedNames {
+			break
 		}
-		fresh = append(fresh, n)
 	}
 	for _, n := range fresh {
 		have[n.ID] = n
 	}
 	if len(fresh) > 0 {
-		errs = append(errs, sp.Store.PutNames(ctx, fresh))
+		// Also what was found before the time was up.
+		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		errs = append(errs, sp.Store.PutNames(sctx, fresh))
+		cancel()
 	}
 	return have, errors.Join(errs...)
 }

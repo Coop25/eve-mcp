@@ -89,7 +89,7 @@ func newLive(t *testing.T) *live {
 	client := esi.NewClient(srv.URL, "ua", nil)
 	client.Now = now
 	w := syncer.New(l.users.Registry, client, anyToken{}, now, func(f string, a ...any) { fmt.Fprintf(&l.logs, f+"\n", a...) })
-	d := &deps{st: sp.Store, ref: ref, esi: boundESI{w, sp}, market: &fakeMarket{}, now: now, log: security.NewLogger(&l.logs, 0)}
+	d := &deps{st: sp.Store, ref: ref, esi: boundESI{w, sp, newLimits(), time.Now}, market: &fakeMarket{}, now: now, log: security.NewLogger(&l.logs, 0)}
 	l.caller = &caller{t: t, st: sp.Store, ref: ref, cs: connect(t, buildServer(d.tools(), perms.Options))}
 	return l
 }

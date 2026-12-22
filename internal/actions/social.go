@@ -53,7 +53,7 @@ func (m *Mail) lines() []Line {
 	if slices.ContainsFunc(m.To, func(t Target) bool { return t.Type != Character }) {
 		out = append(out, Line{Label: "Careful", Text: "This goes to a whole group.", Warn: true})
 	}
-	return slices.Concat(out, []Line{{Label: "Subject", Text: m.Subject}}, textLines("Text", m.Text))
+	return slices.Concat(out, []Line{{Label: "Subject", Text: m.Subject}}, codeLines("subject", m.Subject), textLines("Text", m.Text))
 }
 
 // split separates the characters' IDs from the groups.

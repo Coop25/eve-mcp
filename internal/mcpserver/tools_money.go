@@ -323,7 +323,8 @@ func worthOn(history map[int64]float64, day int64) (float64, bool) {
 
 func (d *deps) getNetWorth(ctx context.Context, in worthIn) (worthOut, error) {
 	out := worthOut{Characters: []worthCharacter{}, NotCounted: "blueprint copies (they have no market price), skill points, implants in use, " +
-		"packages in courier contracts and their collateral, what EVE's API does not show such as PLEX in the vault, and what belongs to a corporation"}
+		"packages in courier contracts and their collateral, rewards and bids already paid into contracts, what EVE's API does not show such as PLEX in the vault, and what belongs to a corporation. " +
+		"Something put up for sale or into a contract within the last hour may count twice, because EVE updates assets only once an hour"}
 	if len(d.averages(ctx)) == 0 {
 		return out, userError(noPrices)
 	}

@@ -26,7 +26,7 @@
 <p class="hint">Three things run at once, because they change little: setting waypoints, opening windows and saving a fitting. Everything else waits. A program can only put down what it would do, and nothing happens until you approve it on this website. After an hour without an answer it is dropped.</p>
 <ul>{{range .Acts}}{{template "option" (option . $.Local)}}{{end}}</ul>
 </fieldset>
-<p class="caution">{{template "mark" "warn"}}<span>Turning something off deletes what was stored because of it, as soon as you save.</span></p>
+<p class="caution">{{template "mark" "warn"}}<span>Turning something off deletes what was stored because of it, as soon as you save. EVE keeps its permission until you add {{.Name}} again; the server just stops using it.</span></p>
 {{if not .Local}}<p class="hint">If EVE has to give permission for something you turn on, its sign-in page opens after saving. Choose {{.Name}} there. If EVE shows an error about scopes instead, the admin has to add permissions to this server's application at EVE first.</p>{{end}}
 <button class="main">Save</button>
 </form>

@@ -37,8 +37,15 @@ func (s *User) SetOptions(ctx context.Context, charID int64, options []string, g
 		if err := forgetActions(ctx, tx, charID, options); err != nil {
 			return err
 		}
-		return forget(ctx, tx, charID, gone)
+		return errors.Join(forget(ctx, tx, charID, gone), forgetNames(ctx, tx))
 	})
+}
+
+// forgetNames deletes every name: nothing says which character or option one
+// was for. Those still needed are asked for again.
+func forgetNames(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, "DELETE FROM names")
+	return err
 }
 
 func forget(ctx context.Context, tx *sql.Tx, charID int64, gone Synced) error {

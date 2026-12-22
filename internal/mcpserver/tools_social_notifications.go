@@ -58,7 +58,7 @@ var wordings = map[string]wording{
 	"SkyhookLostShields":                        {true, "An orbital skyhook in {solarsystemID} lost its shields and is reinforced until {ends}"},
 	"SkyhookDestroyed":                          {true, "An orbital skyhook in {solarsystemID} was destroyed"},
 	"MercenaryDenAttacked":                      {true, "A mercenary den in {solarsystemID} is under attack by {who}"},
-	"MercenaryDenReinforced":                    {true, "A mercenary den in {solarsystemID} was reinforced by {who}"},
+	"MercenaryDenReinforced":                    {true, "A mercenary den in {solarsystemID} was reinforced by {who} until {timestampExited}"},
 
 	"EntosisCaptureStarted":      {true, "Somebody has begun to capture {structureTypeID} in {solarSystemID}"},
 	"SovStructureReinforced":     {true, "A sovereignty structure in {solarSystemID} was reinforced; its command nodes appear at {decloakTime}"},
@@ -69,13 +69,11 @@ var wordings = map[string]wording{
 	"CorpWarDeclaredMsg":        {true, "{declaredByID} declared war on {againstID}"},
 	"AllWarDeclaredMsg":         {true, "{declaredByID} declared war on {againstID}"},
 	"DeclareWar":                {true, "{entityID} declared war on {defenderID}"},
-	"WarInherited":              {true, "The war of {declaredByID} against {againstID} was taken over by {allianceID}"},
-	"WarAllyInherited":          {true, "The war of {declaredByID} against {againstID} was taken over by {allianceID}"},
+	"WarInherited":              {true, "{quitterID} left {allianceID}, so a new war between it and {declaredByID} began"},
 	"WarRetracted":              {false, "The war of {declaredByID} against {againstID} was retracted and ends at {endDate}"},
 	"WarRetractedByConcord":     {false, "CONCORD ends the war of {declaredByID} against {againstID} at {endDate}"},
 	"WarInvalid":                {false, "The war of {declaredByID} against {againstID} is no longer valid and ends at {endDate}"},
-	"WarAdopted ":               {true, "The war of {declaredByID} against {againstID} was taken over by {allianceID}"},
-	"WarSurrenderOfferMsg":      {true, "There is an offer to surrender in a war"},
+	"WarAdopted ":               {true, "{againstID} left {allianceID}, so a new war between it and {declaredByID} began"},
 	"CorpBecameWarEligible":     {true, "The corporation can now be declared war on"},
 	"CorpNoLongerWarEligible":   {false, "The corporation can no longer be declared war on"},
 	"AllyJoinedWarAggressorMsg": {true, "{allyID} joined the war as an ally of {defenderID}"},
@@ -104,7 +102,7 @@ var wordings = map[string]wording{
 	"BountyPlacedCorp":        {false, "{bountyPlacerID} placed a bounty of {bounty} ISK on the corporation"},
 	"BountyPlacedAlliance":    {false, "{bountyPlacerID} placed a bounty of {bounty} ISK on the alliance"},
 
-	"KillReportVictim":    {true, "{victimID} lost {victimShipTypeID}"},
+	"KillReportVictim":    {true, "The character lost {victimShipTypeID}"},
 	"KillReportFinalBlow": {false, "The character destroyed {victimShipTypeID} of {victimID}"},
 
 	"ContractRegionChangedToPochven": {true, "A contract is now in the region Pochven"},
@@ -125,8 +123,8 @@ var wordings = map[string]wording{
 	"SPAutoRedeemed":       {false, "Skill points were redeemed by themselves"},
 
 	"InsurancePayoutMsg":      {false, "Insurance paid {amount} ISK for a lost ship"},
-	"InsuranceExpirationMsg":  {true, "The insurance of the ship {shipName} ended at {endDate}"},
-	"InsuranceInvalidatedMsg": {true, "The insurance of the ship {shipName} is no longer valid"},
+	"InsuranceExpirationMsg":  {true, "The insurance of the ship {shipName} ends at {endDate}"},
+	"InsuranceInvalidatedMsg": {true, "The insurance of a {typeID} is no longer valid"},
 	"InsuranceIssuedMsg":      {false, "The ship {shipName} ({typeID}) is insured until {endDate}"},
 	"InsuranceFirstShipMsg":   {false, "The character was given a new {shipTypeID}"},
 
@@ -253,7 +251,7 @@ func unquoteYAML(v string) string {
 var noticeNamed = func() map[string]bool {
 	out := map[string]bool{}
 	for _, k := range strings.Fields(`charID characterID corpID corporationID allianceID factionID againstID declaredByID
-		aggressorID aggressorCorpID aggressorAllianceID aggressorCharacterID defenderID allyID mercID entityID enemyID ownerID
+		aggressorID aggressorCorpID aggressorAllianceID aggressorCharacterID defenderID allyID mercID entityID enemyID ownerID quitterID opponentID
 		startedBy firedBy cancelledBy invokingCharID bountyPlacerID victimID killerID podKillerID destroyerID locationOwnerID
 		creditorID debtorID oldOwnerCorpID newOwnerCorpID oldCeoID newCeoID senderCharID receiverCharID
 		solarSystemID solarsystemID systemID constellationID regionID
@@ -321,7 +319,7 @@ const filetimeEpoch = 116_444_736_000_000_000 // 1970 in the 100 ns since 1601 t
 
 var (
 	wordingField = regexp.MustCompile(`\{(\w+)\}`)
-	noticeTime   = regexp.MustCompile(`(?i)(time|date|timestamp|started|finished)$`)
+	noticeTime   = regexp.MustCompile(`(?i)(time|date|timestamp|started|finished|timestampExited)$`)
 )
 
 // show writes one field for people.
@@ -369,7 +367,7 @@ func (n notice) show(key string, by noticeNames) string {
 		return strings.Join(out, ", ")
 	case key == "who":
 		var out []string
-		for _, k := range []string{"charID", "aggressorID", "aggressorCharacterID", "corpName", "aggressorCorpID", "allianceName", "aggressorAllianceID"} {
+		for _, k := range []string{"charID", "aggressorID", "aggressorCharacterID", "corpName", "aggressorCorpID", "allianceName", "aggressorAllianceID", "aggressorCorporationName", "aggressorAllianceName"} {
 			if s := n.show(k, by); n.fields[k] != "" && n.fields[k] != "0" && s != "" {
 				out = append(out, s)
 			}

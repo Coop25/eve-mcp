@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -141,6 +142,10 @@ func (c *Client) Do(ctx context.Context, r Request) (Meta, error) {
 	resp, err := c.http.Do(req)
 	if err != nil {
 		c.observe("error")
+		var ue *url.Error // its text has the whole URL, with IDs
+		if errors.As(err, &ue) {
+			err = ue.Err
+		}
 		return Meta{}, fmt.Errorf("esi %s: %w", routeOf(r.Path), err)
 	}
 	defer resp.Body.Close()
@@ -164,8 +169,8 @@ func (c *Client) Do(ctx context.Context, r Request) (Meta, error) {
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		snippet := string(data)
-		if len(snippet) > 200 {
-			snippet = snippet[:200]
+		if len(snippet) > 2000 {
+			snippet = snippet[:2000]
 		}
 		return Meta{}, &StatusError{Status: resp.StatusCode, Body: snippet}
 	}
@@ -382,26 +387,36 @@ type Named struct {
 
 // Names looks IDs of any category up. ESI refuses a whole list for one ID it
 // does not know, so such a list is halved until those are found; they are
-// missing in the result.
+// missing in the result. Each costs about 10 refusals, which EVE counts, so
+// after maxNameRefusals it gives up with an error and what it has.
 func (c *Client) Names(ctx context.Context, ids []int64) ([]Named, error) {
+	left := maxNameRefusals
+	return c.names(ctx, ids, &left)
+}
+
+const maxNameRefusals = 30
+
+func (c *Client) names(ctx context.Context, ids []int64, left *int) ([]Named, error) {
 	var out []Named
 	for chunk := range slices.Chunk(ids, idsChunk) {
 		var res []Named
 		_, err := c.Do(ctx, Request{Method: http.MethodPost, Path: "/universe/names", Body: chunk, Out: &res})
 		var se *StatusError
 		if errors.As(err, &se) && se.Status == http.StatusNotFound {
+			if *left--; *left < 0 {
+				return out, errors.New("esi: too many IDs without a name")
+			}
 			if len(chunk) == 1 {
 				continue
 			}
 			for half := range slices.Chunk(chunk, (len(chunk)+1)/2) {
-				l, err := c.Names(ctx, half)
-				if err != nil {
-					return nil, err
+				l, err := c.names(ctx, half, left)
+				if res = append(res, l...); err != nil {
+					return append(out, res...), err
 				}
-				res = append(res, l...)
 			}
 		} else if err != nil {
-			return nil, err
+			return out, err
 		}
 		out = append(out, res...)
 	}

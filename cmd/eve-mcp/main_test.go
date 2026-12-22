@@ -254,7 +254,7 @@ type fakeEVE struct {
 func newEVE(t *testing.T) *fakeEVE {
 	f := &fakeEVE{}
 	iss := testjwt.New(t, "k")
-	names := map[string]string{"7": "Zed", "8": "Abe"}
+	names := map[string]string{"7": "Zed Marlow", "8": "Abe Norrin"}
 	ssoSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
 		id := cmp.Or(r.PostForm.Get("code"), r.PostForm.Get("refresh_token"))
@@ -339,7 +339,7 @@ func TestServe_TwoUsers(t *testing.T) {
 			return err
 		}
 		b, err := os.ReadFile(path)
-		for _, x := range []string{"Zed", "Abe", "Anna", owner, "1007", "1008", "list_characters", "203.0.113.9", "EVE:7", "refresh."} {
+		for _, x := range []string{"Zed Marlow", "Abe Norrin", "Anna", owner, "1007", "1008", "list_characters", "203.0.113.9", "EVE:7", "refresh."} {
 			if bytes.Contains(b, []byte(x)) {
 				t.Errorf("%s has %q in clear", filepath.Base(path), x)
 			}

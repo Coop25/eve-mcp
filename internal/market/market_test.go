@@ -59,3 +59,19 @@ func TestMarket(t *testing.T) {
 		t.Errorf("no older prices while EVE is down: %v", err)
 	}
 }
+
+// PLEX has one market for all of EVE, and none in Jita.
+func TestMarket_PLEX(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/markets/19000001/orders" {
+			_, _ = w.Write([]byte(`[]`))
+			return
+		}
+		_, _ = w.Write([]byte(`[{"is_buy_order":true,"location_id":60008494,"price":5000000,"volume_remain":10},{"is_buy_order":false,"location_id":60003760,"price":5500000,"volume_remain":3}]`))
+	}))
+	defer srv.Close()
+	got, err := New(esi.NewClient(srv.URL, "ua", nil), time.Now).Jita(context.Background(), []int32{PLEX})
+	if err != nil || got[PLEX] != (Quote{Buy: 5000000, Sell: 5500000, BuyVolume: 10, SellVolume: 3}) {
+		t.Errorf("%v %v", got, err)
+	}
+}

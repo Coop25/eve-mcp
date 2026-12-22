@@ -223,8 +223,13 @@ func (d *deps) getFleet(ctx context.Context, in whereIn) (fleetOut, error) {
 			continue
 		}
 		ids = append(ids, places[i].BossID)
-		if places[i].BossID == c.ID && boss < 0 {
+		if places[i].BossID != c.ID {
+			continue
+		}
+		if boss < 0 {
 			boss = i
+		} else {
+			out.Notes.add("%s is the boss of another fleet; ask for that character alone to see it", security.Sanitize(c.Name))
 		}
 	}
 	var members []esidata.FleetMember

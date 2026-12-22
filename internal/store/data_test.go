@@ -147,6 +147,22 @@ func TestSetOptions_DeletesData(t *testing.T) {
 	}
 }
 
+// Nobody can tell whom a name was for, so they all go.
+func TestNames_GoWithOptionsAndCharacters(t *testing.T) {
+	s := newUser(t)
+	for what, do := range map[string]func() error{
+		"options":   func() error { return s.SetOptions(ctx, 7, nil, Synced{}) },
+		"character": func() error { return s.DeleteCharacter(ctx, 7) },
+	} {
+		must(t, s.UpsertCharacter(ctx, Character{ID: 7, Name: "Zed", TokenStatus: TokenOK, RefreshTokenEnc: []byte("x")}))
+		must(t, s.PutNames(ctx, []Name{{ID: 5, Name: "Pen Pal"}}))
+		must(t, do())
+		if n, err := s.Names(ctx, []int64{5}); err != nil || len(n) != 0 {
+			t.Errorf("%s: %v %v", what, n, err)
+		}
+	}
+}
+
 func TestNames(t *testing.T) {
 	u := newUser(t)
 	if err := u.PutNames(context.Background(), []Name{{ID: 1, Name: "A", Category: "station", UpdatedAt: t0}, {ID: 2, UpdatedAt: t0}}); err != nil {

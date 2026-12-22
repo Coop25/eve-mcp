@@ -110,7 +110,16 @@ func (s *User) one(ctx context.Context, query string, args ...any) error {
 
 // DeleteCharacter removes a character and everything synced for it.
 func (s *User) DeleteCharacter(ctx context.Context, id int64) error {
-	return s.one(ctx, "DELETE FROM characters WHERE id = ?", id)
+	return s.write(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, "DELETE FROM characters WHERE id = ?", id)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n == 0 {
+			return errors.Join(err, ErrNotFound)
+		}
+		return forgetNames(ctx, tx)
+	})
 }
 
 // ChangeTokenStatus moves the status from one value to another, only while enc

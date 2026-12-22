@@ -223,7 +223,7 @@ func TestActivities(t *testing.T) {
 		skins = append(skins, fmt.Sprintf(`{"skinr_id":"s%d","activated":true,"unactivated":%d,"name":"Skin %d","ship_type_id":11987}`, i, i, i))
 	}
 	c.put(1, "skins", "["+strings.Join(skins, ",")+"]")
-	c.put(1, "skin_sales", `[{"id":"l","skinr_id":"s1","state":"listed","quantity":3,"price":{"plex":50},"expires":"2027-01-01T00:00:00Z"}]`)
+	c.put(1, "skin_sales", `[{"id":"k","skinr_id":"s1","state":"sold","quantity":1,"price":{"plex":9},"created":"2026-12-02T00:00:00Z"},{"id":"l","skinr_id":"s1","state":"listed","quantity":3,"price":{"plex":50},"expires":"2027-01-01T00:00:00Z"}]`)
 	c.put(1, "medals", `[{"medal_id":3,"title":"Brave","reason":"r","corporation_id":98000001,"date":"2024-01-01T00:00:00Z"}]`)
 	c.put(1, "access_lists", `[{"id":2,"name":"Friends","membership":{"characters":[{"character_id":77,"access":"Allowed"},{"character_id":1,"access":"Admin"}],"corporations":[{"corporation_id":98000001,"access":"Blocked"}]}}]`)
 	out := c.ok("get_activities", nil)

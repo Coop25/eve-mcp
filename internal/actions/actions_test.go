@@ -205,6 +205,7 @@ func TestRun_WhatBecameOfIt(t *testing.T) {
 		{context.DeadlineExceeded, store.ActionUnknown, "nobody knows"},
 		{&esi.PausedError{Until: time.Now()}, store.ActionFailed, "Not sent"},
 		{syncer.ErrNotAllowed, store.ActionFailed, "Not sent"},
+		{fmt.Errorf("%w: %w", syncer.ErrNotSent, context.DeadlineExceeded), store.ActionFailed, "sign-in did not answer"},
 	} {
 		n := 0
 		state, result := run(context.Background(), func(context.Context, int64, syncer.Call) (esi.Meta, error) {

@@ -216,6 +216,11 @@ func (s *userPages) callback(w http.ResponseWriter, r *http.Request, sp *account
 		return
 	}
 	s.forget(sp.UserID(), id.CharacterID)
+	if status == store.TokenMissingScopes && wanted == "" {
+		// Added again without what its options need: ask for that too.
+		s.authorize(w, r, id.CharacterID, had.Options)
+		return
+	}
 	s.syncFor(r.Context(), sp, id.CharacterID)
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }

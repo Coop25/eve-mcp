@@ -17,6 +17,9 @@ import (
 const (
 	theForge   = 10000002
 	jita44     = 60003760 // the station of nearly all trade there
+	plexRegion = 19000001 // not a place: PLEX has one market for all of EVE
+	// PLEX is its item ID.
+	PLEX       = 44992
 	askAtOnce  = 8
 	quoteLife  = 10 * time.Minute
 	averageAge = time.Hour
@@ -25,7 +28,8 @@ const (
 	maxCached = 20000
 )
 
-// Quote is the best price in Jita 4-4 on each side, 0 when nobody offers.
+// Quote is the best price in Jita 4-4 on each side, 0 when nobody offers. For
+// PLEX it is that of its one market.
 type Quote struct {
 	Buy, Sell             float64
 	BuyVolume, SellVolume int64 // on offer in the station, at any price
@@ -127,6 +131,10 @@ func (c *Client) Jita(ctx context.Context, types []int32) (map[int32]Quote, erro
 }
 
 func (c *Client) quote(ctx context.Context, id int32) (q Quote, err error) {
+	region := theForge
+	if id == PLEX {
+		region = plexRegion
+	}
 	for page := 1; ; page++ {
 		var orders []struct {
 			Buy      bool    `json:"is_buy_order"`
@@ -135,13 +143,13 @@ func (c *Client) quote(ctx context.Context, id int32) (q Quote, err error) {
 			Remain   int64   `json:"volume_remain"`
 		}
 		meta, err := c.esi.Do(ctx, esi.Request{Method: http.MethodGet, Out: &orders,
-			Path: fmt.Sprintf("/markets/%d/orders?order_type=all&type_id=%d&page=%d", theForge, id, page)})
+			Path: fmt.Sprintf("/markets/%d/orders?order_type=all&type_id=%d&page=%d", region, id, page)})
 		if err != nil {
 			return q, err
 		}
 		for _, o := range orders {
 			switch {
-			case o.Location != jita44:
+			case o.Location != jita44 && id != PLEX:
 			case o.Buy:
 				q.Buy, q.BuyVolume = max(q.Buy, o.Price), q.BuyVolume+o.Remain
 			default:

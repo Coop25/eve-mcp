@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 
@@ -87,5 +88,15 @@ func TestNames_OneUnknownDoesNotSpoilTheRest(t *testing.T) {
 	names, err := NewClient(f.srv.URL, testUA, nil).Names(context.Background(), []int64{1, 2, 666666, 3, 4})
 	if err != nil || len(names) != 4 {
 		t.Fatalf("names %v err %v", names, err)
+	}
+}
+
+// IDs are nobody's business in a log.
+func TestDo_BrokenConnectionTellsNoID(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }))
+	defer srv.Close()
+	_, err := NewClient(srv.URL, testUA, nil).Do(context.Background(), Request{Path: "/corporations/98000001/members?page=77"})
+	if err == nil || strings.Contains(err.Error(), "98000001") || strings.Contains(err.Error(), "77") {
+		t.Errorf("%v", err)
 	}
 }

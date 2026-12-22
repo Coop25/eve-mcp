@@ -160,13 +160,16 @@ func (d *deps) dailyBrief(ctx context.Context, in briefIn) (briefOut, error) {
 		}
 	}
 
-	jobs, err := still.getIndustryJobs(ctx, jobsIn{Characters: in.Characters})
+	jobs, err := still.getIndustryJobs(ctx, jobsIn{Characters: in.Characters, Limit: 60})
 	if _, err := part(jobs.DataAsOf, jobs.Notes, err); err != nil {
 		return out, err
 	}
 	out.JobsReady = firstOf(&out, "jobs_ready_to_deliver", jobs.Ready, jobs.ReadyOmitted)
-	out.JobsEnding = firstOf(&out, "jobs_ending_within_24h",
-		slices.DeleteFunc(jobs.Running, func(j jobOut) bool { return !soon(j.Ends, briefDay) }), 0)
+	ending := slices.DeleteFunc(slices.Clone(jobs.Running), func(j jobOut) bool { return !soon(j.Ends, briefDay) })
+	if len(ending) < len(jobs.Running) {
+		jobs.RunningOmitted = 0 // they end later still
+	}
+	out.JobsEnding = firstOf(&out, "jobs_ending_within_24h", ending, jobs.RunningOmitted)
 
 	planets, err := still.getPlanets(ctx, planetsIn{Characters: in.Characters, Limit: 50})
 	if _, err := part(planets.DataAsOf, planets.Notes, err); err != nil {
@@ -178,9 +181,12 @@ func (d *deps) dailyBrief(ctx context.Context, in briefIn) (briefOut, error) {
 			colonies = append(colonies, briefColony{c.Character, c.Planet, c.Attention, c.NextExpiry})
 		}
 	}
+	if planets.Omitted > 0 {
+		out.More["colonies_not_looked_at"] = planets.Omitted
+	}
 	out.Colonies = firstOf(&out, "colonies_needing_attention", colonies, 0)
 
-	contracts, err := still.getContracts(ctx, contractsIn{Characters: in.Characters, Limit: 40})
+	contracts, err := still.getContracts(ctx, contractsIn{Characters: in.Characters, Limit: briefRows, attention: true})
 	if _, err := part(contracts.DataAsOf, contracts.Notes, err); err != nil {
 		return out, err
 	}
@@ -188,18 +194,18 @@ func (d *deps) dailyBrief(ctx context.Context, in briefIn) (briefOut, error) {
 	for _, c := range chars {
 		mine[security.Sanitize(c.Name)] = true
 	}
-	var attention []contractOut
-	for _, c := range contracts.Contracts {
-		if c.State != "outstanding" || mine[c.Assignee] || soon(c.Expires, briefDay) {
-			c.Items, c.Wanted, c.ItemsOmitted = nil, nil, 0 // get_contracts has them
-			attention = append(attention, c)
-		}
+	for i := range contracts.Contracts { // get_contracts has the items
+		c := &contracts.Contracts[i]
+		c.Items, c.Wanted, c.ItemsOmitted = nil, nil, 0
 	}
-	out.Contracts = firstOf(&out, "contracts_needing_attention", attention, 0)
+	out.Contracts = firstOf(&out, "contracts_needing_attention", contracts.Contracts, contracts.Omitted)
 
 	market, err := still.getMarketActivity(ctx, activityIn{Characters: in.Characters, Days: 1, Limit: 100})
 	if _, err := part(market.DataAsOf, market.Notes, err); err != nil {
 		return out, err
+	}
+	if market.OrdersOmitted > 0 {
+		out.More["market_orders_not_compared"] = market.OrdersOmitted
 	}
 	out.OrdersEnded = firstOf(&out, "market_orders_ended", market.Ended, market.EndedOmitted)
 	out.OrdersBeaten = firstOf(&out, "market_orders_beaten",

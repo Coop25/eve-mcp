@@ -47,7 +47,7 @@ type endedOut struct {
 	Remaining int64   `json:"remaining"`
 	Total     int64   `json:"total"`
 	State     string  `json:"state" jsonschema:"filled, expired or cancelled"`
-	Ended     string  `json:"ended" jsonschema:"for a cancelled order, when this server noticed"`
+	Ended     string  `json:"ended" jsonschema:"for a filled or cancelled order, when this server noticed; if it had ended before the first sync, when it was issued"`
 }
 
 type tradeOut struct {
@@ -225,7 +225,7 @@ func (d *deps) getMarketActivity(ctx context.Context, in activityIn) (activityOu
 		switch {
 		case !known:
 			v.State = "unknown"
-		case o.LocationID != jitaStation:
+		case o.LocationID != jitaStation && o.TypeID != market.PLEX: // which has one market for all of EVE
 			v.State = "elsewhere"
 		case o.IsBuy && o.Price < q.Buy:
 			v.State = "outbid"

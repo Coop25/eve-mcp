@@ -184,6 +184,8 @@ func failure(err error) (state, result string) {
 	switch {
 	case errors.Is(err, syncer.ErrNotAllowed), errors.Is(err, tokens.ErrRevoked), errors.Is(err, store.ErrNotFound):
 		return store.ActionFailed, "Not sent: the character does not have the option or EVE's permission for this any more."
+	case errors.Is(err, syncer.ErrNotSent):
+		return store.ActionFailed, "Not sent: EVE's sign-in did not answer. Try again in a few minutes."
 	case errors.As(err, new(*esi.PausedError)):
 		return store.ActionFailed, "Not sent: EVE is limiting requests right now."
 	case errors.As(err, &se) && strings.Contains(se.Body, "ContactCostNotApproved"):

@@ -50,7 +50,7 @@ func setupSocial(t *testing.T) (*caller, *idESI) {
 	c := setup(t)
 	seedRef(t, c.ref)
 	seedSocial(t, c.st, 1, "Zed")
-	c.f.names = map[int64]store.Name{1: {Name: "Zed"}, alice: {Name: "Alice\u200b"}, bob: {Name: "Bob"}, 98000001: {Name: "Test Corp"}, 98000002: {Name: "Other Corp"},
+	c.f.names = map[int64]store.Name{1: {Name: "Zed"}, alice: {Name: "Alice\u200b"}, bob: {Name: "Bob"}, 98000001: {Name: "Test Corp"}, 98000002: {Name: "Other Corp"}, 98000009: {Name: "Some Alliance"},
 		30000142: {Name: "Jita"}, 1000000000001: {Name: "Jita - Home"}}
 	f := &idESI{fakeESI: c.f}
 	c.cs = connect(t, buildServer((&deps{st: c.st, ref: c.ref, esi: f, market: c.m, now: func() time.Time { return t0 }}).tools(), perms.Options))
@@ -313,11 +313,14 @@ func TestGetNotifications_InWords(t *testing.T) {
 			"structure", "Jita - Home (Guardian) in Jita is running out of fuel; left: 307 Guardian"},
 		{"WarDeclared", "againstID: 98000001\ncost: 100000000\ndeclaredByID: 98000002\ndelayHours: 24\nhostileState: false\ntimeStarted: 133794972000000000\nwarHQ: <b>HQ</b>\n",
 			"war", "Other Corp declared war on Test Corp; fighting begins 24 hours after that"},
+		{"WarInherited", "againstID: 98000009\nallianceID: 98000009\ndeclaredByID: 98000002\nopponentID: 98000002\nquitterID: 98000001\n",
+			"war", "Test Corp left Some Alliance, so a new war between it and Other Corp began"},
+		{"KillReportVictim", "killMailHash: aa\nkillMailID: 9\nvictimID: 90000002\nvictimShipTypeID: 11987\n", "kill", "The character lost Guardian"},
 		{"CorpAppNewMsg", "applicationText: 'Hi, it''s me.\n\n  Let me in'\ncharID: 90000001\ncorpID: 98000001\n", "corporation", "Alice applied to join Test Corp"},
 		{"BountyClaimMsg", "amount: 1250000.5\ncharID: 90000002\n", "bounty", "A bounty of 1250000 ISK was paid out to Bob"},
 		{"MoonminingExtractionStarted", "autoTime: 134114832000000000\nmoonID: 40000001\noreVolumeByType:\n  45490: 1288475.1\nreadyTime: 134114724000000000\nsolarSystemID: 30000142\nstartedBy: 90000001\nstructureID: 1000000000001\nstructureName: Drill\nstructureTypeID: 11987\n",
 			"moon", "Alice started a moon extraction at Drill (Guardian) in Jita: ready at 2025-12-29T09:00:00Z, breaks up by itself at 2025-12-29T12:00:00Z"},
-		{"InsuranceExpirationMsg", "endDate: 134114724000000000\nshipID: 1000000000077\nshipName: \"Zo\\xEB's \\\n  \\ ship\"\nstartDate: 1\n", "insurance", "The insurance of the ship Zoë's ship ended at 2025-12-29T09:00:00Z"},
+		{"InsuranceExpirationMsg", "endDate: 134114724000000000\nshipID: 1000000000077\nshipName: \"Zo\\xEB's \\\n  \\ ship\"\nstartDate: 1\n", "insurance", "The insurance of the ship Zoë's ship ends at 2025-12-29T09:00:00Z"},
 		{"JumpCloneDeletedMsg2", "destroyerID: 90000002\nlocationID: 1000000000088\nlocationOwnerID: 98000002\ntypeIDs:\n- 3300\n- 11987\n", "clone", "A jump clone was destroyed by Bob; implants in it: Gunnery, Guardian"},
 	} {
 		f.ids = nil

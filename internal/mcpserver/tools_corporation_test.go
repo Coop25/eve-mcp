@@ -253,8 +253,11 @@ func TestCorpWallets(t *testing.T) {
 	if out := c.ok("get_corp_wallets", map[string]any{"filter": "player donation", "days": 60, "limit": 1}); out["income"] != 1007.0 || len(list(out["entries"])) != 1 || out["omitted"] != 1.0 {
 		t.Errorf("filtered %v", out)
 	}
-	if out := c.ok("get_corp_wallets", map[string]any{"division": 2}); out["total_balance"] != 50.0 || out["income"] != 0.0 || out["spending"] != 200.0 {
+	if out := c.ok("get_corp_wallets", map[string]any{"division": 2}); out["total_balance"] != 50.0 || out["moved_between_divisions"] != 30.0 || out["income"] != 0.0 || out["spending"] != 200.0 {
 		t.Errorf("one division %v", out)
+	}
+	if out := c.ok("get_corp_wallets", map[string]any{"division": 1}); out["moved_between_divisions"] != -30.0 {
+		t.Errorf("the one that paid %v", out)
 	}
 	if _, e := c.call("get_corp_wallets", map[string]any{"division": 8}); !strings.Contains(e, "1 to 7") {
 		t.Errorf("%q", e)

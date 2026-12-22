@@ -99,8 +99,8 @@ func TestCallback_KeepsOptions(t *testing.T) {
 	f.Character(f.Admin, 7, "Zed")
 	state, cookie := f.signIn()
 	f.choose(7, perms.Corporation)
-	if w := f.callback(state, cookie); w.Code != http.StatusSeeOther {
-		t.Fatal(w.Code)
+	if w := f.callback(state, cookie); !toEVE(w) { // for the permissions of the option
+		t.Fatal(w.Code, w.Header())
 	}
 	c, _ := f.Of(f.Admin).Store.GetCharacter(ctx, 7)
 	if !slices.Equal(c.Options, []string{perms.Corporation}) || c.TokenStatus != store.TokenMissingScopes {

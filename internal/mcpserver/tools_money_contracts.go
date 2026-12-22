@@ -8,6 +8,7 @@ import (
 
 	"github.com/Coop25/eve-mcp/internal/esidata"
 	"github.com/Coop25/eve-mcp/internal/security"
+	"github.com/Coop25/eve-mcp/internal/store"
 	"github.com/Coop25/eve-mcp/internal/syncer"
 )
 
@@ -17,6 +18,9 @@ type contractsIn struct {
 	Characters string `json:"characters,omitempty" jsonschema:"a character name, an account label, or all (the default)"`
 	State      string `json:"state,omitempty" jsonschema:"open (the default: also in progress, and expired but not taken back), finished, failed (also cancelled and rejected) or all"`
 	Limit      int    `json:"limit,omitempty" jsonschema:"most contracts to list, 25 by default, up to 40"`
+
+	// attention picks those that need the user, for the daily brief.
+	attention bool
 }
 
 type contractItem struct {
@@ -115,6 +119,10 @@ func (d *deps) getContracts(ctx context.Context, in contractsIn) (contractsOut, 
 			if want != "all" && want != group {
 				continue
 			}
+			if in.attention && k.Status == "outstanding" && !k.Expires.Before(d.now().Add(briefDay)) &&
+				!slices.ContainsFunc(chars, func(c store.Character) bool { return c.ID == k.AssigneeID }) {
+				continue
+			}
 			if have := byID[k.ID]; have != nil {
 				have.chars = append(have.chars, i)
 				continue
@@ -123,7 +131,12 @@ func (d *deps) getContracts(ctx context.Context, in contractsIn) (contractsOut, 
 			found = append(found, byID[k.ID])
 		}
 	}
-	slices.SortStableFunc(found, func(a, b *contract) int { return b.Issued.Compare(a.Issued) })
+	slices.SortStableFunc(found, func(a, b *contract) int {
+		if in.attention {
+			return a.Expires.Compare(b.Expires)
+		}
+		return b.Issued.Compare(a.Issued)
+	})
 	found, out.Omitted = capped(found, within(in.Limit, 25, 40))
 	if len(found) == 0 {
 		return out, nil

@@ -83,8 +83,12 @@ func textLines(label, s string) []Line {
 	if s == "" {
 		out = []Line{{Label: label, Text: "(empty)"}}
 	}
+	return append(out, codeLines("text", s)...)
+}
+
+func codeLines(what, s string) (out []Line) {
 	if code.MatchString(s) {
-		out = append(out, Line{Label: "Careful", Warn: true, Text: "This has formatting codes. EVE turns them into links, colors, sizes and so on, so it will look different in the game. A link can lead somewhere else than it says."})
+		out = append(out, Line{Label: "Careful", Warn: true, Text: "The " + what + " has formatting codes. EVE turns them into links, colors, sizes and so on, so it will look different in the game. A link can lead somewhere else than it says."})
 	}
 	return out
 }
