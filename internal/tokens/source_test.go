@@ -2,14 +2,13 @@ package tokens
 
 import (
 	"context"
-	"crypto/rand"
 	"errors"
-	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/Coop25/eve-mcp/internal/secret"
+	"github.com/Coop25/eve-mcp/internal/accounts"
+	"github.com/Coop25/eve-mcp/internal/accounts/accountstest"
 	"github.com/Coop25/eve-mcp/internal/sso"
 	"github.com/Coop25/eve-mcp/internal/store"
 )
@@ -30,8 +29,8 @@ func (f *fakeRefresher) Refresh(ctx context.Context, rt string) (sso.Tokens, err
 }
 
 type fixture struct {
-	st  *store.Store
-	box *secret.Box
+	*accountstest.Fixture
+	sp  *accounts.Space
 	r   *fakeRefresher
 	src *Source
 	now time.Time
@@ -39,41 +38,34 @@ type fixture struct {
 
 func setup(t *testing.T) *fixture {
 	t.Helper()
-	st, err := store.Open(filepath.Join(t.TempDir(), "t.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	var key [32]byte
-	_, _ = rand.Read(key[:])
-	box, _ := secret.New(key)
-	f := &fixture{st: st, box: box, now: time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)}
+	f := &fixture{Fixture: accountstest.New(t), now: time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)}
+	f.sp = f.Of(f.A)
 	f.r = &fakeRefresher{fn: func(context.Context, string) (sso.Tokens, error) {
 		return sso.Tokens{AccessToken: "at", RefreshToken: "new-rt", ExpiresAt: f.now.Add(20 * time.Minute)}, nil
 	}}
-	f.src = New(st, box, f.r, func() time.Time { return f.now })
+	f.src = New(f.r, func() time.Time { return f.now })
 	f.signIn(t, "old-rt")
 	return f
 }
 
 func (f *fixture) signIn(t *testing.T, rt string) {
 	t.Helper()
-	enc, err := f.box.Seal([]byte(rt))
+	enc, err := f.sp.Box.Seal([]byte(rt))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.st.UpsertCharacter(context.Background(), store.Character{ID: 7, Name: "Zed", TokenStatus: store.TokenOK, RefreshTokenEnc: enc}); err != nil {
+	if err := f.sp.AddCharacter(context.Background(), store.Character{ID: 7, Name: "Zed", TokenStatus: store.TokenOK, RefreshTokenEnc: enc}); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func (f *fixture) stored(t *testing.T) (refreshToken, status string) {
 	t.Helper()
-	c, err := f.st.GetCharacter(context.Background(), 7)
+	c, err := f.sp.Store.GetCharacter(context.Background(), 7)
 	if err != nil {
 		t.Fatal(err)
 	}
-	rt, err := f.box.Open(c.RefreshTokenEnc)
+	rt, err := f.sp.Box.Open(c.RefreshTokenEnc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +76,7 @@ func TestSource_CachesUntilExpiry(t *testing.T) {
 	f := setup(t)
 	get := func() {
 		t.Helper()
-		if tok, err := f.src.AccessToken(context.Background(), 7); err != nil || tok != "at" {
+		if tok, err := f.src.AccessToken(context.Background(), f.sp, 7); err != nil || tok != "at" {
 			t.Fatalf("%q %v", tok, err)
 		}
 	}
@@ -99,7 +91,7 @@ func TestSource_CachesUntilExpiry(t *testing.T) {
 	if f.r.calls != 2 {
 		t.Fatalf("%d refreshes, want 2", f.r.calls)
 	}
-	f.src.Forget(7)
+	f.src.Forget(f.A.ID, 7)
 	get()
 	if f.r.calls != 3 {
 		t.Fatal("Forget kept the cached token")
@@ -108,7 +100,7 @@ func TestSource_CachesUntilExpiry(t *testing.T) {
 
 func TestSource_PersistsRotatedRefreshToken(t *testing.T) {
 	f := setup(t)
-	if _, err := f.src.AccessToken(context.Background(), 7); err != nil {
+	if _, err := f.src.AccessToken(context.Background(), f.sp, 7); err != nil {
 		t.Fatal(err)
 	}
 	if f.r.got[0] != "old-rt" {
@@ -129,7 +121,7 @@ func TestSource_ConcurrentCallersRefreshOnce(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 10 {
 		wg.Go(func() {
-			if tok, err := f.src.AccessToken(context.Background(), 7); err != nil || tok != "at" {
+			if tok, err := f.src.AccessToken(context.Background(), f.sp, 7); err != nil || tok != "at" {
 				t.Errorf("%q %v", tok, err)
 			}
 		})
@@ -144,9 +136,9 @@ func TestSource_InvalidGrantMarksRevoked(t *testing.T) {
 	f := setup(t)
 	f.r.fn = func(context.Context, string) (sso.Tokens, error) { return sso.Tokens{}, sso.ErrInvalidGrant }
 	var revoked []int64
-	f.src.OnRevoked = func(id int64) { revoked = append(revoked, id) }
+	f.src.OnRevoked = func(sp *accounts.Space, id int64) { revoked = append(revoked, id) }
 	for range 2 {
-		if _, err := f.src.AccessToken(context.Background(), 7); !errors.Is(err, ErrRevoked) {
+		if _, err := f.src.AccessToken(context.Background(), f.sp, 7); !errors.Is(err, ErrRevoked) {
 			t.Fatalf("err = %v", err)
 		}
 	}
@@ -161,7 +153,7 @@ func TestSource_InvalidGrantMarksRevoked(t *testing.T) {
 func TestSource_OtherErrorsKeepStatus(t *testing.T) {
 	f := setup(t)
 	f.r.fn = func(context.Context, string) (sso.Tokens, error) { return sso.Tokens{}, errors.New("HTTP 503") }
-	if _, err := f.src.AccessToken(context.Background(), 7); err == nil || errors.Is(err, ErrRevoked) {
+	if _, err := f.src.AccessToken(context.Background(), f.sp, 7); err == nil || errors.Is(err, ErrRevoked) {
 		t.Fatalf("err = %v", err)
 	}
 	if rt, status := f.stored(t); status != store.TokenOK || rt != "old-rt" {
@@ -176,12 +168,12 @@ func TestSource_ReauthDuringRefreshKeepsNewGrant(t *testing.T) {
 		f.r.fn = func(_ context.Context, rt string) (sso.Tokens, error) {
 			if rt == "old-rt" {
 				f.signIn(t, "reauth-rt")
-				f.src.Forget(7)
+				f.src.Forget(f.A.ID, 7)
 				return sso.Tokens{AccessToken: "stale", RefreshToken: "stale-rt", ExpiresAt: f.now.Add(time.Hour)}, result
 			}
 			return sso.Tokens{AccessToken: "fresh", RefreshToken: "fresh-rt", ExpiresAt: f.now.Add(time.Hour)}, nil
 		}
-		tok, err := f.src.AccessToken(context.Background(), 7)
+		tok, err := f.src.AccessToken(context.Background(), f.sp, 7)
 		if err != nil || tok != "fresh" {
 			t.Errorf("token %q, %v", tok, err)
 		}
@@ -206,7 +198,7 @@ func TestSource_CallerCancelStillPersists(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error)
-	go func() { _, err := f.src.AccessToken(ctx, 7); done <- err }()
+	go func() { _, err := f.src.AccessToken(ctx, f.sp, 7); done <- err }()
 	<-started
 	cancel()
 	if err := <-done; !errors.Is(err, context.Canceled) {
@@ -222,5 +214,55 @@ func TestSource_CallerCancelStillPersists(t *testing.T) {
 			t.Fatal("rotated refresh token was lost")
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// duringRefresh starts a refresh, runs act before EVE answers, and returns
+// once the refresh is over.
+func (f *fixture) duringRefresh(t *testing.T, act func() error) {
+	t.Helper()
+	inner := f.r.fn
+	f.r.fn = func(ctx context.Context, rt string) (sso.Tokens, error) {
+		if err := act(); err != nil {
+			t.Error(err)
+		}
+		return inner(ctx, rt)
+	}
+	_, _ = f.src.AccessToken(context.Background(), f.sp, 7)
+	f.r.fn = inner
+}
+
+func TestSource_RefreshSurvivesSuspend(t *testing.T) {
+	f := setup(t)
+	f.duringRefresh(t, func() error { return f.Suspend(context.Background(), f.A.ID) })
+	if rt, _ := f.stored(t); rt != "new-rt" {
+		t.Errorf("stored %q: the character needs a new sign-in after a restore", rt)
+	}
+	f.src.Forget(f.A.ID, 7)
+	stopped, cancel := f.sp.Bind(context.Background())
+	defer cancel()
+	if _, err := f.src.AccessToken(stopped, f.sp, 7); err == nil || f.r.calls != 1 {
+		t.Errorf("a stopped user's token was refreshed: %v", err)
+	}
+}
+
+func TestSource_NothingAfterRemove(t *testing.T) {
+	f := setup(t)
+	st := f.sp.Store
+	f.duringRefresh(t, func() error { return f.Remove(context.Background(), f.A.ID) })
+	if _, err := st.GetCharacter(context.Background(), 7); err == nil {
+		t.Error("the removed user's file is still in use")
+	}
+}
+
+// Even with one character in two files, one user's token is not handed to
+// the other.
+func TestSource_CacheIsPerUser(t *testing.T) {
+	f := setup(t)
+	if _, err := f.src.AccessToken(context.Background(), f.sp, 7); err != nil {
+		t.Fatal(err)
+	}
+	if tok, err := f.src.AccessToken(context.Background(), f.Of(f.B), 7); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("%q %v", tok, err)
 	}
 }

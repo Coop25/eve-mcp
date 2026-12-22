@@ -358,6 +358,23 @@ func (r *Registry) Active(ctx context.Context) ([]*Space, error) {
 	return out, nil
 }
 
+// Watch calls Active again and again until ctx ends, so that a change made by
+// another process takes effect even while no sync is due.
+func (r *Registry) Watch(ctx context.Context, every time.Duration) {
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		if _, err := r.Active(ctx); err != nil && ctx.Err() == nil {
+			r.o.Log.Error("users not read", "err", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
 var clientIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,200}$`)
 
 func (n NewUser) checked() (NewUser, error) {

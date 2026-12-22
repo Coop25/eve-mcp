@@ -6,13 +6,14 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/Coop25/eve-mcp/internal/accounts"
+	"github.com/Coop25/eve-mcp/internal/accounts/accountstest"
 	"github.com/Coop25/eve-mcp/internal/esi"
 	"github.com/Coop25/eve-mcp/internal/sso"
 	"github.com/Coop25/eve-mcp/internal/store"
@@ -26,11 +27,15 @@ var (
 
 type tokenFunc func(ctx context.Context, id int64) (string, error)
 
-func (f tokenFunc) AccessToken(ctx context.Context, id int64) (string, error) { return f(ctx, id) }
+func (f tokenFunc) AccessToken(ctx context.Context, _ *accounts.Space, id int64) (string, error) {
+	return f(ctx, id)
+}
 
 type fixture struct {
-	t     *testing.T
-	st    *store.Store
+	t *testing.T
+	*accountstest.Fixture
+	sp    *accounts.Space
+	st    *store.User // of sp
 	w     *Worker
 	token tokenFunc
 
@@ -105,18 +110,16 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 }
 
 func setup(t *testing.T) *fixture {
-	st, err := store.Open(filepath.Join(t.TempDir(), "t.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	f := &fixture{t: t, st: st, now: t0, expires: 2 * time.Minute}
+	f := &fixture{t: t, Fixture: accountstest.New(t), now: t0, expires: 2 * time.Minute}
+	f.sp = f.Of(f.A)
+	f.st = f.sp.Store
 	f.token = func(context.Context, int64) (string, error) { return "tok", nil }
 	srv := httptest.NewServer(http.HandlerFunc(f.serve))
-	t.Cleanup(func() { srv.Close(); _ = st.Close() })
+	t.Cleanup(srv.Close)
 	c := esi.NewClient(srv.URL, "ua", nil)
 	c.Now = f.clock
-	f.w = New(st, c, tokenFunc(func(ctx context.Context, id int64) (string, error) { return f.token(ctx, id) }), f.clock, t.Logf)
-	if err := st.UpsertCharacter(ctx, store.Character{ID: 7, Name: "Zed", Scopes: sso.Scopes, TokenStatus: store.TokenOK, RefreshTokenEnc: []byte{1}}); err != nil {
+	f.w = New(f.Registry, c, tokenFunc(func(ctx context.Context, id int64) (string, error) { return f.token(ctx, id) }), f.clock, t.Logf)
+	if err := f.sp.AddCharacter(ctx, store.Character{ID: 7, Name: "Zed", Scopes: sso.Scopes, TokenStatus: store.TokenOK, RefreshTokenEnc: []byte{1}}); err != nil {
 		t.Fatal(err)
 	}
 	return f
@@ -230,14 +233,14 @@ func TestWorker_ServerErrorBacksOffWithoutRevoking(t *testing.T) {
 func TestWorker_403MarksMissingScopes(t *testing.T) {
 	f := setup(t)
 	f.status = 403
-	if err := f.w.EnsureFresh(ctx, 7, "affiliation"); err == nil || f.status7() != store.TokenOK {
+	if err := f.w.EnsureFresh(ctx, f.sp, 7, "affiliation"); err == nil || f.status7() != store.TokenOK {
 		t.Fatalf("public endpoint: err %v, status %q", err, f.status7())
 	}
-	if err := f.w.EnsureFresh(ctx, 7, "skills"); err == nil || f.status7() != store.TokenMissingScopes {
+	if err := f.w.EnsureFresh(ctx, f.sp, 7, "skills"); err == nil || f.status7() != store.TokenMissingScopes {
 		t.Fatalf("err %v, status %q", err, f.status7())
 	}
 	n := len(f.reqs)
-	_ = f.w.EnsureFresh(ctx, 7, "skills")
+	_ = f.w.EnsureFresh(ctx, f.sp, 7, "skills")
 	if len(f.reqs) != n {
 		t.Error("403 is retried at once")
 	}
@@ -249,8 +252,8 @@ func TestWorker_SkipsRevokedCharacter(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.tick()
-	_ = f.w.SyncNow(ctx, 7)
-	_ = f.w.EnsureFresh(ctx, 7, "skills")
+	_ = f.w.SyncNow(ctx, f.sp, 7)
+	_ = f.w.EnsureFresh(ctx, f.sp, 7, "skills")
 	if len(f.reqs) != 0 {
 		t.Errorf("%d requests", len(f.reqs))
 	}
@@ -260,7 +263,7 @@ func TestWorker_RevokedDuringSyncStopsRound(t *testing.T) {
 	f := setup(t)
 	calls := 0
 	f.token = func(context.Context, int64) (string, error) { calls++; return "", tokens.ErrRevoked }
-	if err := f.w.SyncNow(ctx, 7); !errors.Is(err, tokens.ErrRevoked) {
+	if err := f.w.SyncNow(ctx, f.sp, 7); !errors.Is(err, tokens.ErrRevoked) {
 		t.Fatalf("err = %v", err)
 	}
 	if calls != 1 || len(f.reqs) != 0 {
@@ -285,7 +288,7 @@ func TestWorker_EnsureFreshFetchesOnlyWhenDue(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 5 {
 		wg.Go(func() {
-			if err := f.w.EnsureFresh(ctx, 7, "skills"); err != nil {
+			if err := f.w.EnsureFresh(ctx, f.sp, 7, "skills"); err != nil {
 				t.Error(err)
 			}
 		})
@@ -295,10 +298,10 @@ func TestWorker_EnsureFreshFetchesOnlyWhenDue(t *testing.T) {
 		t.Fatalf("%d requests for concurrent readers, want 1", n)
 	}
 	f.advance(3 * time.Minute)
-	if err := f.w.EnsureFresh(ctx, 7, "skills"); err != nil || len(f.reqs) != 2 {
+	if err := f.w.EnsureFresh(ctx, f.sp, 7, "skills"); err != nil || len(f.reqs) != 2 {
 		t.Fatalf("stale: %d requests, %v", len(f.reqs), err)
 	}
-	if err := f.w.EnsureFresh(ctx, 7, "nope"); err == nil {
+	if err := f.w.EnsureFresh(ctx, f.sp, 7, "nope"); err == nil {
 		t.Error("unknown endpoint accepted")
 	}
 }
@@ -307,10 +310,10 @@ func TestWorker_EnsureFreshFetchesOnlyWhenDue(t *testing.T) {
 func TestWorker_PausedClientIsNotWaitedFor(t *testing.T) {
 	f := setup(t)
 	f.status = 429
-	_ = f.w.EnsureFresh(ctx, 7, "skills")
+	_ = f.w.EnsureFresh(ctx, f.sp, 7, "skills")
 	n := len(f.reqs)
 	start := time.Now()
-	if err := f.w.EnsureFresh(ctx, 7, "attributes"); !errors.Is(err, ErrPaused) {
+	if err := f.w.EnsureFresh(ctx, f.sp, 7, "attributes"); !errors.Is(err, ErrPaused) {
 		t.Errorf("err = %v", err)
 	}
 	if len(f.reqs) != n || time.Since(start) > 5*time.Second {
@@ -356,7 +359,7 @@ func TestWorker_ReaderBudgetCoversWaitingForTheLock(t *testing.T) {
 	f := setup(t)
 	f.delay = 3 * time.Second
 	started := make(chan struct{})
-	go func() { close(started); _ = f.w.EnsureFresh(ctx, 7, "skills") }()
+	go func() { close(started); _ = f.w.EnsureFresh(ctx, f.sp, 7, "skills") }()
 	<-started
 	for f.requests("/characters/7/skills/") == 0 {
 		time.Sleep(time.Millisecond)
@@ -364,7 +367,7 @@ func TestWorker_ReaderBudgetCoversWaitingForTheLock(t *testing.T) {
 	short, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
 	defer cancel()
 	start := time.Now()
-	err := f.w.EnsureFresh(short, 7, "skills")
+	err := f.w.EnsureFresh(short, f.sp, 7, "skills")
 	if waited := time.Since(start); !errors.Is(err, context.DeadlineExceeded) || waited > time.Second {
 		t.Errorf("waited %v, err %v", waited, err)
 	}
@@ -376,7 +379,7 @@ func TestWorker_PauseBetweenAffiliationCalls(t *testing.T) {
 	f := setup(t)
 	f.header = map[string]string{"X-ESI-Error-Limit-Remain": "2", "X-ESI-Error-Limit-Reset": "5"}
 	start := time.Now()
-	if err := f.w.EnsureFresh(ctx, 7, "affiliation"); !errors.Is(err, ErrPaused) || time.Since(start) > 2*time.Second {
+	if err := f.w.EnsureFresh(ctx, f.sp, 7, "affiliation"); !errors.Is(err, ErrPaused) || time.Since(start) > 2*time.Second {
 		t.Errorf("err %v after %v", err, time.Since(start))
 	}
 	if s, _, _ := f.st.GetSyncState(ctx, 7, "affiliation"); s.Failures != 0 {
@@ -387,19 +390,19 @@ func TestWorker_PauseBetweenAffiliationCalls(t *testing.T) {
 func TestWorker_MissingScopesClearsWhenESIAcceptsAgain(t *testing.T) {
 	f := setup(t)
 	f.status = 403
-	_ = f.w.EnsureFresh(ctx, 7, "skills")
-	_ = f.w.EnsureFresh(ctx, 7, "attributes")
+	_ = f.w.EnsureFresh(ctx, f.sp, 7, "skills")
+	_ = f.w.EnsureFresh(ctx, f.sp, 7, "attributes")
 	f.status = 0
-	_ = f.w.EnsureFresh(ctx, 7, "skillqueue")
+	_ = f.w.EnsureFresh(ctx, f.sp, 7, "skillqueue")
 	if f.status7() != store.TokenMissingScopes {
 		t.Fatalf("another endpoint's success cleared the status: %q", f.status7())
 	}
 	f.advance(time.Minute)
-	_ = f.w.EnsureFresh(ctx, 7, "skills")
+	_ = f.w.EnsureFresh(ctx, f.sp, 7, "skills")
 	if f.status7() != store.TokenMissingScopes {
 		t.Fatal("cleared while attributes is still refused")
 	}
-	_ = f.w.EnsureFresh(ctx, 7, "attributes")
+	_ = f.w.EnsureFresh(ctx, f.sp, 7, "attributes")
 	if f.status7() != store.TokenOK {
 		t.Errorf("status %q after every endpoint works again", f.status7())
 	}
@@ -412,10 +415,10 @@ func TestWorker_MissingScopesStaysWhenAScopeWasNotGranted(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.status = 403
-	_ = f.w.EnsureFresh(ctx, 7, "skills")
+	_ = f.w.EnsureFresh(ctx, f.sp, 7, "skills")
 	f.status = 0
 	f.advance(time.Minute)
-	_ = f.w.EnsureFresh(ctx, 7, "skills")
+	_ = f.w.EnsureFresh(ctx, f.sp, 7, "skills")
 	if f.status7() != store.TokenMissingScopes {
 		t.Errorf("status %q", f.status7())
 	}
@@ -427,7 +430,7 @@ func TestWorker_Stale403DoesNotOverwriteReauth(t *testing.T) {
 		f := setup(t)
 		f.status, f.delay = 403, 200*time.Millisecond
 		done := make(chan struct{})
-		go func() { defer close(done); _ = f.w.EnsureFresh(ctx, 7, "skills") }()
+		go func() { defer close(done); _ = f.w.EnsureFresh(ctx, f.sp, 7, "skills") }()
 		for f.requests("/characters/7/skills/") == 0 {
 			time.Sleep(time.Millisecond)
 		}
@@ -439,5 +442,74 @@ func TestWorker_Stale403DoesNotOverwriteReauth(t *testing.T) {
 		if f.status7() != status {
 			t.Errorf("status %q, want %q", f.status7(), status)
 		}
+	}
+}
+
+// A user with many characters must not hold up the others.
+func TestWorker_TakesTurns(t *testing.T) {
+	f := setup(t)
+	f.status = 404 // the bodies do not matter
+	for id := int64(100); id < 110; id++ {
+		if err := f.sp.AddCharacter(ctx, store.Character{ID: id, Name: "Many", Scopes: sso.Scopes, TokenStatus: store.TokenOK, RefreshTokenEnc: []byte{1}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err := f.Of(f.B).AddCharacter(ctx, store.Character{ID: 900, Name: "One", TokenStatus: store.TokenOK, RefreshTokenEnc: []byte{1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	due, err := f.w.due(ctx)
+	if err != nil || len(due) != 45 {
+		t.Fatalf("%d due, %v", len(due), err)
+	}
+	if i := slices.IndexFunc(due, func(j job) bool { return j.charID == 900 }); i > 1 {
+		t.Errorf("the other user's only character comes %dth", i+1)
+	}
+}
+
+// Nothing a request brings back is written once its user is stopped.
+func TestWorker_StopsWhenStopped(t *testing.T) {
+	for name, stop := range map[string]func(f *fixture) error{
+		"suspend": func(f *fixture) error { return f.Suspend(ctx, f.A.ID) },
+		"cut-off": func(f *fixture) error { return f.CutOff(ctx, true) },
+	} {
+		f := setup(t)
+		f.delay = 200 * time.Millisecond
+		done := make(chan error)
+		go func() { done <- f.w.EnsureFresh(ctx, f.sp, 7, "skills") }()
+		for f.requests("/characters/7/skills/") == 0 {
+			time.Sleep(time.Millisecond)
+		}
+		if err := stop(f); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; err == nil {
+			t.Errorf("%s: the fetch went on", name)
+		}
+		if _, err := f.st.Skills(ctx, 7); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("%s: skills written, %v", name, err)
+		}
+		if _, ok, _ := f.st.GetSyncState(ctx, 7, "skills"); ok {
+			t.Errorf("%s: sync state written", name)
+		}
+		n := f.requests("/")
+		f.tick()
+		if err := f.w.SyncNow(ctx, f.sp, 7); err == nil || f.requests("/") != n {
+			t.Errorf("%s: still syncing, %v", name, err)
+		}
+	}
+}
+
+func TestWorker_OtherUsersCharacter(t *testing.T) {
+	f := setup(t)
+	b := f.Of(f.B)
+	if err := f.w.EnsureFresh(ctx, b, 7, "skills"); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("EnsureFresh: %v", err)
+	}
+	if err := f.w.SyncNow(ctx, b, 7); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("SyncNow: %v", err)
+	}
+	if n := f.requests("/"); n != 0 {
+		t.Errorf("%d requests", n)
 	}
 }

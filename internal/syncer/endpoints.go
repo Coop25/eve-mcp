@@ -14,7 +14,7 @@ type Endpoint struct {
 	Scope string // "" for a public route, called without a token
 	Path  func(charID int64) string
 	New   func() any
-	Apply func(ctx context.Context, w *Worker, charID int64, v any, at time.Time) error
+	Apply func(ctx context.Context, w *Worker, st *store.User, charID int64, v any, at time.Time) error
 }
 
 func charPath(format string) func(int64) string {
@@ -61,39 +61,39 @@ var Milestone1 = []Endpoint{
 	{
 		Name: "skills", Scope: "esi-skills.read_skills.v1", Path: charPath("/characters/%d/skills/"),
 		New: func() any { return new(esiSkills) },
-		Apply: func(ctx context.Context, w *Worker, charID int64, v any, at time.Time) error {
+		Apply: func(ctx context.Context, w *Worker, st *store.User, charID int64, v any, at time.Time) error {
 			e := v.(*esiSkills)
 			set := store.SkillSet{TotalSP: e.TotalSP, UnallocatedSP: e.UnallocatedSP, UpdatedAt: at}
 			for _, s := range e.Skills {
 				set.Rows = append(set.Rows, store.SkillRow{SkillID: s.SkillID, TrainedLevel: s.Trained, ActiveLevel: s.Active, SP: s.SP})
 			}
-			return w.st.ReplaceSkills(ctx, charID, set)
+			return st.ReplaceSkills(ctx, charID, set)
 		},
 	},
 	{
 		Name: "skillqueue", Scope: "esi-skills.read_skillqueue.v1", Path: charPath("/characters/%d/skillqueue/"),
 		New: func() any { return new(esiQueue) },
-		Apply: func(ctx context.Context, w *Worker, charID int64, v any, at time.Time) error {
+		Apply: func(ctx context.Context, w *Worker, st *store.User, charID int64, v any, at time.Time) error {
 			var q []store.QueueEntry
 			for _, e := range *v.(*esiQueue) {
 				q = append(q, store.QueueEntry(e))
 			}
-			return w.st.ReplaceQueue(ctx, charID, q, at)
+			return st.ReplaceQueue(ctx, charID, q, at)
 		},
 	},
 	{
 		Name: "attributes", Scope: "esi-skills.read_skills.v1", Path: charPath("/characters/%d/attributes/"),
 		New: func() any { return new(esiAttributes) },
-		Apply: func(ctx context.Context, w *Worker, charID int64, v any, at time.Time) error {
+		Apply: func(ctx context.Context, w *Worker, st *store.User, charID int64, v any, at time.Time) error {
 			a := v.(*esiAttributes)
-			return w.st.SetAttributes(ctx, charID, store.Attributes{Charisma: a.Charisma, Intelligence: a.Intelligence,
+			return st.SetAttributes(ctx, charID, store.Attributes{Charisma: a.Charisma, Intelligence: a.Intelligence,
 				Memory: a.Memory, Perception: a.Perception, Willpower: a.Willpower, UpdatedAt: at})
 		},
 	},
 	{
 		Name: "affiliation", Path: charPath("/characters/%d/"),
 		New: func() any { return new(esiCharacter) },
-		Apply: func(ctx context.Context, w *Worker, charID int64, v any, _ time.Time) error {
+		Apply: func(ctx context.Context, w *Worker, st *store.User, charID int64, v any, _ time.Time) error {
 			c := v.(*esiCharacter)
 			ids := []int64{c.CorporationID}
 			if c.AllianceID != 0 {
@@ -106,7 +106,7 @@ var Milestone1 = []Endpoint{
 			if err != nil {
 				return err
 			}
-			return w.st.SetAffiliation(ctx, charID, c.CorporationID, c.AllianceID, names[c.CorporationID], names[c.AllianceID])
+			return st.SetAffiliation(ctx, charID, c.CorporationID, c.AllianceID, names[c.CorporationID], names[c.AllianceID])
 		},
 	},
 }

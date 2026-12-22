@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Coop25/eve-mcp/internal/accounts"
 	"github.com/Coop25/eve-mcp/internal/esi"
 	"github.com/Coop25/eve-mcp/internal/sso"
 	"github.com/Coop25/eve-mcp/internal/store"
@@ -32,21 +33,34 @@ var ErrPaused = errors.New("syncer: paused while ESI is limiting requests")
 
 // TokenSource hands out ESI access tokens.
 type TokenSource interface {
-	AccessToken(ctx context.Context, charID int64) (string, error)
+	AccessToken(ctx context.Context, sp *accounts.Space, charID int64) (string, error)
+}
+
+// Users says whose characters to sync.
+type Users interface {
+	Active(ctx context.Context) ([]*accounts.Space, error)
+}
+
+// job is one pair to fetch.
+type job struct {
+	sp     *accounts.Space
+	charID int64
+	ep     Endpoint
 }
 
 type key struct {
+	userID   string
 	charID   int64
 	endpoint string
 }
 
-// Worker syncs every character in the store.
+// Worker syncs every active user's characters.
 type Worker struct {
-	st   *store.Store
-	esi  *esi.Client
-	tok  TokenSource
-	now  func() time.Time
-	logf func(string, ...any)
+	users Users
+	esi   *esi.Client
+	tok   TokenSource
+	now   func() time.Time
+	logf  func(string, ...any)
 
 	slots chan struct{}
 	wg    sync.WaitGroup
@@ -56,8 +70,8 @@ type Worker struct {
 }
 
 // New builds a Worker.
-func New(st *store.Store, c *esi.Client, tok TokenSource, now func() time.Time, logf func(string, ...any)) *Worker {
-	return &Worker{st: st, esi: c, tok: tok, now: now, logf: logf, slots: make(chan struct{}, maxInFlight), locks: map[key]chan struct{}{}}
+func New(users Users, c *esi.Client, tok TokenSource, now func() time.Time, logf func(string, ...any)) *Worker {
+	return &Worker{users: users, esi: c, tok: tok, now: now, logf: logf, slots: make(chan struct{}, maxInFlight), locks: map[key]chan struct{}{}}
 }
 
 // Run syncs whatever is due every second until ctx ends.
@@ -80,46 +94,79 @@ func (w *Worker) tick(ctx context.Context) {
 	if w.esi.Paused() {
 		return
 	}
-	chars, err := w.st.ListCharacters(ctx)
+	jobs, err := w.due(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
-			w.logf("sync: list characters: %v", err)
+			w.logf("sync: list what is due: %v", err)
 		}
 		return
 	}
-	for _, c := range chars {
-		states, err := w.st.ListSyncState(ctx, c.ID)
-		if err != nil {
-			continue
+	for _, j := range jobs {
+		lock := w.lock(j)
+		select {
+		case lock <- struct{}{}:
+		default:
+			continue // already being fetched
 		}
-		for _, ep := range Milestone1 {
-			i := slices.IndexFunc(states, func(s store.SyncState) bool { return s.Endpoint == ep.Name })
-			if usable(c, ep) != nil || (i >= 0 && w.now().Before(states[i].ExpiresAt)) {
-				continue
-			}
-			lock := w.lock(c.ID, ep.Name)
-			select {
-			case lock <- struct{}{}:
-			default:
-				continue // already being fetched
-			}
-			select {
-			case w.slots <- struct{}{}:
-			case <-ctx.Done():
-				<-lock
-				return
-			}
-			w.wg.Go(func() {
-				defer func() { <-w.slots; <-lock }()
-				w.logFailure(ctx, c.ID, ep, w.fetchLocked(ctx, c.ID, ep))
-			})
+		select {
+		case w.slots <- struct{}{}:
+		case <-ctx.Done():
+			<-lock
+			return
 		}
+		w.wg.Go(func() {
+			defer func() { <-w.slots; <-lock }()
+			ctx, cancel := j.sp.Bind(ctx)
+			defer cancel()
+			w.logFailure(ctx, j, w.fetchLocked(ctx, j))
+		})
 	}
 }
 
-func (w *Worker) logFailure(ctx context.Context, charID int64, ep Endpoint, err error) {
+// due lists the pairs whose time has come. Users take turns, so that one with
+// many characters does not hold up the others.
+func (w *Worker) due(ctx context.Context) ([]job, error) {
+	spaces, err := w.users.Active(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var all []job
+	var lists [][]job
+	for _, sp := range spaces {
+		chars, err := sp.Store.ListCharacters(ctx)
+		if err != nil {
+			w.logf("sync: list characters of user %s: %v", sp.UserID(), err)
+			continue
+		}
+		var list []job
+		for _, c := range chars {
+			states, err := sp.Store.ListSyncState(ctx, c.ID)
+			if err != nil {
+				continue
+			}
+			for _, ep := range Milestone1 {
+				i := slices.IndexFunc(states, func(s store.SyncState) bool { return s.Endpoint == ep.Name })
+				if usable(c, ep) == nil && (i < 0 || !w.now().Before(states[i].ExpiresAt)) {
+					list = append(list, job{sp, c.ID, ep})
+				}
+			}
+		}
+		lists = append(lists, list)
+	}
+	for i, more := 0, true; more; i++ {
+		more = false
+		for _, l := range lists {
+			if i < len(l) {
+				all, more = append(all, l[i]), true
+			}
+		}
+	}
+	return all, nil
+}
+
+func (w *Worker) logFailure(ctx context.Context, j job, err error) {
 	if err != nil && ctx.Err() == nil && !errors.Is(err, ErrPaused) {
-		w.logf("sync: %s for character %d: %v", ep.Name, charID, err)
+		w.logf("sync: %s for character %d: %v", j.ep.Name, j.charID, err)
 	}
 }
 
@@ -134,11 +181,13 @@ func usable(c store.Character, ep Endpoint) error {
 	return nil
 }
 
-// SyncNow fetches every endpoint of a character that is due, one by one.
-func (w *Worker) SyncNow(ctx context.Context, charID int64) error {
+// SyncNow fetches every endpoint of a user's character that is due, one by one.
+func (w *Worker) SyncNow(ctx context.Context, sp *accounts.Space, charID int64) error {
+	ctx, cancel := sp.Bind(ctx)
+	defer cancel()
 	var errs []error
 	for _, ep := range Milestone1 {
-		c, err := w.st.GetCharacter(ctx, charID)
+		c, err := sp.Store.GetCharacter(ctx, charID)
 		if err != nil {
 			return err
 		}
@@ -148,7 +197,7 @@ func (w *Worker) SyncNow(ctx context.Context, charID int64) error {
 		if usable(c, ep) != nil {
 			continue
 		}
-		err = w.fetch(ctx, charID, ep)
+		err = w.fetch(ctx, job{sp, charID, ep})
 		if errors.Is(err, tokens.ErrRevoked) {
 			return err
 		}
@@ -157,26 +206,29 @@ func (w *Worker) SyncNow(ctx context.Context, charID int64) error {
 	return errors.Join(errs...)
 }
 
-// EnsureFresh fetches one endpoint when its cache window has passed.
-func (w *Worker) EnsureFresh(ctx context.Context, charID int64, endpoint string) error {
+// EnsureFresh fetches one endpoint of a user's character when its cache window
+// has passed.
+func (w *Worker) EnsureFresh(ctx context.Context, sp *accounts.Space, charID int64, endpoint string) error {
+	ctx, cancel := sp.Bind(ctx)
+	defer cancel()
 	i := slices.IndexFunc(Milestone1, func(e Endpoint) bool { return e.Name == endpoint })
 	if i < 0 {
 		return fmt.Errorf("syncer: unknown endpoint %q", endpoint)
 	}
-	c, err := w.st.GetCharacter(ctx, charID)
+	c, err := sp.Store.GetCharacter(ctx, charID)
 	if err != nil {
 		return err
 	}
 	if err := usable(c, Milestone1[i]); err != nil {
 		return err
 	}
-	return w.fetch(ctx, charID, Milestone1[i])
+	return w.fetch(ctx, job{sp, charID, Milestone1[i]})
 }
 
-func (w *Worker) lock(charID int64, endpoint string) chan struct{} {
+func (w *Worker) lock(j job) chan struct{} {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	k := key{charID, endpoint}
+	k := key{j.sp.UserID(), j.charID, j.ep.Name}
 	l := w.locks[k]
 	if l == nil {
 		l = make(chan struct{}, 1)
@@ -185,21 +237,22 @@ func (w *Worker) lock(charID int64, endpoint string) chan struct{} {
 	return l
 }
 
-func (w *Worker) fetch(ctx context.Context, charID int64, ep Endpoint) error {
-	l := w.lock(charID, ep.Name)
+func (w *Worker) fetch(ctx context.Context, j job) error {
+	l := w.lock(j)
 	select {
 	case l <- struct{}{}:
 	case <-ctx.Done():
 		return ctx.Err()
 	}
 	defer func() { <-l }()
-	return w.fetchLocked(ctx, charID, ep)
+	return w.fetchLocked(ctx, j)
 }
 
 // fetchLocked requests one endpoint if it is still due and records the
 // outcome. The caller holds the pair's lock.
-func (w *Worker) fetchLocked(ctx context.Context, charID int64, ep Endpoint) error {
-	st, _, err := w.st.GetSyncState(ctx, charID, ep.Name)
+func (w *Worker) fetchLocked(ctx context.Context, j job) error {
+	db, charID, ep := j.sp.Store, j.charID, j.ep
+	st, _, err := db.GetSyncState(ctx, charID, ep.Name)
 	if err != nil {
 		return err
 	}
@@ -211,7 +264,7 @@ func (w *Worker) fetchLocked(ctx context.Context, charID int64, ep Endpoint) err
 	}
 	st.CharacterID, st.Endpoint = charID, ep.Name
 
-	meta, grant, err := w.request(ctx, charID, ep, st.ETag)
+	meta, grant, err := w.request(ctx, j, st.ETag)
 	now := w.now()
 	switch {
 	case err == nil:
@@ -222,7 +275,7 @@ func (w *Worker) fetchLocked(ctx context.Context, charID int64, ep Endpoint) err
 		if earliest := now.Add(minInterval); st.ExpiresAt.Before(earliest) {
 			st.ExpiresAt = earliest
 		}
-		return errors.Join(w.st.PutSyncState(ctx, st), w.clearMissingScopes(ctx, charID, ep))
+		return errors.Join(db.PutSyncState(ctx, st), w.clearMissingScopes(ctx, j))
 	case errors.Is(err, tokens.ErrRevoked), errors.Is(err, ErrPaused), ctx.Err() != nil:
 		return err // not ESI's failure: nothing to back off from
 	}
@@ -232,21 +285,22 @@ func (w *Worker) fetchLocked(ctx context.Context, charID int64, ep Endpoint) err
 	if len(st.LastError) > maxErrorText {
 		st.LastError = st.LastError[:maxErrorText]
 	}
-	err = errors.Join(err, w.st.PutSyncState(ctx, st))
+	err = errors.Join(err, db.PutSyncState(ctx, st))
 	var se *esi.StatusError
 	if errors.As(err, &se) && se.Status == http.StatusForbidden && ep.Scope != "" {
-		err = errors.Join(err, w.st.ChangeTokenStatus(ctx, charID, grant, store.TokenOK, store.TokenMissingScopes))
+		err = errors.Join(err, db.ChangeTokenStatus(ctx, charID, grant, store.TokenOK, store.TokenMissingScopes))
 	}
 	return err
 }
 
 // clearMissingScopes undoes what an earlier 403 did, once every scope is
 // granted and ESI no longer refuses any endpoint that needs one.
-func (w *Worker) clearMissingScopes(ctx context.Context, charID int64, ep Endpoint) error {
+func (w *Worker) clearMissingScopes(ctx context.Context, j job) error {
+	db, charID, ep := j.sp.Store, j.charID, j.ep
 	if ep.Scope == "" {
 		return nil
 	}
-	c, err := w.st.GetCharacter(ctx, charID)
+	c, err := db.GetCharacter(ctx, charID)
 	if err != nil || c.TokenStatus != store.TokenMissingScopes {
 		return err
 	}
@@ -255,7 +309,7 @@ func (w *Worker) clearMissingScopes(ctx context.Context, charID int64, ep Endpoi
 			return nil
 		}
 	}
-	states, err := w.st.ListSyncState(ctx, charID)
+	states, err := db.ListSyncState(ctx, charID)
 	if err != nil {
 		return err
 	}
@@ -265,18 +319,19 @@ func (w *Worker) clearMissingScopes(ctx context.Context, charID int64, ep Endpoi
 			return nil
 		}
 	}
-	return w.st.ChangeTokenStatus(ctx, charID, c.RefreshTokenEnc, store.TokenMissingScopes, store.TokenOK)
+	return db.ChangeTokenStatus(ctx, charID, c.RefreshTokenEnc, store.TokenMissingScopes, store.TokenOK)
 }
 
 // request calls ESI and stores the data of a changed response. grant is the
 // sealed refresh token behind the access token it used.
-func (w *Worker) request(ctx context.Context, charID int64, ep Endpoint, etag string) (meta esi.Meta, grant []byte, err error) {
+func (w *Worker) request(ctx context.Context, j job, etag string) (meta esi.Meta, grant []byte, err error) {
+	charID, ep := j.charID, j.ep
 	token := ""
 	if ep.Scope != "" {
-		if token, err = w.tok.AccessToken(ctx, charID); err != nil {
+		if token, err = w.tok.AccessToken(ctx, j.sp, charID); err != nil {
 			return meta, nil, err
 		}
-		c, err := w.st.GetCharacter(ctx, charID) // after AccessToken, which may have rotated it
+		c, err := j.sp.Store.GetCharacter(ctx, charID) // after AccessToken, which may have rotated it
 		if err != nil {
 			return meta, nil, err
 		}
@@ -287,5 +342,5 @@ func (w *Worker) request(ctx context.Context, charID int64, ep Endpoint, etag st
 	if err != nil || meta.NotModified {
 		return meta, grant, err
 	}
-	return meta, grant, ep.Apply(ctx, w, charID, v, w.now())
+	return meta, grant, ep.Apply(ctx, w, j.sp.Store, charID, v, w.now())
 }

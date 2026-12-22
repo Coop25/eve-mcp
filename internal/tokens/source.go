@@ -12,7 +12,7 @@ import (
 
 	"golang.org/x/sync/singleflight"
 
-	"github.com/Coop25/eve-mcp/internal/secret"
+	"github.com/Coop25/eve-mcp/internal/accounts"
 	"github.com/Coop25/eve-mcp/internal/sso"
 	"github.com/Coop25/eve-mcp/internal/store"
 )
@@ -31,40 +31,49 @@ type Refresher interface {
 	Refresh(ctx context.Context, refreshToken string) (sso.Tokens, error)
 }
 
+// key names one user's character.
+type key struct {
+	userID string
+	charID int64
+}
+
+func keyOf(sp *accounts.Space, charID int64) key { return key{sp.UserID(), charID} }
+
 // Source caches access tokens in memory; they are never stored.
 type Source struct {
-	st  *store.Store
-	box *secret.Box
 	r   Refresher
 	now func() time.Time
 
 	// OnRevoked, when set, is told once when EVE rejects a character's
 	// refresh token. Set it before first use.
-	OnRevoked func(charID int64)
+	OnRevoked func(sp *accounts.Space, charID int64)
 
 	sf     singleflight.Group
 	mu     sync.Mutex
-	cache  map[int64]sso.Tokens
-	forgot map[int64]int // how often Forget ran per character
+	cache  map[key]sso.Tokens
+	forgot map[key]int // how often Forget ran per character
 }
 
 // New builds a Source.
-func New(st *store.Store, box *secret.Box, r Refresher, now func() time.Time) *Source {
-	return &Source{st: st, box: box, r: r, now: now, cache: map[int64]sso.Tokens{}, forgot: map[int64]int{}}
+func New(r Refresher, now func() time.Time) *Source {
+	return &Source{r: r, now: now, cache: map[key]sso.Tokens{}, forgot: map[key]int{}}
 }
 
-// AccessToken returns a valid access token, refreshing it when needed.
-// Concurrent callers for one character share one refresh.
-func (s *Source) AccessToken(ctx context.Context, charID int64) (string, error) {
-	if tok, ok := s.cached(charID); ok {
+// AccessToken returns a valid access token for a character of the user,
+// refreshing it when needed. Concurrent callers for one share one refresh.
+func (s *Source) AccessToken(ctx context.Context, sp *accounts.Space, charID int64) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if tok, ok := s.cached(keyOf(sp, charID)); ok {
 		return tok, nil
 	}
 	// The refresh outlives a caller that gives up: once EVE has answered,
 	// the old refresh token may be dead and the new one must be stored.
-	ch := s.sf.DoChan(strconv.FormatInt(charID, 10), func() (any, error) {
+	ch := s.sf.DoChan(sp.UserID()+"/"+strconv.FormatInt(charID, 10), func() (any, error) {
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refreshTimeout)
 		defer cancel()
-		return s.refresh(rctx, charID)
+		return s.refresh(rctx, sp, charID)
 	})
 	select {
 	case <-ctx.Done():
@@ -77,37 +86,38 @@ func (s *Source) AccessToken(ctx context.Context, charID int64) (string, error) 
 	}
 }
 
-func (s *Source) cached(charID int64) (string, bool) {
+func (s *Source) cached(k key) (string, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	t, ok := s.cache[charID]
+	t, ok := s.cache[k]
 	return t.AccessToken, ok && s.now().Before(t.ExpiresAt.Add(-expiryMargin))
 }
 
-func (s *Source) refresh(ctx context.Context, charID int64) (string, error) {
-	if tok, ok := s.cached(charID); ok {
+func (s *Source) refresh(ctx context.Context, sp *accounts.Space, charID int64) (string, error) {
+	k := keyOf(sp, charID)
+	if tok, ok := s.cached(k); ok {
 		return tok, nil
 	}
 	// A second round happens only when the character was authorized again
 	// while the first one was in flight.
 	for range 3 {
 		s.mu.Lock()
-		gen := s.forgot[charID]
+		gen := s.forgot[k]
 		s.mu.Unlock()
-		c, err := s.st.GetCharacter(ctx, charID)
+		c, err := sp.Store.GetCharacter(ctx, charID)
 		if err != nil {
 			return "", err
 		}
 		if c.TokenStatus == store.TokenRevoked {
 			return "", ErrRevoked
 		}
-		rt, err := s.box.Open(c.RefreshTokenEnc)
+		rt, err := sp.Box.Open(c.RefreshTokenEnc)
 		if err != nil {
 			return "", errors.New("tokens: stored refresh token cannot be opened with this EVE_MCP_SECRET_KEY")
 		}
 		t, err := s.r.Refresh(ctx, string(rt))
 		if errors.Is(err, sso.ErrInvalidGrant) {
-			ok, err := s.st.MarkRevoked(ctx, charID, c.RefreshTokenEnc)
+			ok, err := sp.Store.MarkRevoked(ctx, charID, c.RefreshTokenEnc)
 			if err != nil {
 				return "", err
 			}
@@ -115,18 +125,18 @@ func (s *Source) refresh(ctx context.Context, charID int64) (string, error) {
 				continue
 			}
 			if s.OnRevoked != nil {
-				s.OnRevoked(charID)
+				s.OnRevoked(sp, charID)
 			}
 			return "", ErrRevoked
 		}
 		if err != nil {
 			return "", err
 		}
-		enc, err := s.box.Seal([]byte(t.RefreshToken))
+		enc, err := sp.Box.Seal([]byte(t.RefreshToken))
 		if err != nil {
 			return "", err
 		}
-		ok, err := s.st.ReplaceRefreshToken(ctx, charID, c.RefreshTokenEnc, enc)
+		ok, err := sp.Store.ReplaceRefreshToken(ctx, charID, c.RefreshTokenEnc, enc)
 		if err != nil {
 			return "", fmt.Errorf("tokens: store rotated refresh token: %w", err)
 		}
@@ -134,8 +144,8 @@ func (s *Source) refresh(ctx context.Context, charID int64) (string, error) {
 			continue
 		}
 		s.mu.Lock()
-		if s.forgot[charID] == gen {
-			s.cache[charID] = t
+		if s.forgot[k] == gen {
+			s.cache[k] = t
 		}
 		s.mu.Unlock()
 		return t.AccessToken, nil
@@ -144,9 +154,10 @@ func (s *Source) refresh(ctx context.Context, charID int64) (string, error) {
 }
 
 // Forget drops the cached access token after a re-authorization or removal.
-func (s *Source) Forget(charID int64) {
+func (s *Source) Forget(userID string, charID int64) {
+	k := key{userID, charID}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.cache, charID)
-	s.forgot[charID]++
+	delete(s.cache, k)
+	s.forgot[k]++
 }

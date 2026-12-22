@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Coop25/eve-mcp/internal/accounts"
 	"github.com/Coop25/eve-mcp/internal/accounts/accountstest"
@@ -413,4 +414,22 @@ func TestSpace_ConcurrentOpen(t *testing.T) {
 	if len(seen) != 1 {
 		t.Errorf("%d spaces for one user", len(seen))
 	}
+}
+
+// The command line changes the database only; Watch is what acts on it.
+func TestWatch(t *testing.T) {
+	f := accountstest.New(t)
+	bound, cancel := f.Of(f.A).Bind(ctx)
+	defer cancel()
+	wctx, stop := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() { defer close(done); f.Watch(wctx, time.Millisecond) }()
+	must(t, f.Shared().SetCutOff(ctx, true))
+	select {
+	case <-bound.Done():
+	case <-time.After(5 * time.Second):
+		t.Error("still running")
+	}
+	stop()
+	<-done
 }
