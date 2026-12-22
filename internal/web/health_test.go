@@ -1,11 +1,13 @@
 package web
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Coop25/eve-mcp/internal/perms"
 	"github.com/Coop25/eve-mcp/internal/store"
 	"github.com/Coop25/eve-mcp/internal/syncer"
 )
@@ -57,7 +59,10 @@ func TestItemState(t *testing.T) {
 		"failed, but not tried again":     {fine, skills, failed(6, noon.Add(-3*time.Hour)), noon, stateLate},
 		"revoked":                         {revoked, skills, ok(time.Minute), noon, stateBlocked},
 		"revoked, public data":            {revoked, corp, ok(time.Minute), noon, stateBlocked},
-		"permission never given":          {with(func(c *store.Character) { c.Scopes = nil }), skills, nil, noon, stateBlocked},
+		"permission never given":          {with(func(c *store.Character) { c.Scopes = nil }), skills, nil, noon, stateAsk},
+		"permission gone again":           {with(func(c *store.Character) { c.Scopes = nil }), skills, ok(time.Minute), noon, stateBlocked},
+		"revoked, never fetched":          {with(func(c *store.Character) { c.Scopes, c.TokenStatus = nil, store.TokenRevoked }), skills, nil, noon, stateBlocked},
+		"refused for want of a role":      {fine, syncer.Endpoint{Scope: granted[0], Option: perms.Corporation}, refused, noon, stateNoRole},
 		"permission not needed":           {with(func(c *store.Character) { c.Scopes = nil }), corp, ok(time.Minute), noon, stateFresh},
 		"refused by EVE":                  {with(func(c *store.Character) { c.TokenStatus = store.TokenMissingScopes }), skills, refused, noon, stateBlocked},
 		"another permission is missing":   {with(func(c *store.Character) { c.TokenStatus = store.TokenMissingScopes }), skills, ok(time.Minute), noon, stateFresh},
@@ -120,6 +125,9 @@ func TestVerdict(t *testing.T) {
 		"all bad":     {[]characterHealth{character("A", stateFailing), character("B", stateBlocked)}, "bad", "Your data is out of date"},
 		"first load":  {[]characterHealth{character("A", stateFresh), character("B", stateFirst)}, "wait", "Your data is being fetched for the first time"},
 		"downtime":    {[]characterHealth{character("A", stateDowntime)}, "wait", "Waiting for EVE's daily downtime to end"},
+		"to allow":    {[]characterHealth{character("A", stateFresh, stateAsk)}, "wait", "Your data is up to date, and more can be added"},
+		"no role":     {[]characterHealth{character("A", stateFresh, stateNoRole)}, "good", "Your data is up to date"},
+		"rest bad":    {[]characterHealth{character("A", stateLate, stateAsk, stateNoRole)}, "bad", "Your data is out of date"},
 		"late in it":  {[]characterHealth{character("A", stateDowntime), character("B", stateLate)}, "warn", "Some of your data is out of date"},
 	} {
 		if v := verdictOf(c.chars); v.Tone != c.tone || v.Text != c.text {
@@ -135,6 +143,8 @@ func TestTodos(t *testing.T) {
 	missing.Token = store.TokenMissingScopes
 	unused := character("Unused", stateFresh)
 	unused.Token = store.TokenMissingScopes
+	more, acts, both := character("More", stateFresh, stateAsk), character("Acts", stateFresh), character("Both", stateBlocked, stateAsk)
+	more.Lacks, acts.Lacks, both.Lacks = true, true, true
 	stuck := character("Stuck", stateFailing)
 	stuck.Items[0].Stuck = true
 	for name, c := range map[string]struct {
@@ -150,6 +160,9 @@ func TestTodos(t *testing.T) {
 		"revoked":           {[]characterHealth{revoked}, true, []string{"authorize: Rev"}},
 		"a refused kind":    {[]characterHealth{missing}, true, []string{"authorize: Skills"}},
 		"a permission":      {[]characterHealth{unused}, true, []string{"authorize: Unused"}},
+		"new kinds":         {[]characterHealth{more}, true, []string{"authorize: allow it: Skill queue."}},
+		"a new option":      {[]characterHealth{acts}, true, []string{"authorize: turned on"}},
+		"new and refused":   {[]characterHealth{both}, true, []string{"authorize: EVE does not give permission for: Skills."}}, // once is enough
 		"late":              {[]characterHealth{character("A", stateLate, stateFresh, stateLate)}, true, []string{"sync: skills and attributes"}},
 		"failing, as one":   {[]characterHealth{character("A", stateFailing), character("B", stateFailing)}, true, []string{"none: A and B"}},
 		"failing for a day": {[]characterHealth{stuck}, true, []string{"none: admin"}},
@@ -168,6 +181,51 @@ func TestTodos(t *testing.T) {
 		}
 		if !ok {
 			t.Errorf("%s: %+v, want %v", name, got, c.want)
+		}
+	}
+}
+
+func TestGroups(t *testing.T) {
+	h := characterHealth{Token: store.TokenOK}
+	for _, s := range []struct {
+		group string
+		state itemState
+	}{{"Fine", stateFresh}, {"Some", stateFresh}, {"All", stateLate}, {"Some", stateFailing}, {"Fine", stateRetrying}, {"Some", stateAsk}, {"New", stateFirst}, {"Role", stateNoRole}, {"Asked", stateAsk}} {
+		h.Items = append(h.Items, item{Group: s.group, State: s.state})
+	}
+	var got []string
+	for _, g := range h.Groups() {
+		got = append(got, fmt.Sprint(g.Name, " ", g.Tone, " ", g.Open, ": ", g.Text))
+	}
+	if want := []string{"Fine good false: Up to date", "Some warn true: 1 of 2 out of date", "All bad true: Out of date",
+		"New wait false: Being fetched for the first time", "Role wait false: Needs a role in the corporation"}; !slices.Equal(got, want) {
+		t.Errorf("%q", got)
+	}
+	if first := h.Groups()[1].Items[0].State; first != stateFailing {
+		t.Errorf("%s comes before what is wrong", first)
+	}
+	h.Token = store.TokenRevoked
+	for _, g := range h.Groups() {
+		if g.Open || g.Text != "Stopped" {
+			t.Errorf("revoked: %+v", g)
+		}
+	}
+}
+
+// What an update or an option adds is not late the moment it appears.
+func TestHealth_NewKindsAreNotLate(t *testing.T) {
+	f := setup(t)
+	f.Character(f.A, 7, "Zed")
+	c, err := f.Of(f.A).Store.GetCharacter(ctx, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Scopes = perms.Core
+	for lastSync, want := range map[time.Duration]itemState{time.Minute: stateFirst, time.Hour: stateLate} {
+		states := []store.SyncState{{Endpoint: "attributes", LastOK: noon.Add(-lastSync), ExpiresAt: noon}}
+		h := healthOf(ctx, f.Of(f.A).Store, c, []syncer.Endpoint{skills}, "Zed", states, noon)
+		if len(h.Items) != 1 || h.Items[0].State != want {
+			t.Errorf("last sync %v ago: %+v, want %s", lastSync, h.Items, want)
 		}
 	}
 }

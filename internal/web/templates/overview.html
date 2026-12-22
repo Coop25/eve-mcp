@@ -17,9 +17,10 @@
 <p>{{.Detail}}{{if not .Next.IsZero}} Next try {{in .Next}}.{{end}}{{if and $.Local (eq .Action "authorize")}} This only works at the panel's normal address.{{end}}</p></div>
 {{if eq .Action "sync"}}<form method="post" action="/characters/{{.ID}}/sync"><button class="main">Sync now</button></form>
 {{else if eq .Action "connect"}}<a class="button main" href="/connect">Connect a program</a>
-{{else if and (eq .Action "authorize") (not $.Local)}}<form method="post" action="/characters/add"><button class="main">Authorize again</button></form>{{end}}
+{{else if and (eq .Action "authorize") (not $.Local)}}<form method="post" action="/characters/{{.ID}}/authorize"><button class="main">Authorize again</button></form>{{end}}
 </li>
 {{end}}</ul>
+{{if and .Lacking (not .Local)}}<p class="hint">If EVE shows an error about scopes instead of its sign-in, the admin has to add permissions to this server's application at EVE first.</p>{{end}}
 </section>{{end}}
 
 {{if .Programs}}<section class="line">
@@ -48,6 +49,9 @@
 </dl>
 <details class="data"{{if .Open}} open{{end}}>
 <summary>{{template "mark" $sum.Tone}}{{$sum.Text}}</summary>
+<div class="groups">
+{{range .Groups}}<details{{if .Open}} open{{end}}>
+<summary>{{template "mark" .Tone}}<strong>{{.Name}}</strong> <span class="how">{{.Text}}</span></summary>
 <ul>
 {{range .Items}}<li class="{{.State}}">
 {{$s := printf "%s" .State}}{{template "mark" (tone .State)}}
@@ -59,13 +63,21 @@
 {{else if eq $s "downtime"}}EVE is down for the day's maintenance
 {{else if eq $s "late"}}Late: due {{ago .Next}}
 {{else if eq $s "failing"}}Failing, next try {{in .Next}}
+{{else if eq $s "norole"}}Needs a role in the corporation
 {{else}}Stopped: needs authorizing{{end}}</span>
 </li>
 {{end}}</ul>
 </details>
+{{end}}{{with .Asked}}<details>
+<summary>{{template "mark" "wait"}}<strong>Not allowed yet</strong> <span class="how">{{len .}} {{if eq (len .) 1}}kind{{else}}kinds{{end}} of data</span></summary>
+<p>{{range $i, $n := .}}{{if $i}}, {{end}}{{$n}}{{end}}. EVE gives this to the server once you authorize the character again.</p>
+</details>
+{{end}}</div>
+</details>
 <div class="tools">
-{{if and (not $.Local) (ne .Token "ok")}}<form method="post" action="/characters/add"><button>Authorize again</button></form>{{end}}
+{{if and (not $.Local) (or .Lacks (ne .Token "ok"))}}<form method="post" action="/characters/{{.ID}}/authorize"><button>Authorize again</button></form>{{end}}
 {{if ne .Token "revoked"}}<form method="post" action="/characters/{{.ID}}/sync"><button aria-label="Sync {{.Name}} now">Sync now</button></form>{{end}}
+<a class="button" href="/characters/{{.ID}}/options">Options<span class="unseen"> of {{.Name}}</span></a>
 <details><summary class="button">Label</summary>
 <form class="inline" method="post" action="/characters/{{.ID}}/label">
 <label>Label, such as the EVE account it is on <input name="label" value="{{.Label}}" maxlength="100"></label><button>Save label</button></form></details>

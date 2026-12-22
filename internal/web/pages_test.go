@@ -256,7 +256,7 @@ func TestPages_NothingInline(t *testing.T) {
 		f.Character(f.Admin, 7, "Zed")
 		f.Login(f.Admin)
 		f.record(security.AuditEntry{UserID: f.Admin.ID, Listener: "public", Tool: "x", Outcome: "y", Args: "z"})
-		pages := []string{"/", "/connect", "/activity", "/admin", "/admin/security", "/admin/server", "/login"}
+		pages := []string{"/", "/characters/7/options", "/connect", "/activity", "/admin", "/admin/security", "/admin/server", "/login"}
 		if !local {
 			pages = append(pages, authorize(nil), authorize(func(q url.Values) { q.Del("state"); q.Set("client_id", "x") }), "/callback")
 		}

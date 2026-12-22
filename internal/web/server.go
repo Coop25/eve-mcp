@@ -19,6 +19,7 @@ import (
 	"github.com/Coop25/eve-mcp/internal/security"
 	"github.com/Coop25/eve-mcp/internal/sso"
 	"github.com/Coop25/eve-mcp/internal/store"
+	"github.com/Coop25/eve-mcp/internal/syncer"
 )
 
 const (
@@ -73,6 +74,8 @@ type userPages struct {
 	syncNow func(ctx context.Context, sp *accounts.Space, charID int64) error
 	mcpURL  string
 	oauth   connector
+	// endpoints are the kinds of data to show; tests have their own.
+	endpoints []syncer.Endpoint
 }
 
 // connector is the part of oauth.Server a user needs to connect a client. The
@@ -102,12 +105,12 @@ func NewServer(d Deps) http.Handler { return newServer(d).handler() }
 func newServer(d Deps) *server {
 	v := &view{local: d.Local, now: d.Now, log: d.Log, alerts: d.Alerts, record: d.Audit,
 		pages: map[string]*template.Template{}}
-	for _, p := range []string{"overview", "connect", "activity", "people", "security", "server", "login", "consent", "message"} {
+	for _, p := range []string{"overview", "options", "connect", "activity", "people", "security", "server", "login", "consent", "message"} {
 		v.pages[p] = template.Must(template.New("layout.html").Funcs(funcs(d.Now)).ParseFS(files, "templates/layout.html", "templates/shared.html", "templates/"+p+".html"))
 	}
 	o := &oauth.Server{Users: d.Users, Issuer: d.PublicURL, Resource: d.PublicMCPURL, Now: d.Now, Log: d.Log}
 	s := &server{view: v, Deps: d, sessions: newSessions(d.Now), oauth: o,
-		user: &userPages{view: v, sso: d.SSO, forget: d.Forget, syncNow: d.SyncNow, mcpURL: d.PublicMCPURL, oauth: o},
+		user: &userPages{view: v, sso: d.SSO, forget: d.Forget, syncNow: d.SyncNow, mcpURL: d.PublicMCPURL, oauth: o, endpoints: syncer.Endpoints},
 		admin: &adminPages{view: v, users: d.Users, state: d.Users.Shared(), audit: d.Audit, bans: d.Bans,
 			items: d.Ref, version: d.Version, alertsOn: d.AlertsOn}}
 	o.Forged = func(r *http.Request) { s.refused(r, "denied_token", "") }
@@ -141,6 +144,8 @@ func (s *server) routes() []route {
 		{pattern: "POST /characters/{id}/remove", user: u.removeCharacter},
 		{pattern: "POST /characters/{id}/sync", user: u.syncCharacter},
 		{pattern: "POST /characters/{id}/label", user: u.labelCharacter},
+		{pattern: "GET /characters/{id}/options", user: u.options},
+		{pattern: "POST /characters/{id}/options", user: u.saveOptions},
 		{pattern: "GET /connect", user: u.connect},
 		{pattern: "GET /activity", user: u.activity},
 		{pattern: "POST /connections/{id}/disconnect", user: u.disconnect},
@@ -155,6 +160,7 @@ func (s *server) routes() []route {
 
 		// EVE only sends a sign-in back to the panel's public address.
 		{pattern: "POST /characters/add", secret: true, user: u.addCharacter},
+		{pattern: "POST /characters/{id}/authorize", secret: true, user: u.authorizeCharacter},
 		{pattern: "GET /callback", secret: true, user: u.callback},
 
 		{pattern: "GET /admin", admin: a.people},

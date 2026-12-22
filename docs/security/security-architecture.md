@@ -120,7 +120,7 @@ In this order:
     `mcp_disconnected_all`, `ip_unbanned`,
     `user_added`, `user_edited`, `user_suspended`, `user_restored`, `user_removed`, `cut_off`,
     `let_back_in`
-  - `character_added`, `character_removed`, `character_revoked`, for the admin's own
+  - `character_added`, `character_removed`, `character_options`, `character_revoked`, for the admin's own
     characters only
 
   Those an attacker can cause at will are sent once per kind in 10 minutes, and the
@@ -133,8 +133,7 @@ In this order:
   on the listener.
 - Milestone 1 tools (`list_characters`, `get_skills`, `get_skill_queue`, `can_fly`)
   are `public`. Tools returning live location or current ship are tagged `location`:
-  served only with the user's own setting `public_location`. It is off, and nothing in the app
-  turns it on yet.
+  served only for a character whose user turned on the option `location`. All options start off.
 - Strings that other players control (names of characters, corporations, alliances,
   structures, fittings, items) are stripped of control characters and zero-width
   characters, and capped at 100 characters. Every tool description says its results
@@ -202,7 +201,9 @@ What it does not protect against:
 - One table lists every page with who it is for. Pages for users are handed that user's
   data and nothing that leads to another's. The admin's answer 404 to members.
 - A sign-in at EVE works only in the panel session that started it, so nobody can slip a
-  character into somebody else's account.
+  character into somebody else's account. One that authorizes a character again is good for that
+  character only.
+- Each character has an options page. Only its user reaches it; unknown options are refused.
 - Sensitive actions are put in the audit log before they happen. If that fails, they
   don't happen.
 - `Host` must equal the panel hostname; anything else 421.
@@ -223,8 +224,8 @@ What it does not protect against:
     and response size, 100 to a page. Arguments are stored; results are not.
   - Server: its state and the last backup.
 - The admin is not shown members' characters, how many they have, whether their data is up to
-  date, or the arguments of their calls. The audit log does show that a member added or removed
-  a character, without saying which. No alert does.
+  date, or the arguments of their calls. The admin is not shown either that a member added,
+  authorized or removed a character or changed its options. No alert says so.
 
 ### Local door
 

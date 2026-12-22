@@ -23,6 +23,7 @@ var deeds = map[string]string{
 	"(panel_login)":          "Signed in",
 	"(character_added)":      "Added or authorized a character",
 	"(character_removed)":    "Removed a character",
+	"(character_options)":    "Changed what is on for a character",
 	"(mcp_connected)":        "Connected an MCP client",
 	"(mcp_disconnected)":     "Disconnected a person's MCP clients",
 	"(mcp_disconnected_all)": "Disconnected everyone's MCP clients",

@@ -2,13 +2,15 @@
 
 A server you run at home that lets Claude Code and Codex answer questions about your EVE
 Online characters. It keeps their data up to date from EVE's official API (ESI) and hands it
-over through MCP, the protocol those programs use to reach outside tools. It only reads.
+over through MCP, the protocol those programs use to reach outside tools. If you turn it on, it
+can also do a few things in the game for you, such as setting a waypoint or sending a mail.
 
 You are the admin and decide who else may use it. Everybody logs in with Discord, adds their
 own characters, and connects their own Claude Code or Codex. Each person reaches their own
 characters and nobody else's.
 
-The tools so far: `list_characters`, `get_skills`, `get_skill_queue`, `can_fly`.
+[What it can do](#what-it-can-do) · [Switches](#switches) ·
+[What EVE's API can't do](#what-eves-api-cant-do)
 
 **Setting up:** [what you need](#what-you-need) ·
 [EVE](#1-eve-application) · [Discord](#2-discord-application) ·
@@ -16,8 +18,58 @@ The tools so far: `list_characters`, `get_skills`, `get_skill_queue`, `can_fly`.
 [connect a client](#6-connect-claude-code-or-codex) · [checklist](#7-checklist)
 
 **Running it:** [people](#people) · [what the admin can see](#what-the-admin-can-and-cannot-see) ·
-[backups](#backups) · [local door](#if-cloudflare-is-down-the-local-door) ·
+[backups](#backups) · [upgrading from v0.1.0](#upgrading-from-v010) · [local door](#if-cloudflare-is-down-the-local-door) ·
 [if something leaked](#if-something-leaked) · [development](#development)
+
+## What it can do
+
+You ask in your own words, and Claude Code or Codex picks the tool.
+
+| About | Tools |
+| --- | --- |
+| Characters and skills | `list_characters`, `get_character_sheet`, `get_skills`, `get_skill_queue`, `can_fly`, `plan_skills`, `get_fittings`, `get_standing_and_loyalty`, `get_kills`, `get_activities` |
+| Money and belongings | `get_net_worth`, `search_assets`, `get_asset_summary`, `get_wallet`, `get_market_activity`, `get_contracts`, `get_prices` |
+| Industry | `get_industry_jobs`, `get_blueprints`, `get_planets`, `get_mining`, `blueprint_profits`, `build_plan` |
+| Everything at a glance | `daily_brief` |
+| Mail and contacts (switch) | `search_mail`, `read_mail`, `get_contacts`, `get_calendar`, `get_notifications` |
+| Location (switch) | `where_is_everyone`, `get_fleet`, `plan_route` |
+| Corporation (switch) | the tools whose names start with `get_corp_` |
+| Acting in the game (switches) | `set_waypoint`, `open_in_game`, `save_fitting`, the actions that wait for your approval, and `check_actions` to see what became of them |
+
+EVE forgets old wallet entries, kills and mining after some weeks or months. This server keeps
+what it has fetched, so its history grows from the day you add a character.
+
+## Switches
+
+Skills, assets, wallet, orders, contracts, industry, planets, clones, fittings, kills and the like
+are read for every character. The rest is off until the character's owner turns it on, for each
+character by itself: on the Overview page choose **Options** at the character. Nobody else can,
+not even the admin.
+
+| Switch | What it opens |
+| --- | --- |
+| Mail, contacts and calendar | Reading mail, contacts, calendar and notifications |
+| Location | Where the character is, its ship, whether it is online, its fleet. Asked for live and never stored |
+| Corporation | The corporation's data, as far as the character's roles in the game allow |
+| Waypoints and windows | Setting waypoints and opening windows in the running game |
+| Fittings | Saving and deleting fittings |
+| Write mail, contacts and calendar | Sending and sorting mail, changing contacts, answering calendar events |
+| Fleet | Inviting, moving and kicking members, changing the fleet |
+
+- After you turn something on, EVE usually asks you for permission. Choose the same character
+  there.
+- Turning something off deletes what was stored because of it. Backups made earlier keep it until
+  they expire.
+- **Setting waypoints, opening windows and saving a fitting happen at once.** Everything else that
+  changes something waits until you approve it on the website, which shows exactly what will be
+  sent. Without an answer it is dropped after an hour. So a text in somebody's mail can't trick a
+  program into sending or deleting anything.
+
+## What EVE's API can't do
+
+No program can do these for you, this one included: move items or ISK, buy or sell on the market,
+start or deliver industry jobs, change the skill queue, create or accept contracts, or fly the
+ship.
 
 ## What you need
 
@@ -40,16 +92,125 @@ create an application:
 
 - Connection type: **Authentication & API Access**
 - Callback URL: `https://eve.example.com/callback`
-- Scopes, exactly these 16:
+- Scopes, which is EVE's word for permissions: tick these 72, listed below by what needs them.
+  On 2026-12-22 that was every one EVE's API has.
+
+The application only says what the server *may* ask for. Each character is asked for the first
+list, and for the others only when its owner turns that [switch](#switches) on. If one is
+missing here, EVE refuses the sign-in of everybody who needs it.
+
+`docker exec eve-mcp-app /eve-mcp scopes` prints the same list on a running server.
+
+**For every character:**
 
 ```
-esi-skills.read_skills.v1 esi-skills.read_skillqueue.v1 esi-clones.read_clones.v1
-esi-clones.read_implants.v1 esi-assets.read_assets.v1 esi-universe.read_structures.v1
-esi-wallet.read_character_wallet.v1 esi-markets.read_character_orders.v1
-esi-industry.read_character_jobs.v1 esi-characters.read_blueprints.v1
-esi-planets.manage_planets.v1 esi-location.read_location.v1
-esi-location.read_ship_type.v1 esi-location.read_online.v1
-esi-fittings.read_fittings.v1 esi-characters.read_loyalty.v1
+esi-skills.read_skills.v1
+esi-skills.read_skillqueue.v1
+esi-clones.read_clones.v1
+esi-clones.read_implants.v1
+esi-assets.read_assets.v1
+esi-universe.read_structures.v1
+esi-wallet.read_character_wallet.v1
+esi-markets.read_character_orders.v1
+esi-markets.structure_markets.v1
+esi-contracts.read_character_contracts.v1
+esi-industry.read_character_jobs.v1
+esi-industry.read_character_mining.v1
+esi-characters.read_blueprints.v1
+esi-planets.manage_planets.v1
+esi-fittings.read_fittings.v1
+esi-characters.read_loyalty.v1
+esi-characters.read_standings.v1
+esi-characters.read_fatigue.v1
+esi-characters.read_agents_research.v1
+esi-characters.read_fw_stats.v1
+esi-characters.read_medals.v1
+esi-characters.read_titles.v1
+esi-characters.read_freelance_jobs.v1
+esi-killmails.read_killmails.v1
+esi-search.search_structures.v1
+esi-access.read_lists.v1
+esi-activities.read_character.v1
+esi-structures.read_character.v1
+esi.activity.char:read
+esi.cosmetic.char:read
+```
+
+**For the switch “Mail, contacts and calendar”:**
+
+```
+esi-mail.read_mail.v1
+esi-characters.read_contacts.v1
+esi-calendar.read_calendar_events.v1
+esi-characters.read_notifications.v1
+```
+
+**For the switch “Location”:**
+
+```
+esi-location.read_location.v1
+esi-location.read_ship_type.v1
+esi-location.read_online.v1
+esi-fleets.read_fleet.v1
+```
+
+**For the switch “Corporation”:**
+
+```
+esi-characters.read_corporation_roles.v1
+esi-alliances.read_contacts.v1
+esi-assets.read_corporation_assets.v1
+esi-contracts.read_corporation_contracts.v1
+esi-corporations.read_blueprints.v1
+esi-corporations.read_contacts.v1
+esi-corporations.read_container_logs.v1
+esi-corporations.read_corporation_membership.v1
+esi-corporations.read_divisions.v1
+esi-corporations.read_facilities.v1
+esi-corporations.read_freelance_jobs.v1
+esi-corporations.read_fw_stats.v1
+esi-corporations.read_medals.v1
+esi-corporations.read_projects.v1
+esi-corporations.read_standings.v1
+esi-corporations.read_starbases.v1
+esi-corporations.read_structures.v1
+esi-corporations.read_titles.v1
+esi-corporations.track_members.v1
+esi-industry.read_corporation_jobs.v1
+esi-industry.read_corporation_mining.v1
+esi-killmails.read_corporation_killmails.v1
+esi-markets.read_corporation_orders.v1
+esi-planets.read_customs_offices.v1
+esi-structures.read_corporation.v1
+esi-wallet.read_corporation_wallets.v1
+```
+
+**For the switch “Waypoints and windows”:**
+
+```
+esi-ui.write_waypoint.v1
+esi-ui.open_window.v1
+```
+
+**For the switch “Fittings”:**
+
+```
+esi-fittings.write_fittings.v1
+```
+
+**For the switch “Write mail, contacts and calendar”:**
+
+```
+esi-mail.send_mail.v1
+esi-mail.organize_mail.v1
+esi-characters.write_contacts.v1
+esi-calendar.respond_calendar_events.v1
+```
+
+**For the switch “Fleet”:**
+
+```
+esi-fleets.write_fleet.v1
 ```
 
 The client ID and secret go into `EVE_CLIENT_ID` and `EVE_CLIENT_SECRET`.
@@ -261,8 +422,8 @@ Members should know this, so show it to them.
 
 The panel shows the admin each person's name, Discord ID, status and last use of MCP. In the
 audit log it shows when they called which tool, from which address and with what result. It
-does not show their characters, how many they have, whether their data is up to date, or what
-they asked. A person's Discord account can't be changed either, because the admin could put in one
+does not show their characters, how many they have, which switches are on, whether their data is
+up to date, or what they asked. A person's Discord account can't be changed either, because the admin could put in one
 of their own and sign in as them.
 
 Everything private is encrypted on disk, with a different key for each person. That protects a
@@ -332,6 +493,27 @@ If one person's file is damaged, that person gets errors, everybody else carries
 says so. Restore a backup from before that, which takes everybody back to that day, or remove that
 member and add them again.
 
+## Upgrading from v0.1.0
+
+The new version reads much more and has the [switches](#switches). Do these in order:
+
+1. **Add the permissions.** Open your application at
+   <https://developers.eveonline.com/applications> and add the scopes from
+   [step 1](#1-eve-application) that it lacks. The rest of it stays as it is. Without this, EVE
+   shows an error instead of its sign-in.
+2. **Make a backup,** and check that the file is there: run `scripts/backup.sh` as in
+   [Backups](#backups). The first start of the new version changes the data files, and the old
+   version can't read them afterwards. This backup is the way back.
+3. **Get the new image.** If `EVE_MCP_IMAGE` in `.env` names a version, change it to the new one.
+   Then choose **Redeploy** in Arcane, or run `docker pull` and the `docker compose` line from
+   [step 4](#4-start-it).
+4. **Authorize each character again.** Everybody does this for their own: the Overview page lists
+   the characters under **Needs attention**, each with a button. At EVE choose that same character.
+   Until then it goes on with the data it had before.
+
+All switches start off. In v0.1.0 EVE was also asked for each character's location, though nothing
+used it. The login the server gets in step 4 no longer includes that, unless you turn on Location.
+
 ## If Cloudflare is down: the local door
 
 The local door opens the panel on your home network for 30 minutes, for the admin only. Set it up
@@ -349,8 +531,9 @@ docker exec eve-mcp-app /eve-mcp local-access       # open for 30 minutes
 docker exec eve-mcp-app /eve-mcp local-access off   # shut it now
 ```
 
-The connection is not encrypted, so connecting clients, adding characters, and adding, editing or
-removing people work only at the normal address. It still needs Discord. If the server has a
+The connection is not encrypted, so connecting clients, adding and authorizing characters, and
+adding, editing or removing people work only at the normal address. A character's switches can be
+turned off here, but turned on only if EVE has given permission before. It still needs Discord. If the server has a
 firewall, allow the port from your own network only.
 
 ## If something leaked

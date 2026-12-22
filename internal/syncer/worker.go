@@ -335,7 +335,7 @@ func (w *Worker) clearMissingScopes(ctx context.Context, j job) error {
 		return err
 	}
 	for _, e := range w.endpoints {
-		if e.Scope != "" && slices.ContainsFunc(states, func(s store.SyncState) bool { return s.Endpoint == e.Name && s.LastError == refused }) {
+		if e.Scope != "" && e.Option != perms.Corporation && slices.ContainsFunc(states, func(s store.SyncState) bool { return s.Endpoint == e.Name && s.LastError == refused }) {
 			return nil
 		}
 	}
