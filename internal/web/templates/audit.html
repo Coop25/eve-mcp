@@ -1,6 +1,6 @@
 {{define "content"}}
 <h2>Banned addresses</h2>
-<p>These are refused for good: 5 failed sign-ins in a day, or any request from outside the US. Your own panel login still works from a banned address.</p>
+<p>These are refused for good: 5 failed sign-ins in a day, or any request from outside the US. A browser where you are signed in still works from a banned address; signing in from one does not.</p>
 <table>
 <tr><th>Address</th><th>Country</th><th>Reason</th><th>Since</th><th></th></tr>
 {{range .Bans}}<tr><td>{{.Addr}}</td><td>{{.Country}}</td><td>{{.Reason}}</td><td>{{utc .At}}</td><td><form method="post" action="/bans/remove"><input type="hidden" name="addr" value="{{.Addr}}"><button>Unban</button></form></td></tr>
@@ -8,10 +8,10 @@
 {{end}}</table>
 
 <h2>Calls and panel actions</h2>
-<p>The last 1,000 MCP calls and sensitive panel actions. Results are never stored; entries are kept for 90 days.</p>
+<p>The last 1,000 MCP calls and sensitive panel actions. Results are never stored; entries are kept for 90 days. What members asked for is not shown.</p>
 <table>
-<tr><th>Time</th><th>Listener</th><th>Access identity</th><th>Source</th><th>Country</th><th>Call</th><th>Outcome</th><th>Bytes</th><th>Arguments</th></tr>
-{{range .Rows}}<tr><td>{{utc .At}}</td><td>{{.Listener}}</td><td>{{.AccessName}}</td><td>{{.SourceIP}}</td><td>{{.Country}}</td><td>{{.Tool}}</td><td>{{.Outcome}}</td><td>{{.ResponseBytes}}</td><td class="args">{{.Args}}</td></tr>
-{{else}}<tr><td colspan="9">No calls yet.</td></tr>
+<tr><th>Time</th><th>Listener</th><th>User</th><th>Service token</th><th>Source</th><th>Country</th><th>Call</th><th>Outcome</th><th>Bytes</th><th>Arguments</th></tr>
+{{range .Rows}}<tr><td>{{utc .At}}</td><td>{{.Listener}}</td><td>{{.User}}</td><td class="args">{{.AccessName}}</td><td>{{.SourceIP}}</td><td>{{.Country}}</td><td>{{.Tool}}</td><td>{{.Outcome}}</td><td>{{.ResponseBytes}}</td><td class="args">{{if .HiddenArgs}}<i>not shown</i>{{else}}{{.Args}}{{end}}</td></tr>
+{{else}}<tr><td colspan="10">No calls yet.</td></tr>
 {{end}}</table>
 {{end}}

@@ -13,13 +13,18 @@
 <body>
 <header>
 <strong>eve-mcp</strong>
-{{if not .Login}}<nav><a href="/">Characters</a> <a href="/connect">Connect</a> <a href="/audit">Audit</a></nav>
-<form method="post" action="/logout"><button>Sign out</button></form>{{end}}
+{{if .SignedIn}}<nav><a href="/">Characters</a> <a href="/connect">Connect</a> <a href="/activity">Activity</a>{{if .Admin}} <a href="/admin">Admin</a> <a href="/audit">Audit</a>{{end}}</nav>
+<form method="post" action="/logout"><button>Sign out {{.User}}</button></form>{{end}}
 </header>
 {{if .Local}}<p class="banner">Local door: this connection is not encrypted. It closes by itself after 30 minutes.</p>{{end}}
-{{if not .LockedUntil.IsZero}}
+{{if not .AllLockedUntil.IsZero}}
 <form class="banner" method="post" action="/lockout/clear">
-<span>The public MCP endpoint is locked until {{utc .LockedUntil}} after repeated failed sign-ins. Check the audit log before clearing.</span>
+<span>The MCP endpoint is locked for everybody until {{utc .AllLockedUntil}} after repeated failed sign-ins. Check the audit log before clearing.</span>
+<button>Clear</button>
+</form>
+{{else if not .LockedUntil.IsZero}}
+<form class="banner" method="post" action="/lockout/clear">
+<span>MCP is locked for you until {{utc .LockedUntil}} after wrong tokens from several addresses. Check your activity before clearing.</span>
 <button>Clear</button>
 </form>
 {{end}}

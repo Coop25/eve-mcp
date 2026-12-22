@@ -1,28 +1,21 @@
-// Package web is the admin panel, for its owner alone.
+// Package web is the panel: each user's own pages, and the admin's.
 package web
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"embed"
 	"encoding/base64"
-	"encoding/hex"
-	"errors"
 	"html/template"
 	"io/fs"
 	"log/slog"
 	"net/http"
-	"net/netip"
-	"strconv"
 	"strings"
 	"time"
 
-	"github.com/Coop25/eve-mcp/internal/jwtverify"
-	"github.com/Coop25/eve-mcp/internal/secret"
+	"github.com/Coop25/eve-mcp/internal/accounts"
 	"github.com/Coop25/eve-mcp/internal/security"
 	"github.com/Coop25/eve-mcp/internal/sso"
-	"github.com/Coop25/eve-mcp/internal/store"
 )
 
 const (
@@ -43,82 +36,157 @@ type SSO interface {
 
 // Deps are what the panel needs.
 type Deps struct {
-	Store   *store.Store
-	Box     *secret.Box
-	Access  *security.AccessVerifier // accepts the owner only; not used by the local door
-	Discord Discord
-	SSO     SSO
-	Audit   *security.Audit
-	Lockout *security.Lockout // of the public listener
-	Bans    *security.Bans    // of the public listener
-	Alerts  *security.Alerter
-	Log     *slog.Logger
-	Now     func() time.Time
-	Forget  func(charID int64)
-	SyncNow func(ctx context.Context, charID int64) error
+	Users        *accounts.Registry
+	Discord      Discord
+	SSO          SSO
+	Audit        *security.Audit
+	Lockout      *security.Lockout // of the MCP listener
+	UserLockouts *security.UserLockouts
+	Bans         *security.Bans // of both listeners
+	Alerts       *security.Alerter
+	Log          *slog.Logger
+	Now          func() time.Time
+	Forget       func(userID string, charID int64)
+	SyncNow      func(ctx context.Context, sp *accounts.Space, charID int64) error
 
 	PanelHost    string
 	PublicURL    string // the panel's origin, that of EVE_CALLBACK_URL
 	PublicMCPURL string
-	DiscordOwner string // the only Discord user ID that may sign in
 
-	// Local makes this the local door: reached over the LAN instead of
-	// through Cloudflare, over plain HTTP, so without anything secret.
+	// Local makes this the local door: for the admin, reached over the LAN
+	// instead of through Cloudflare, over plain HTTP, so without anything
+	// secret.
 	Local bool
 }
 
+// userPages are a user's own pages. Their handlers are given the user's space
+// and have nothing here that leads to another's.
+type userPages struct {
+	*view
+	sso     SSO
+	forget  func(userID string, charID int64)
+	syncNow func(ctx context.Context, sp *accounts.Space, charID int64) error
+	mcpURL  string
+}
+
 type server struct {
+	*view
 	Deps
-	pages    map[string]*template.Template
 	sessions *sessions
+	user     *userPages
+	admin    *adminPages
 }
 
 // NewServer builds the panel. Every response carries the security headers;
-// every request must be for the panel's host name (SEC-04), carry the owner's
-// Access login (SEC-06) or come from the LAN on the local door (SEC-09), and
-// belong to a browser signed in through Discord (SEC-08).
+// every request must be for the panel's host name (SEC-04) and come from an
+// address that is served (SEC-17, SEC-18), or from the LAN on the local door
+// (SEC-09); every page but the login needs a session from a Discord login by
+// a user (SEC-08).
 func NewServer(d Deps) http.Handler { return newServer(d).handler() }
 
 func newServer(d Deps) *server {
-	s := &server{Deps: d, pages: map[string]*template.Template{}, sessions: newSessions(d.Now)}
-	for _, p := range []string{"characters", "connect", "audit", "login"} {
-		s.pages[p] = template.Must(template.New("layout.html").Funcs(funcs).ParseFS(files, "templates/layout.html", "templates/"+p+".html"))
+	v := &view{local: d.Local, now: d.Now, log: d.Log, alerts: d.Alerts, record: d.Audit, lockout: d.Lockout, userLockouts: d.UserLockouts,
+		pages: map[string]*template.Template{}}
+	for _, p := range []string{"characters", "connect", "activity", "admin", "audit", "login"} {
+		v.pages[p] = template.Must(template.New("layout.html").Funcs(funcs).ParseFS(files, "templates/layout.html", "templates/"+p+".html"))
 	}
-	return s
+	return &server{view: v, Deps: d, sessions: newSessions(d.Now),
+		user:  &userPages{view: v, sso: d.SSO, forget: d.Forget, syncNow: d.SyncNow, mcpURL: d.PublicMCPURL},
+		admin: &adminPages{view: v, users: d.Users, audit: d.Audit, bans: d.Bans}}
 }
 
-func (s *server) handler() http.Handler {
+// route is one page or action. Exactly one of the handlers is set, which is
+// also who may use it: anyone, a signed-in user, or the admin.
+type route struct {
+	pattern string
+	secret  bool // not on the local door
+	anyone  http.HandlerFunc
+	user    func(http.ResponseWriter, *http.Request, *accounts.Space)
+	admin   http.HandlerFunc
+}
+
+func (s *server) routes() []route {
 	static, err := fs.Sub(files, "static")
 	if err != nil {
 		panic(err)
 	}
+	u, a := s.user, s.admin
+	return []route{
+		{pattern: "GET /static/", anyone: http.StripPrefix("/static/", http.FileServerFS(static)).ServeHTTP},
+		{pattern: "GET /login", anyone: s.loginPage},
+		{pattern: "POST /login", anyone: s.startLogin},
+		{pattern: "GET " + loginPath, anyone: s.finishLogin},
+		{pattern: "POST /logout", anyone: s.logout},
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /{$}", s.characters)
-	mux.HandleFunc("GET /connect", s.connect)
-	mux.HandleFunc("GET /audit", s.audit)
-	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(static)))
-	mux.HandleFunc("POST /characters/{id}/remove", s.removeCharacter)
-	mux.HandleFunc("POST /characters/{id}/sync", s.syncCharacter)
-	mux.HandleFunc("POST /characters/{id}/label", s.labelCharacter)
-	mux.HandleFunc("POST /connect/rotate", s.rotate)
-	mux.HandleFunc("POST /lockout/clear", s.clearLockout)
-	mux.HandleFunc("POST /bans/remove", s.removeBan)
+		{pattern: "GET /{$}", user: u.characters},
+		{pattern: "POST /characters/{id}/remove", user: u.removeCharacter},
+		{pattern: "POST /characters/{id}/sync", user: u.syncCharacter},
+		{pattern: "POST /characters/{id}/label", user: u.labelCharacter},
+		{pattern: "GET /connect", user: u.connect},
+		{pattern: "GET /activity", user: u.activity},
+		{pattern: "POST /lockout/clear", user: u.clearLockout},
+		// The token would cross the LAN in clear, and EVE only sends a
+		// sign-in back to the panel's public address.
+		{pattern: "POST /connect/token", secret: true, user: u.newToken},
+		{pattern: "POST /characters/add", secret: true, user: u.addCharacter},
+		{pattern: "GET /callback", secret: true, user: u.callback},
 
-	mux.HandleFunc("GET /login", s.loginPage)
-	mux.HandleFunc("POST /login", s.startLogin)
-	mux.HandleFunc("GET "+loginPath, s.finishLogin)
-	mux.HandleFunc("POST /logout", s.logout)
-	door := s.requireLAN
-	if !s.Local {
-		door = s.requireOwner
-		// Not on the local door: the token would cross the LAN in clear, and
-		// EVE only sends a sign-in back to the panel's public address.
-		mux.HandleFunc("POST /connect/reveal", s.reveal)
-		mux.HandleFunc("POST /characters/add", s.addCharacter)
-		mux.HandleFunc("GET /callback", s.callback)
+		{pattern: "GET /admin", admin: a.admin},
+		{pattern: "GET /audit", admin: a.auditPage},
+		{pattern: "POST /bans/remove", admin: a.removeBan},
+		{pattern: "POST /admin/cut-off", admin: a.cutOff},
+		{pattern: "POST /admin/let-in", admin: a.letIn},
+		{pattern: "POST /admin/users/{id}/suspend", admin: a.suspendUser},
+		{pattern: "POST /admin/users/{id}/restore", admin: a.restoreUser},
+		{pattern: "POST /admin/users", secret: true, admin: a.addUser},
+		{pattern: "POST /admin/users/{id}/edit", secret: true, admin: a.editUser},
+		{pattern: "POST /admin/users/{id}/remove", secret: true, admin: a.removeUser},
 	}
-	return securityHeaders(s.requireHost(door(s.requireOrigin(s.requireLogin(mux)))))
+}
+
+func (s *server) handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", s.forUser(func(w http.ResponseWriter, r *http.Request, _ *accounts.Space) { http.NotFound(w, r) }))
+	for _, rt := range s.routes() {
+		switch {
+		case rt.secret && s.Local:
+		case rt.anyone != nil:
+			mux.HandleFunc(rt.pattern, rt.anyone)
+		case rt.user != nil:
+			mux.HandleFunc(rt.pattern, s.forUser(rt.user))
+		default:
+			mux.HandleFunc(rt.pattern, s.forUser(func(w http.ResponseWriter, r *http.Request, _ *accounts.Space) {
+				if !who(r).Admin { // as if there were no such page
+					http.NotFound(w, r)
+					return
+				}
+				rt.admin(w, r)
+			}))
+		}
+	}
+	from := s.requireServedAddress
+	if s.Local {
+		from = s.requireLAN
+	}
+	return securityHeaders(s.requireHost(s.identify(from(s.requireOrigin(mux)))))
+}
+
+// forUser serves a signed-in user from their space, and sends everybody else
+// to the login page.
+func (s *server) forUser(h func(http.ResponseWriter, *http.Request, *accounts.Space)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		u := who(r)
+		if u.ID == "" {
+			http.Redirect(w, r, "/login", http.StatusSeeOther)
+			return
+		}
+		sp, err := s.Users.Space(r.Context(), u.ID)
+		if err != nil {
+			s.fail(w, "open the user's database", err)
+			return
+		}
+		h(w, r, sp)
+	}
 }
 
 func securityHeaders(next http.Handler) http.Handler {
@@ -133,74 +201,31 @@ func securityHeaders(next http.Handler) http.Handler {
 	})
 }
 
-type callerKey struct{}
-
-// caller is who sent a request, as the audit log stores it.
-type caller struct{ name, ip, country string }
-
-func withCaller(r *http.Request, c caller) *http.Request {
-	return r.WithContext(context.WithValue(r.Context(), callerKey{}, c))
-}
-
-func callerOf(r *http.Request) caller {
-	c, _ := r.Context().Value(callerKey{}).(caller)
-	return c
-}
-
-func (s *server) listener() string {
-	if s.Local {
-		return security.ListenerLocal
-	}
-	return security.ListenerPanel
-}
-
-// requireOwner lets in the owner, signed in at Cloudflare Access, from the US
-// (SEC-06, SEC-18). Cloudflare turns everybody else away before they get
-// here, so whoever fails is worth an alert, and five times a ban (SEC-17). A
-// ban does not apply to the owner, who could not lift it otherwise.
-func (s *server) requireOwner(next http.Handler) http.Handler {
+// requireServedAddress refuses banned addresses and other countries. The
+// admin, once signed in, is let through from a banned address, to lift the
+// ban; before the login nobody can tell it is them.
+func (s *server) requireServedAddress(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ip, country := security.Source(r)
-		id, err := s.Access.Verify(r.Context(), r)
-		if err == nil && security.Served(ip, country) {
-			next.ServeHTTP(w, withCaller(r, caller{name: id.Name, ip: ip.String(), country: country}))
+		r = withCaller(r, caller{ip: ip.String(), country: country})
+		if who(r).Admin && security.Served(ip, country) {
+			next.ServeHTTP(w, r)
 			return
 		}
-		s.refuse(w, r, ip, country, err)
-	})
-}
-
-// refuse answers a request requireOwner did not let in; err is what was wrong
-// with its login.
-func (s *server) refuse(w http.ResponseWriter, r *http.Request, ip netip.Addr, country string, err error) {
-	verdict, banErr := s.Bans.Admit(r.Context(), ip, country)
-	if banErr != nil {
-		s.fail(w, "check bans", banErr)
-		return
-	}
-	outcome := "denied_access"
-	switch {
-	case verdict == security.NewlyBanned:
-		outcome = "banned_country"
-	case verdict == security.Refused: // no audit row, or it could fill the log
-		http.Error(w, "forbidden", http.StatusForbidden)
-		return
-	case errors.Is(err, jwtverify.ErrKeysUnavailable): // nobody was found out
-		s.Log.Error("panel login not checked", "err", err)
-		http.Error(w, "Cloudflare's signing keys are unavailable. Try again shortly.", http.StatusServiceUnavailable)
-		return
-	default:
-		s.Log.Warn("panel request without the owner's login", "source_ip", ip.String(), "err", err)
-		s.Alerts.Notify("panel_denied", map[string]string{"source_ip": ip.String(), "country": country})
-		if _, err := s.Bans.Fail(r.Context(), ip, country); err != nil {
-			s.Log.Error("ban not stored", "err", err)
+		verdict, err := s.Bans.Admit(r.Context(), ip, country)
+		if err != nil {
+			s.fail(w, "check bans", err)
+			return
 		}
-	}
-	e := security.AuditEntry{At: s.Now(), Listener: security.ListenerPanel, SourceIP: ip.String(), Country: country, Outcome: outcome}
-	if err := s.Audit.Record(context.WithoutCancel(r.Context()), e); err != nil {
-		s.Log.Error("audit log write failed", "err", err)
-	}
-	http.Error(w, "forbidden", http.StatusForbidden)
+		if verdict == security.Admitted {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if verdict == security.NewlyBanned { // later requests leave no row, or they could fill the log
+			s.note(r, security.AuditEntry{Outcome: "banned_country"})
+		}
+		http.Error(w, "forbidden", http.StatusForbidden)
+	})
 }
 
 func (s *server) requireHost(next http.Handler) http.Handler {
@@ -228,119 +253,9 @@ func (s *server) requireOrigin(next http.Handler) http.Handler {
 	})
 }
 
-// page is what every template gets.
-type page struct {
-	Title       string
-	Local       bool
-	Login       bool      // the login page, which has no menu
-	LockedUntil time.Time // zero unless the public listener is locked
-	Data        any
-}
-
-func (s *server) render(w http.ResponseWriter, name, title string, data any) {
-	p := page{Title: title, Local: s.Local, Login: name == "login", Data: data}
-	if locked, until := s.Lockout.Locked(); locked && !p.Login {
-		p.LockedUntil = until
-	}
-	var b bytes.Buffer
-	if err := s.pages[name].Execute(&b, p); err != nil {
-		s.fail(w, "render "+name, err)
-		return
-	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = b.WriteTo(w)
-}
-
-// fail logs err and answers 500 without details.
-func (s *server) fail(w http.ResponseWriter, what string, err error) {
-	s.Log.Error("panel: "+what+" failed", "err", err)
-	http.Error(w, "internal error", http.StatusInternalServerError)
-}
-
-func (s *server) audit(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.Audit.Recent(r.Context(), auditRows)
-	if err != nil {
-		s.fail(w, "read audit log", err)
-		return
-	}
-	bans, err := s.Bans.List(r.Context())
-	if err != nil {
-		s.fail(w, "read bans", err)
-		return
-	}
-	s.render(w, "audit", "Audit", auditData{Bans: bans, Rows: rows})
-}
-
-type auditData struct {
-	Bans []security.Ban
-	Rows []security.AuditEntry
-}
-
-// sensitive puts an action on record and tells the owner before it happens:
-// if it is not the owner acting, this is how they find out. false means it
-// could not be recorded, so it must not happen; the answer is already sent.
-func (s *server) sensitive(w http.ResponseWriter, r *http.Request, action, detail string) bool {
-	c := callerOf(r)
-	err := s.Audit.Record(r.Context(), security.AuditEntry{At: s.Now(), Listener: s.listener(), AccessName: c.name, SourceIP: c.ip, Country: c.country,
-		Tool: "(" + action + ")", Outcome: "requested", Args: detail})
-	if err != nil {
-		s.fail(w, "audit "+action, err)
-		return false
-	}
-	fields := map[string]string{"source_ip": c.ip}
-	if detail != "" {
-		fields["detail"] = detail
-	}
-	s.Log.Info("panel action", "action", action, "source_ip", c.ip)
-	s.Alerts.Send(r.Context(), action, fields)
-	return true
-}
-
-func (s *server) removeBan(w http.ResponseWriter, r *http.Request) {
-	addr := security.Sanitize(r.PostFormValue("addr"))
-	if !s.sensitive(w, r, "ip_unbanned", addr) {
-		return
-	}
-	if err := s.Bans.Remove(r.Context(), addr); err != nil {
-		s.fail(w, "remove ban", err)
-		return
-	}
-	http.Redirect(w, r, "/audit", http.StatusSeeOther)
-}
-
-func (s *server) clearLockout(w http.ResponseWriter, r *http.Request) {
-	if !s.sensitive(w, r, "lockout_cleared", "") {
-		return
-	}
-	s.Lockout.Clear()
-	http.Redirect(w, r, "/", http.StatusSeeOther)
-}
-
-var funcs = template.FuncMap{
-	"commas": commas,
-	"utc": func(t time.Time) string {
-		if t.IsZero() {
-			return "never"
-		}
-		return t.UTC().Format("2006-01-02 15:04") + " UTC"
-	},
-}
-
-func commas(n int64) string {
-	s := strconv.FormatInt(n, 10)
-	for i := len(s) - 3; i > 0 && s[i-1] != '-'; i -= 3 {
-		s = s[:i] + "," + s[i:]
-	}
-	return s
-}
-
 // randomState is 32 random bytes, base64url (SEC-05).
-func randomState() string { return base64.RawURLEncoding.EncodeToString(randomBytes()) }
-
-func randomToken() string { return hex.EncodeToString(randomBytes()) }
-
-func randomBytes() []byte {
+func randomState() string {
 	b := make([]byte, 32)
 	_, _ = rand.Read(b) // never fails; crypto/rand aborts the program instead
-	return b
+	return base64.RawURLEncoding.EncodeToString(b)
 }

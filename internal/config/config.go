@@ -32,9 +32,8 @@ type Config struct {
 	SecretKey                                         [32]byte
 	PanelListenAddr, PanelHost, MCPListenAddr         string
 	CFAccessTeamDomain, CFAccessAUD, CFAccessClientID string
-	CFAccessPanelAUD, PanelEmail                      string // the panel's Access application and its only user
 	DiscordClientID, DiscordClientSecret              string
-	DiscordOwnerID                                    string // the only Discord user the panel lets in
+	DiscordOwnerID                                    string // the admin
 	LocalPanelURL                                     string // of the local door; "" = there is none
 	PublicMCPURL                                      string // shown on the Connect page only
 	AlertDiscordWebhook                               string
@@ -70,8 +69,6 @@ func Load(getenv func(string) string) (Config, error) {
 		CFAccessTeamDomain:  required("CF_ACCESS_TEAM_DOMAIN"),
 		CFAccessAUD:         required("CF_ACCESS_AUD"),
 		CFAccessClientID:    required("CF_ACCESS_CLIENT_ID"),
-		CFAccessPanelAUD:    required("CF_ACCESS_PANEL_AUD"),
-		PanelEmail:          required("PANEL_EMAIL"),
 		DiscordClientID:     required("DISCORD_CLIENT_ID"),
 		DiscordClientSecret: required("DISCORD_CLIENT_SECRET"),
 		DiscordOwnerID:      required("DISCORD_OWNER_ID"),
@@ -93,12 +90,6 @@ func Load(getenv func(string) string) (Config, error) {
 
 	if c.PanelListenAddr == c.MCPListenAddr && !strings.HasSuffix(c.PanelListenAddr, ":0") {
 		fail("PANEL_LISTEN_ADDR and MCP_LISTEN_ADDR must differ")
-	}
-	if c.CFAccessAUD != "" && c.CFAccessAUD == c.CFAccessPanelAUD {
-		fail("CF_ACCESS_AUD and CF_ACCESS_PANEL_AUD must belong to two Access applications")
-	}
-	if c.PanelEmail != "" && !strings.Contains(c.PanelEmail, "@") {
-		fail("PANEL_EMAIL is not an email address")
 	}
 	if c.DiscordOwnerID != "" {
 		if _, err := strconv.ParseUint(c.DiscordOwnerID, 10, 64); err != nil {

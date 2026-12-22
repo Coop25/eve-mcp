@@ -1,55 +1,55 @@
 package web
 
 import (
-	"context"
 	"net/http"
 
+	"github.com/Coop25/eve-mcp/internal/accounts"
 	"github.com/Coop25/eve-mcp/internal/store"
 )
-
-// MCPTokenKey is the setting holding the MCP bearer token.
-const MCPTokenKey = "mcp_token"
-
-// EnsureMCPToken returns the MCP bearer token, creating it on first use.
-func EnsureMCPToken(ctx context.Context, st *store.Store) (string, error) {
-	if _, err := st.AddSetting(ctx, MCPTokenKey, randomToken()); err != nil {
-		return "", err
-	}
-	token, _, err := st.GetSetting(ctx, MCPTokenKey)
-	return token, err
-}
 
 type connectData struct {
 	Local     bool
 	PublicURL string
-	Token     string // only on a reveal
+	HasToken  bool
+	Token     string // only in answer to making it
 }
 
-func (s *server) connect(w http.ResponseWriter, _ *http.Request) { s.renderConnect(w, "") }
-
-func (s *server) renderConnect(w http.ResponseWriter, token string) {
-	s.render(w, "connect", "Connect", connectData{Local: s.Local, PublicURL: s.PublicMCPURL, Token: token})
+func (s *userPages) connect(w http.ResponseWriter, r *http.Request, _ *accounts.Space) {
+	s.render(w, r, "connect", "Connect", connectData{Local: s.local, PublicURL: s.mcpURL, HasToken: who(r).TokenHash != nil})
 }
 
-func (s *server) reveal(w http.ResponseWriter, r *http.Request) {
-	if !s.sensitive(w, r, "token_revealed", "") {
+// newToken replaces the user's MCP token and shows it, this once.
+func (s *userPages) newToken(w http.ResponseWriter, r *http.Request, sp *accounts.Space) {
+	if !s.sensitive(w, r, "token_created", "") {
 		return
 	}
-	token, err := EnsureMCPToken(r.Context(), s.Store)
+	token, err := sp.NewToken(r.Context())
 	if err != nil {
-		s.fail(w, "read MCP token", err)
+		s.fail(w, "make MCP token", err)
 		return
 	}
-	s.renderConnect(w, token)
+	s.render(w, r, "connect", "Connect", connectData{Local: s.local, PublicURL: s.mcpURL, HasToken: true, Token: token})
 }
 
-func (s *server) rotate(w http.ResponseWriter, r *http.Request) {
-	if !s.sensitive(w, r, "token_rotated", "") {
+// activity lists the user's own MCP calls.
+func (s *userPages) activity(w http.ResponseWriter, r *http.Request, sp *accounts.Space) {
+	rows, err := sp.Activity(r.Context(), auditRows)
+	if err != nil {
+		s.fail(w, "read activity", err)
 		return
 	}
-	if err := s.Store.SetSetting(r.Context(), MCPTokenKey, randomToken()); err != nil {
-		s.fail(w, "rotate MCP token", err)
+	s.render(w, r, "activity", "Activity", struct{ Rows []store.AuditEntry }{rows})
+}
+
+// clearLockout reopens MCP for the user, and for everybody when it is the
+// admin who asks.
+func (s *userPages) clearLockout(w http.ResponseWriter, r *http.Request, sp *accounts.Space) {
+	if !s.sensitive(w, r, "lockout_cleared", "") {
 		return
 	}
-	http.Redirect(w, r, "/connect", http.StatusSeeOther)
+	s.userLockouts.Clear(sp.UserID())
+	if who(r).Admin {
+		s.lockout.Clear()
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
 }

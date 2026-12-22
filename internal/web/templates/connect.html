@@ -1,24 +1,24 @@
 {{define "content"}}
-<p>Endpoint: <code>{{.PublicURL}}</code>. It needs the bearer token and the Cloudflare Access service token.</p>
+<p>Endpoint: <code>{{.PublicURL}}</code>. It needs your MCP token and your Cloudflare Access service token, and serves only your characters.</p>
 
-<h2>Bearer token</h2>
+<h2>MCP token</h2>
 {{if .Token}}
 <p><code class="token">{{.Token}}</code></p>
-<p class="hint">Store it in the environment variable <code>EVE_MCP_TOKEN</code>. Leave this page to hide it.</p>
+<p class="hint">Store it in the environment variable <code>EVE_MCP_TOKEN</code> now: it is shown only this once.</p>
 {{else if .Local}}
-<p class="hint">The token can only be revealed at the panel's normal address.</p>
+<p class="hint">A token can only be made at the panel's normal address.</p>
 {{else}}
-<form method="post" action="/connect/reveal"><button>Reveal token</button></form>
+<p>{{if .HasToken}}You have a token. It cannot be shown again; if you lost it, make a new one.{{else}}You have no token yet.{{end}}</p>
+<form method="post" action="/connect/token"><button{{if .HasToken}} class="danger"{{end}}>New token</button>
+{{if .HasToken}}<p class="hint">The old token stops working on the next request. Update every client before using it again: five calls with the old token ban your address.</p>{{end}}</form>
 {{end}}
-<form method="post" action="/connect/rotate"><button class="danger">Rotate token</button>
-<p class="hint">The old token stops working on the next request.</p></form>
 
 <h2>Environment variables</h2>
 <p>Set these for your user on the desktop. The snippets below refer to them by name, so no secret ends up in a config file.</p>
 <ul>
-<li><code>EVE_MCP_TOKEN</code>: the bearer token above</li>
-<li><code>EVE_CF_ID</code>: Cloudflare Access service token client ID</li>
-<li><code>EVE_CF_SECRET</code>: Cloudflare Access service token client secret</li>
+<li><code>EVE_MCP_TOKEN</code>: the MCP token above</li>
+<li><code>EVE_CF_ID</code>: Cloudflare Access service token client ID, from the admin</li>
+<li><code>EVE_CF_SECRET</code>: Cloudflare Access service token client secret, from the admin</li>
 </ul>
 
 <h2>Claude Code</h2>

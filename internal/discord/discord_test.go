@@ -2,6 +2,7 @@ package discord
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -42,20 +43,31 @@ func TestAuthorizeURL(t *testing.T) {
 	}
 }
 
-func TestUserID(t *testing.T) {
+func TestIdentify(t *testing.T) {
 	const token = `{"access_token":"at-seed","token_type":"Bearer","scope":"identify"}`
-	if id, err := fake(t, 200, token, `{"id":"80351110224678912","username":"x"}`).UserID(context.Background(), "the-code", redirect); err != nil || id != "80351110224678912" {
-		t.Errorf("%q %v", id, err)
-	}
-	for name, c := range map[string]*Client{
-		"refused":  fake(t, 400, `{"error":"invalid_grant","code":"the-code"}`, ""),
-		"no token": fake(t, 200, `{}`, ""),
-		"no id":    fake(t, 200, token, `{"message":"at-seed"}`),
-		"bad id":   fake(t, 200, token, `{"id":"<b>"}`),
+	for user, want := range map[string]User{
+		`{"id":"80351110224678912","username":"x","mfa_enabled":true}`:  {"80351110224678912", true},
+		`{"id":"80351110224678912","username":"x","mfa_enabled":false}`: {"80351110224678912", false},
+		`{"id":"80351110224678912","username":"x"}`:                     {"80351110224678912", false}, // not known to be on
 	} {
-		id, err := c.UserID(context.Background(), "the-code", redirect)
-		if err == nil || id != "" {
-			t.Errorf("%s: %q", name, id)
+		if got, err := fake(t, 200, token, user).Identify(context.Background(), "the-code", redirect); err != nil || got != want {
+			t.Errorf("%s: %+v %v", user, got, err)
+		}
+	}
+	for name, c := range map[string]struct {
+		*Client
+		rejected bool
+	}{
+		"refused":      {fake(t, 400, `{"error":"invalid_grant","code":"the-code"}`, ""), true},
+		"wrong secret": {fake(t, 401, `{"error":"invalid_client"}`, ""), false}, // our fault, not the visitor's
+		"outage":       {fake(t, 503, ``, ""), false},
+		"no token":     {fake(t, 200, `{}`, ""), false},
+		"no id":        {fake(t, 200, token, `{"message":"at-seed"}`), false},
+		"bad id":       {fake(t, 200, token, `{"id":"<b>"}`), false},
+	} {
+		got, err := c.Identify(context.Background(), "the-code", redirect)
+		if err == nil || got != (User{}) || errors.Is(err, ErrRejected) != c.rejected {
+			t.Errorf("%s: %+v %v", name, got, err)
 		} else if strings.Contains(err.Error(), "the-code") || strings.Contains(err.Error(), "at-seed") {
 			t.Errorf("%s: error repeats a credential: %v", name, err)
 		}

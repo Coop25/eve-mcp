@@ -19,3 +19,8 @@ th, td { text-align: left; padding: .2rem .9rem .2rem 0; border-bottom: 1px soli
 pre { padding: .75rem; border: 1px solid var(--line); white-space: pre-wrap; overflow-wrap: anywhere; }
 .hint { opacity: .75; font-size: .9rem; }
 .danger { color: var(--danger); }
+.fields { display: grid; gap: .5rem; max-width: 26rem; padding: .5rem 0; }
+.fields label { display: grid; gap: .15rem; }
+.fields button { justify-self: start; }
+.notice { display: flex; gap: 1rem; align-items: center; padding: .75rem 0; }
+.problem { padding: .5rem .75rem; border-left: 3px solid var(--danger); }

@@ -15,8 +15,6 @@ func validEnv() map[string]string {
 		"CF_ACCESS_TEAM_DOMAIN": "team.cloudflareaccess.com",
 		"CF_ACCESS_AUD":         "aud",
 		"CF_ACCESS_CLIENT_ID":   "client.access",
-		"CF_ACCESS_PANEL_AUD":   "panel-aud",
-		"PANEL_EMAIL":           "me@example.com",
 		"DISCORD_CLIENT_ID":     "1",
 		"DISCORD_CLIENT_SECRET": "ds",
 		"DISCORD_OWNER_ID":      "80351110224678912",
@@ -134,17 +132,6 @@ func TestPanelOrigin(t *testing.T) {
 		if got := (Config{EVECallbackURL: callback}).PanelOrigin(); got != want {
 			t.Errorf("%s: %q, want %q", callback, got, want)
 		}
-	}
-}
-
-// With one Access application for both, the MCP service token would be good
-// for the panel's application too.
-func TestLoad_PanelHasItsOwnAccessApplication(t *testing.T) {
-	if _, err := load("CF_ACCESS_PANEL_AUD", "aud"); err == nil {
-		t.Error("one AUD for both accepted")
-	}
-	if _, err := load("PANEL_EMAIL", "everyone"); err == nil {
-		t.Error("PANEL_EMAIL without an address accepted")
 	}
 }
 
