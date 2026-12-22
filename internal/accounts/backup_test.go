@@ -544,6 +544,13 @@ func TestWriter(t *testing.T) {
 	}
 }
 
+type slow struct{ w io.Writer }
+
+func (s slow) Write(b []byte) (int, error) {
+	time.Sleep(50 * time.Millisecond)
+	return s.w.Write(b)
+}
+
 // The server writes while "eve-mcp backup", another process, copies. Every copy
 // must hold a whole transaction, never half of one.
 func TestBackup_WhileAnotherProcessWrites(t *testing.T) {
@@ -563,31 +570,47 @@ func TestBackup_WhileAnotherProcessWrites(t *testing.T) {
 	go func() { _, _ = io.Copy(&rest, out); close(read) }()
 
 	seen := map[string]bool{}
-	for i := range 25 {
-		b := backup(t, f.Options)
+	whole := func(what string, s interface {
+		GetSetting(context.Context, string) (string, bool, error)
+		Check(context.Context) error
+		Close() error
+	}) {
+		t.Helper()
+		v, _, err := s.GetSetting(ctx, "load")
+		if err = errors.Join(err, s.Check(ctx), s.Close()); err != nil {
+			t.Fatalf("%s is not sound: %v", what, err)
+		}
+		if len(v) != 250_000 || strings.Trim(v, v[:1]) != "" {
+			t.Fatalf("%s holds half a write", what)
+		}
+		seen[v[:1]] = true
+	}
+	open := func(path string) *store.User {
+		t.Helper()
+		u, err := store.OpenUser(path, f.A.ID, secret.Derive(f.Options.Key, "file user "+f.A.ID))
+		must(t, err)
+		return u
+	}
+	for range 5 {
 		o := f.Options
 		o.Dir = t.TempDir()
-		_, err := accounts.Restore(ctx, o, bytes.NewReader(b))
-		if err != nil {
-			t.Fatalf("backup %d is not sound: %v", i, err)
-		}
+		_, err := accounts.Restore(ctx, o, bytes.NewReader(backup(t, f.Options)))
+		must(t, err)
 		dir := filepath.Join(o.Dir, "restore")
 		shared, err := accounts.OpenShared(dir, o.Key)
 		must(t, err)
-		user, err := store.OpenUser(filepath.Join(dir, "users", f.A.ID+".db"), f.A.ID, secret.Derive(o.Key, "file user "+f.A.ID))
+		whole("the shared file", shared)
+		whole("Anna's file", open(filepath.Join(dir, "users", f.A.ID+".db")))
+	}
+	// A backup is too quick for a write to fall into it, except by luck. These
+	// copies are so slow that several would.
+	for range 3 {
+		path := filepath.Join(t.TempDir(), "copy.db")
+		out, err := os.Create(path)
 		must(t, err)
-		for _, s := range []interface {
-			GetSetting(context.Context, string) (string, bool, error)
-		}{shared, user} {
-			v, _, err := s.GetSetting(ctx, "load")
-			must(t, err)
-			if len(v) != 250_000 || strings.Trim(v, v[:1]) != "" {
-				t.Fatalf("backup %d holds half a write", i)
-			}
-			seen[v[:1]] = true
-		}
-		must(t, shared.Close())
-		must(t, user.Close())
+		live := open(userFile(f, f.A))
+		must(t, errors.Join(live.Copy(ctx, slow{out}), live.Close(), out.Close()))
+		whole("a slow copy", open(path))
 	}
 	must(t, in.Close())
 	<-read
