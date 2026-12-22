@@ -1,41 +1,75 @@
 #!/bin/sh
 # Tests backup.sh and restore.sh with a stand-in for docker. Run it in a
-# throwaway container, because restore.sh moves files around as root:
+# throwaway container:
 #   docker run --rm -v "$PWD/scripts:/s:ro" alpine:3.24 sh /s/restore_test.sh
 set -eu
-apk add -q sqlite age
-fail() { echo "FAIL: $1" >&2; exit 1; }
-w=$(mktemp -d); mkdir -p "$w/bin" "$w/data/users" "$w/repo/deploy"; cd "$w/repo"
-touch .env deploy/compose.yml
+apk add -q age
+fail() { echo "FAIL: $1" >&2; [ ! -f "$w/said" ] || cat "$w/said" >&2; exit 1; }
+w=$(mktemp -d); mkdir "$w/bin" "$w/tmp"
 cat > "$w/bin/docker" <<'STUB'
 #!/bin/sh
 echo "$*" >> "$LOG"
-case "$*" in "volume inspect"*) [ -n "$VOLUME" ] || exit 1; echo "$VOLUME";; esac
+case "$*" in
+  "exec $NAME /eve-mcp backup") [ "$BREAK" = empty ] || cat "$DATA"; [ -z "$BREAK" ] || { echo "it broke" >&2; exit 1; } ;;
+  "exec -i $NAME /eve-mcp restore") cat > "$DATA.restored"; [ -z "$BREAK" ] || exit 1; echo "laid ready" ;;
+  "restart -t 45 $NAME") [ -z "$BREAK_RESTART" ] || exit 1 ;;
+  *) echo "unexpected: docker $*" >&2; exit 99 ;;
+esac
 STUB
 chmod +x "$w/bin/docker"
-export PATH="$w/bin:$PATH" LOG="$w/log" VOLUME="$w/data" BACKUP_DIR="$w/backups" EVE_MCP_DATA="$w/data"
-put() { sqlite3 "$w/data/$1" "PRAGMA journal_mode=wal; CREATE TABLE IF NOT EXISTS t(v); DELETE FROM t; INSERT INTO t VALUES('$2')" >/dev/null; }
-get() { sqlite3 "$w/data/$1" "SELECT v FROM t"; }
-put eve-mcp.db shared; put users/a.db anna; put users/b.db bert
-age-keygen -o "$w/key.txt" 2>/dev/null
-BACKUP_AGE_RECIPIENT=$(age-keygen -y "$w/key.txt") sh /s/backup.sh
-b=$(ls "$w"/backups/*.tar.age)
+export PATH="$w/bin:$PATH" TMPDIR="$w/tmp" LOG="$w/log" DATA="$w/data" NAME=eve-mcp-app BREAK='' BREAK_RESTART='' BACKUP_DIR="$w/backups"
+head -c 300000 /dev/urandom > "$DATA"
+age-keygen -o "$w/key.txt" 2>/dev/null; age-keygen -o "$w/other.txt" 2>/dev/null
+BACKUP_AGE_RECIPIENT=$(age-keygen -y "$w/key.txt"); export BACKUP_AGE_RECIPIENT
+run() { s=$1; shift; : > "$LOG"; rm -f "$DATA.restored"; sh "/s/$s" "$@" > "$w/said" 2>&1; }
+says() { grep -q "$1" "$w/said" || fail "does not say: $1"; }
+files() { find "$BACKUP_DIR" -type f | sort; }
 
-put eve-mcp.db newer; put users/a.db newer; put users/c.db cleo; rm "$w/data/users/b.db"
-echo junk > "$w/junk.age"
-sh /s/restore.sh "$w/key.txt" "$w/junk.age" 2>/dev/null && fail "accepted junk"
-[ "$(get eve-mcp.db)" = newer ] || fail "junk changed the data"
-[ ! -e "$LOG" ] || ! grep -q stop "$LOG" || fail "junk stopped the server"
+# A good backup: private, complete, and the old ones go.
+mkdir "$BACKUP_DIR"; chmod 755 "$BACKUP_DIR"
+old="$BACKUP_DIR/eve-mcp-20200101T000000Z.tar.age"; recent="$BACKUP_DIR/eve-mcp-20200102T000000Z.tar.age"
+touch -d '2020-01-01 00:00' "$old" "$BACKUP_DIR/other.txt"; touch "$recent"
+run backup.sh || fail "no backup"
+[ ! -e "$old" ] && [ -e "$recent" ] && [ -e "$BACKUP_DIR/other.txt" ] || fail "deleted the wrong ones: $(files)"
+rm "$recent" "$BACKUP_DIR/other.txt"
+b=$(files); [ -f "$b" ] || fail "not one file: $b"
+says "$b"
+[ "$(stat -c %a "$b")" = 600 ] || fail "others can read it"
+age -d -i "$w/key.txt" "$b" | cmp - "$DATA" || fail "not what the server gave"
 
-(VOLUME='' sh /s/restore.sh "$w/key.txt" "$b" 2>/dev/null) && fail "went on without a volume"
-[ -d /bin ] && [ -d /etc ] || fail "moved the system away"
-[ "$(get eve-mcp.db)" = newer ] || fail "changed the data without a volume"
+# A failed one leaves no file and deletes no old one.
+touch -d '2020-01-01 00:00' "$old"; before=$(files)
+for BREAK in late empty; do run backup.sh && fail "a failed backup counts ($BREAK)"; says "No backup was made"; [ "$(files)" = "$before" ] || fail "left: $(files)"; done
+BREAK=''
+(BACKUP_AGE_RECIPIENT=age1wrong; run backup.sh) && fail "went on without a good key"
+[ "$(files)" = "$before" ] || fail "left: $(files)"
+(unset BACKUP_AGE_RECIPIENT; run backup.sh) && fail "went on without a key"
+[ ! -s "$LOG" ] || fail "asked for a backup without a key"
+rm "$old"
 
-: > "$LOG"
-sh /s/restore.sh "$w/key.txt" "$b"
-[ "$(get eve-mcp.db) $(get users/a.db) $(get users/b.db)" = "shared anna bert" ] || fail "not restored"
-[ ! -e "$w/data/users/c.db" ] || fail "a newer user's file stayed"
-[ "$(stat -c '%u %a' "$w/data/users/a.db")" = "65532 600" ] || fail "owner or mode"
-[ "$(sqlite3 "$w"/backups/before-restore-*/eve-mcp.db 'SELECT v FROM t')" = newer ] || fail "the replaced data is gone"
-grep -v inspect "$LOG" | sed 's/.*compose.yml //' | tr '\n' ',' | grep -q "create app,stop app,run --rm app cut-off,up -d," || fail "order: $(cat "$LOG")"
+# Restore: what was in the backup goes in, then the restart.
+run restore.sh "$w/key.txt" "$b" || fail "no restore"
+cmp "$DATA.restored" "$DATA" || fail "not what was backed up"
+printf '%s\n' "exec -i $NAME /eve-mcp restore" "restart -t 45 $NAME" | cmp - "$LOG" || fail "order: $(cat "$LOG")"
+says "cut off"
+
+# Nothing reaches the server unless the whole file could be decrypted.
+head -c 200000 "$b" > "$w/short.age"; echo junk > "$w/junk.age"
+for f in "$w/short.age" "$w/junk.age" "$w/missing.age"; do run restore.sh "$w/key.txt" "$f" && fail "accepted $f"; [ ! -s "$LOG" ] || fail "$f reached the server"; says "Nothing was changed"; done
+run restore.sh "$w/other.txt" "$b" && fail "accepted the wrong key"
+[ ! -s "$LOG" ] || fail "the wrong key reached the server"
+
+# A backup the server refuses is no reason to restart it.
+BREAK=yes; run restore.sh "$w/key.txt" "$b" && fail "went on after a refusal"
+grep -q restart "$LOG" && fail "restarted after a refusal"
+says "Nothing was changed"
+BREAK=''; BREAK_RESTART=yes; run restore.sh "$w/key.txt" "$b" && fail "a failed restart counts"
+says "lies ready"; BREAK_RESTART=''
+run restore.sh "$b" && fail "accepted one argument"
+
+# Another container name, and nothing decrypted stays behind.
+NAME=other; export EVE_MCP_CONTAINER=other
+run backup.sh || fail "backup under another name"
+run restore.sh "$w/key.txt" "$b" || fail "restore under another name"
+[ -z "$(ls -A "$TMPDIR")" ] || fail "left in the temporary directory: $(ls -A "$TMPDIR")"
 echo PASS
