@@ -77,7 +77,7 @@ Each row names the requirement(s) in `security-requirements.md` that close it.
 | T8 | Prompt injection through player-chosen names | Strings sanitized and length-capped; tool descriptions mark results as data; no tool can send anything anywhere (SEC-21, SEC-22) |
 | T9 | Tokens or secrets in logs | Redacting logger; tests assert no token, code or `Authorization` value ever reaches a log line (SEC-40) |
 | T10 | Data folder, disk or backup stolen | Every private file is encrypted with a key kept outside the data and outside backups; backups encrypted again with `age` (SEC-41, SEC-42, SEC-44) |
-| T11 | `.env` or a token committed to git | `.gitignore`, gitleaks pre-commit hook and CI job, private GitHub repo (SEC-50, SEC-51) |
+| T11 | `.env` or a token committed to git | `.gitignore`, gitleaks pre-commit hook and CI job (SEC-50, SEC-51) |
 | T12 | Malicious dependency or action | `govulncheck` in CI, dependency review where available, actions pinned by SHA, base images pinned by digest, minimal dependencies (SEC-52, SEC-53) |
 | T13 | Container escape or lateral movement | Distroless nonroot image, read-only root fs, all capabilities dropped, `no-new-privileges` (SEC-32) |
 | T14 | CSRF, framing or DNS rebinding against the panel | Host header must equal the panel name; POSTs need a matching Origin; no page can be framed; `/mcp` rejects any request with an `Origin` header (SEC-04, SEC-15, SEC-88) |

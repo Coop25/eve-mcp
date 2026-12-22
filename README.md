@@ -130,16 +130,17 @@ openssl rand -hex 32
 
 ### The image
 
-The finished image, `ghcr.io/coop25/eve-mcp`, comes from the release workflow. **It isn't
-published yet.** Until it is, build it on the server, in a copy of this repository:
+The finished image is `ghcr.io/coop25/eve-mcp`, and the compose file uses it. To decide yourself
+when to update, set `EVE_MCP_IMAGE` in `.env` to a version, such as
+`ghcr.io/coop25/eve-mcp:0.1.0`.
+
+To build it yourself instead, in a copy of this repository on the server:
 
 ```sh
 docker build -t eve-mcp:local .
 ```
 
-and set `EVE_MCP_IMAGE=eve-mcp:local` in `.env`. Once it is published, remove that line, or set
-it to a version such as `ghcr.io/coop25/eve-mcp:0.1.0` to decide yourself when to update. If the
-package on GitHub is private, the server has to be logged in to `ghcr.io` first.
+and set `EVE_MCP_IMAGE=eve-mcp:local` in `.env`.
 
 ### With Arcane
 

@@ -61,10 +61,8 @@ jobs:
       - name: gitleaks over the full history
         run: go run github.com/zricethezav/gitleaks/v8@v8.30.1 git --redact --verbose .
 
-  # On a private repository this action needs GitHub Advanced Security. Set the
-  # repository variable DEPENDENCY_REVIEW to "true" once that is available.
   deps:
-    if: github.event_name == 'pull_request' && vars.DEPENDENCY_REVIEW == 'true'
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

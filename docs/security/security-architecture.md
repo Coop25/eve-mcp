@@ -274,11 +274,11 @@ A second way in for when Cloudflare is down or misconfigured. Off unless
 
 ## 9. Code and supply chain
 
-- Private GitHub repository.
+- The GitHub repository is public, so nothing in it may be secret.
 - `.gitignore` covers `.env*` except `.env.example`, `*.db*`, `*.age`.
 - gitleaks as a pre-commit hook and a CI job; CI fails on any finding.
 - CI on every push: `go vet`, `go test -race ./...`, `govulncheck ./...`,
-  `staticcheck`, dependency review on PRs once that is available. Actions pinned by commit SHA.
+  `staticcheck`, dependency review on PRs. Actions pinned by commit SHA.
 - A version tag builds the image after the same checks and pushes it to
   `ghcr.io/coop25/eve-mcp`, with a record of how it was built (provenance). Only that job may
   write packages.
