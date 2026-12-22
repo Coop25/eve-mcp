@@ -35,7 +35,7 @@ var (
 
 const (
 	sharedVersion = 3
-	refVersion    = 1
+	refVersion    = 2
 	userVersion   = 2
 )
 
@@ -93,13 +93,32 @@ func OpenShared(path string, key []byte) (*Shared, error) {
 	return &Shared{f}, nil
 }
 
-// OpenRef opens the reference data at path, creating it when missing.
+// OpenRef opens the reference data at path, creating it when missing. Another
+// version's is thrown away: it is public, and empty data is loaded again.
 func OpenRef(path string) (*Ref, error) {
-	f, err := openOrCreate(path, nil, refSchema, refVersion)
+	f, err := openFile(path, os.O_RDWR|os.O_CREATE, nil)
+	if err == nil {
+		if err = f.write(context.Background(), remakeRef); err != nil {
+			_ = f.Close()
+		}
+	}
 	if err != nil {
 		return nil, fmt.Errorf("open the item list: %w", err)
 	}
 	return &Ref{f}, nil
+}
+
+func remakeRef(tx *sql.Tx) error {
+	v, err := version(tx)
+	if err != nil || v == refVersion {
+		return err
+	}
+	var drop string
+	if err := tx.QueryRow(`SELECT coalesce(group_concat('DROP TABLE "' || name || '";', ' '), '') FROM sqlite_master
+		WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`).Scan(&drop); err != nil {
+		return err
+	}
+	return create(tx, drop+refSchema, refVersion)
 }
 
 func openOrCreate(path string, key []byte, schema string, want int) (*file, error) {

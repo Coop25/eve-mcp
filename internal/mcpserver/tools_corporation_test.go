@@ -20,8 +20,8 @@ var corporationToolNames = []string{"get_corp_overview", "get_corp_wallets", "se
 const (
 	ourCorp   = 98000001
 	otherCorp = 98000002
-	refinery  = 1_000_000_000_011
-	ore       = 45490
+	corpDrill = 1_000_000_000_011
+	corpOre   = 45490
 )
 
 // corpChar adds a character with corporation data on, whose data of it was
@@ -56,7 +56,7 @@ func (c *caller) corpRecords(id int64, endpoint, kind string, at time.Time, list
 func corpSetup(t *testing.T) *caller {
 	c := rich(t) // for items, places and prices
 	must(t, c.st.DeleteCharacter(ctx, 1))
-	for id, n := range map[int64]store.Name{refinery: {Name: "Perimeter - \u202eDrill", Category: "structure"}, 50: {Name: "Ann\u200ba"}, 51: {Name: "Ben"}, 52: {Name: "Cat"}, ourCorp: {Name: "Corp 1"}} {
+	for id, n := range map[int64]store.Name{corpDrill: {Name: "Perimeter - \u202eDrill", Category: "structure"}, 50: {Name: "Ann\u200ba"}, 51: {Name: "Ben"}, 52: {Name: "Cat"}, ourCorp: {Name: "Corp 1"}} {
 		c.f.names[id] = n
 	}
 	return c
@@ -350,7 +350,7 @@ func TestCorpIndustry(t *testing.T) {
 	c := corpSetup(t)
 	c.corpChar(1, "Zed", ourCorp, t0, "Director")
 	job := func(id int64, status string, start, end time.Duration) store.Record {
-		return corpRecord(id, t0.Add(start), esidata.CorpJob{ID: id, Activity: 1, BlueprintTypeID: ravenBP, ProductTypeID: raven, FacilityID: refinery, InstallerID: 50, Runs: 2, Status: status, Start: t0.Add(start), End: t0.Add(end)})
+		return corpRecord(id, t0.Add(start), esidata.CorpJob{ID: id, Activity: 1, BlueprintTypeID: ravenBP, ProductTypeID: raven, FacilityID: corpDrill, InstallerID: 50, Runs: 2, Status: status, Start: t0.Add(start), End: t0.Add(end)})
 	}
 	c.corpRecords(1, "corp_jobs", "corp_jobs", t0, job(1, "active", -time.Hour, 5*time.Hour), job(2, "active", -3*time.Hour, -time.Hour), job(3, "delivered", -99*time.Hour, -50*time.Hour), job(4, "delivered", -2400*time.Hour, -2300*time.Hour))
 	c.corpDoc(1, "corp_blueprints", []esidata.CorpBlueprint{{ItemID: 1, TypeID: ravenBP, Quantity: -2, ME: 2, Runs: 5}, {ItemID: 2, TypeID: ravenBP, Quantity: -2, ME: 2, Runs: 5}, {ItemID: 3, TypeID: ravenBP, Quantity: -1, ME: 10, TE: 20, Runs: -1}, {ItemID: 4, TypeID: tritanium, Quantity: 3, Runs: -1}}, t0)
@@ -447,17 +447,17 @@ func TestCorpMembers(t *testing.T) {
 func TestCorpMining(t *testing.T) {
 	c := corpSetup(t)
 	c.corpChar(1, "Zed", ourCorp, t0, "Director")
-	must(t, c.ref.ReplaceRefData(ctx, "b2", []store.RefType{{ID: ore, Name: "Zeolites"}, {ID: tritanium, Name: "Tritanium"}}, nil))
-	c.m.averages = map[int32]float64{ore: 10, tritanium: 1}
+	must(t, c.ref.ReplaceRefData(ctx, "b2", []store.RefType{{ID: corpOre, Name: "Zeolites"}, {ID: tritanium, Name: "Tritanium"}}, nil))
+	c.m.averages = map[int32]float64{corpOre: 10, tritanium: 1}
 	x := func(hours int) esidata.CorpExtraction {
-		return esidata.CorpExtraction{StructureID: refinery, Moon: fmt.Sprintf("Moon\u200b %d", hours), Arrives: t0.Add(time.Duration(hours) * time.Hour), Decays: t0.Add(time.Duration(hours+3) * time.Hour)}
+		return esidata.CorpExtraction{StructureID: corpDrill, Moon: fmt.Sprintf("Moon\u200b %d", hours), Arrives: t0.Add(time.Duration(hours) * time.Hour), Decays: t0.Add(time.Duration(hours+3) * time.Hour)}
 	}
 	c.corpDoc(1, "corp_extractions", []esidata.CorpExtraction{x(50), x(-1), x(-9)}, t0)
 	m := func(id int64, age int, who, corp int64, typeID int32, n int64) store.Record {
 		at := t0.AddDate(0, 0, -age)
-		return corpRecord(id, at, esidata.CorpMined{ObserverID: refinery, CharacterID: who, CorporationID: corp, Day: at.Format(time.DateOnly), TypeID: typeID, Quantity: n})
+		return corpRecord(id, at, esidata.CorpMined{ObserverID: corpDrill, CharacterID: who, CorporationID: corp, Day: at.Format(time.DateOnly), TypeID: typeID, Quantity: n})
 	}
-	c.corpRecords(1, "corp_mining", "corp_mining", t0, m(1, 1, 50, ourCorp, ore, 100), m(2, 2, 50, ourCorp, tritanium, 50), m(3, 2, 51, otherCorp, ore, 200), m(4, 90, 50, ourCorp, ore, 1000))
+	c.corpRecords(1, "corp_mining", "corp_mining", t0, m(1, 1, 50, ourCorp, corpOre, 100), m(2, 2, 50, ourCorp, tritanium, 50), m(3, 2, 51, otherCorp, corpOre, 200), m(4, 90, 50, ourCorp, corpOre, 1000))
 	c.f.names[otherCorp] = store.Name{Name: "Guests"}
 	out := c.ok("get_corp_mining", nil)
 	clean(t, out)

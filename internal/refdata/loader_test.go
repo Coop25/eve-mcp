@@ -18,11 +18,17 @@ import (
 var files = map[string]string{
 	"meta.json":   `{"build_time":"2026-12-20T00:00:00Z","sde":{"version":3142455}}`,
 	"groups.json": `{"832":{"group_id":832,"category_id":6,"name":{"en":"Logistics","de":"L"}},"257":{"group_id":257,"category_id":16,"name":{"en":"Spaceship Command"}}}`,
-	"types.json": `{"11987":{"type_id":11987,"name":{"en":"Guardian"},"group_id":832,"category_id":6,"published":true,"required_skills":{"3335":5,"12096":1},"mass":1.5},
-		"3335":{"type_id":3335,"name":{"en":"Amarr Cruiser"},"group_id":257,"category_id":16,"published":true},
+	"types.json": `{"11987":{"type_id":11987,"name":{"en":"Guardian"},"group_id":832,"category_id":6,"published":true,"required_skills":{"3335":5,"12096":1},"mass":1.5,"volume":115000,"packaged_volume":10000,"capacity":465},
+		"3335":{"type_id":3335,"name":{"en":"Amarr Cruiser"},"group_id":257,"category_id":16,"published":true,"dogma_attributes":{"180":{"attribute_id":180,"value":167},"1982":{"attribute_id":1982,"value":-1}}},
 		"9":{"type_id":9,"name":{"de":"Namenlos"},"group_id":257,"category_id":16}}`,
 	"skills.json":  `{"3335":{"type_id":3335,"primary_dogma_attribute_id":167,"secondary_dogma_attribute_id":168,"training_time_multiplier":5}}`,
 	"regions.json": `{"1":{}}`,
+	"blueprints.json": `{"11988":{"blueprint_type_id":11988,"max_production_limit":10,"activities":{"copying":{"time":4800},
+		"manufacturing":{"time":120000,"materials":{"11399":{"type_id":11399,"quantity":150}},"products":{"11987":{"type_id":11987,"quantity":1}},"required_skills":{"3380":5}}}},
+		"683":{"blueprint_type_id":683,"max_production_limit":15,"activities":{"invention":{"time":5,"materials":{"20416":{"type_id":20416,"quantity":2}},"products":{"11988":{"type_id":11988,"quantity":1,"probability":0.3}}}}}}`,
+	"schematics.json":    `{"65":{"schematic_id":65,"cycle_time":3600,"name":{"en":"Superconductors"},"materials":{"2389":{"type_id":2389,"quantity":40}},"products":{"9838":{"type_id":9838,"quantity":5}}}}`,
+	"solar_systems.json": `{"30000142":{"solar_system_id":30000142,"name":{"en":"Jita"},"security_status":0.945913}}`,
+	"planets.json":       `{"40009082":{"planet_id":40009082,"solar_system_id":30000142,"celestial_index":4,"type_id":11}}`,
 }
 
 func archive(t *testing.T, files map[string]string) []byte {
@@ -81,11 +87,11 @@ func TestLoad_ParsesTypesSkillsGroups(t *testing.T) {
 		t.Fatalf("%v %v", loaded, err)
 	}
 	g, ok, err := st.TypeByName(ctx, "guardian")
-	if err != nil || !ok || g.ID != 11987 || g.CategoryID != 6 || !g.Published || !maps.Equal(g.RequiredSkills, map[int32]int{3335: 5, 12096: 1}) {
+	if err != nil || !ok || g.ID != 11987 || g.CategoryID != 6 || !g.Published || g.Volume != 115000 || g.PackagedVolume != 10000 || g.Capacity != 465 || !maps.Equal(g.RequiredSkills, map[int32]int{3335: 5, 12096: 1}) {
 		t.Errorf("%+v %v %v", g, ok, err)
 	}
 	skills, _ := st.RefSkills(ctx)
-	if skills[3335] != (store.RefSkill{ID: 3335, PrimaryAttr: 167, SecondaryAttr: 168, Rank: 5}) {
+	if skills[3335] != (store.RefSkill{ID: 3335, PrimaryAttr: 167, SecondaryAttr: 168, Rank: 5, JobTimeBonus: -1}) {
 		t.Errorf("skills %v", skills)
 	}
 	groups, _ := st.GroupNameOfSkills(ctx)
@@ -97,6 +103,19 @@ func TestLoad_ParsesTypesSkillsGroups(t *testing.T) {
 	}
 	if _, ok, _ := st.TypeByID(ctx, 9); ok {
 		t.Error("type without an English name kept")
+	}
+	made, err := st.MadeBy(ctx, []int32{11987})
+	if b := made[11987]; err != nil || b.ID != 11988 || b.Activity != store.Manufacturing || b.Seconds != 120000 || b.MaxRuns != 10 || b.Materials[11399] != 150 || b.Skills[3380] != 5 || !b.Invented {
+		t.Errorf("blueprint %+v %v", b, err)
+	}
+	if c, err := st.Schematics(ctx); err != nil || c[65].Seconds != 3600 || c[65].Inputs[2389] != 40 || c[65].Outputs[9838] != 5 {
+		t.Errorf("schematics %v %v", c, err)
+	}
+	if y, ok, err := st.SystemByName(ctx, "jita"); err != nil || !ok || y.ID != 30000142 || y.Security != 0.945913 {
+		t.Errorf("system %v %v %v", y, ok, err)
+	}
+	if n, err := st.PlanetNames(ctx, []int64{40009082}); err != nil || n[40009082] != "Jita IV" {
+		t.Errorf("planets %v %v", n, err)
 	}
 }
 
@@ -124,7 +143,7 @@ func TestLoad_HTTPError(t *testing.T) {
 	}
 	next := maps.Clone(files)
 	next["meta.json"] = `{"build_time":"later"}`
-	delete(next, "skills.json")
+	delete(next, "planets.json")
 	empty := maps.Clone(files)
 	empty["meta.json"], empty["types.json"] = `{"build_time":"later"}`, `{}`
 	for name, c := range map[string]struct {
