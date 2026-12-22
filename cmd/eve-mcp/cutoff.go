@@ -11,8 +11,8 @@ import (
 )
 
 // cutOff is the command behind "Cut off everyone" for when the panel is out of
-// reach, and after restoring a backup. The running server acts on it at once,
-// one that is not running when it starts.
+// reach. The running server acts on it at once, one that is not running when it
+// starts.
 func cutOff(args []string, getenv func(string) string, out io.Writer) error {
 	if len(args) > 0 {
 		return errors.New("usage: eve-mcp cut-off")

@@ -45,12 +45,17 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if len(os.Args) > 1 {
-		err := errors.New("usage: eve-mcp [local-access [off] | cut-off]")
+		stop() // a command simply ends on Ctrl+C
+		err := errors.New("usage: eve-mcp [local-access [off] | cut-off | backup | restore]")
 		switch os.Args[1] {
 		case "local-access":
 			err = localAccess(os.Args[2:], os.Getenv, os.Stdout)
 		case "cut-off":
 			err = cutOff(os.Args[2:], os.Getenv, os.Stdout)
+		case "backup":
+			err = backup(context.Background(), os.Args[2:], os.Getenv, os.Stdout)
+		case "restore":
+			err = restore(context.Background(), os.Args[2:], os.Getenv, os.Stdin, os.Stdout)
 		}
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "eve-mcp:", err)
