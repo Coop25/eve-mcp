@@ -8,12 +8,22 @@ repo copy of its decisions as of 2026-12-22; the doc wins where they differ).
 A self-hosted server on the home server that keeps read-only ESI data for all of my
 EVE characters current and exposes it to Claude Code and Codex as one MCP server. A
 small admin panel, reachable only from my desktop's IP, is where I sign characters in
-and copy the MCP connection details. LAN only: no public endpoint, no Discord login.
-3 characters today, maybe 1–2 more later.
+and copy the MCP connection details. The MCP endpoint is public through Cloudflare
+(Tunnel + Access); the admin panel is LAN-only. Hard requirement: none of the data
+leaks. 3 characters today, maybe 1–2 more later. Domain: the same one eve-threat-server
+uses (panel `eve.<domain>`, LAN-only DNS; MCP `eve-mcp.<domain>`, via the tunnel).
+
+**Security documents win over this file on any conflict:** `docs/security/threat-model.md`,
+`docs/security/security-architecture.md`, `docs/security/security-requirements.md`.
 
 ## Access and security
 
-1. LAN only; the desktop has a UniFi DHCP reservation.
+Summary only; see `docs/security/`. Two loopback listeners: the panel (behind LAN-only
+Caddy, IP-allowlisted, plus a full-tool-set `/mcp`) and the public MCP listener (behind
+cloudflared + Cloudflare Access service-token auth; the app re-verifies the Access JWT
+and a bearer token; public tool set only, no live location by default).
+
+1. Panel: LAN only; the desktop has a UniFi DHCP reservation.
 2. App IP allowlist: every request is checked against `ALLOWED_IPS` (comma-separated)
    and gets a bare 403 otherwise. The check uses the TCP peer address;
    `X-Forwarded-For` is believed only when the peer is in `TRUSTED_PROXY`.
@@ -78,7 +88,9 @@ Go, official MCP Go SDK (`github.com/modelcontextprotocol/go-sdk`) over Streamab
 at `/mcp`, SQLite, Caddy, image `ghcr.io/coop25/eve-mcp`. ESI client copied from
 eve-threat-server `internal/esi`. Env: `EVE_CLIENT_ID`, `EVE_CLIENT_SECRET`,
 `EVE_CALLBACK_URL`, `EVE_MCP_SECRET_KEY`, `ALLOWED_IPS`, `TRUSTED_PROXY`,
-`LISTEN_ADDR`, `DATA_DIR`.
+`PANEL_LISTEN_ADDR`, `PANEL_HOST`, `MCP_LISTEN_ADDR`, `PUBLIC_MCP_URL`,
+`CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`, `CF_ACCESS_CLIENT_ID`, `ALERT_DISCORD_WEBHOOK`,
+`DATA_DIR`, `REFDATA_URL`.
 
 ## Milestones
 
