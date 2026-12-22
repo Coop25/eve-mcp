@@ -1,0 +1,9 @@
+# Secrets and data must never be committed (SEC-50).
+.env*
+!.env.example
+*.db*
+*.age
+
+/eve-mcp
+*.exe
+/.superpowers/
