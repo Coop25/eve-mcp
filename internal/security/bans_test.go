@@ -13,13 +13,13 @@ import (
 
 type bansFixture struct {
 	*Bans
-	st  *store.Store
+	st  *store.Shared
 	h   *webhook
 	now time.Time
 }
 
 func newBans(t *testing.T) *bansFixture {
-	st, err := store.Open(filepath.Join(t.TempDir(), "t.db"))
+	st, err := store.OpenShared(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -56,7 +56,7 @@ const (
 // Bans refuses addresses for good (SEC-17, SEC-18). Only the panel lifts a
 // ban, so the panel lets its owner in from a banned address.
 type Bans struct {
-	st     *store.Store
+	st     *store.Shared
 	alerts *Alerter
 	now    func() time.Time
 
@@ -65,7 +65,7 @@ type Bans struct {
 }
 
 // NewBans builds a Bans.
-func NewBans(st *store.Store, alerts *Alerter, now func() time.Time) *Bans {
+func NewBans(st *store.Shared, alerts *Alerter, now func() time.Time) *Bans {
 	return &Bans{st: st, alerts: alerts, now: now, failures: map[string][]time.Time{}}
 }
 

@@ -10,7 +10,7 @@ import (
 )
 
 func newAudit(t *testing.T) *Audit {
-	st, err := store.Open(filepath.Join(t.TempDir(), "t.db"))
+	st, err := store.OpenShared(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

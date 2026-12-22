@@ -25,12 +25,12 @@ type AuditEntry = store.AuditEntry
 
 // Audit records every MCP call and sensitive panel action (SEC-16).
 type Audit struct {
-	st  *store.Store
+	st  *store.Shared
 	now func() time.Time
 }
 
 // NewAudit builds an Audit.
-func NewAudit(st *store.Store) *Audit {
+func NewAudit(st *store.Shared) *Audit {
 	return &Audit{st: st, now: time.Now}
 }
 
