@@ -46,9 +46,7 @@ func TestAuthorizeURL(t *testing.T) {
 func TestIdentify(t *testing.T) {
 	const token = `{"access_token":"at-seed","token_type":"Bearer","scope":"identify"}`
 	for user, want := range map[string]User{
-		`{"id":"80351110224678912","username":"x","mfa_enabled":true}`:  {"80351110224678912", true},
-		`{"id":"80351110224678912","username":"x","mfa_enabled":false}`: {"80351110224678912", false},
-		`{"id":"80351110224678912","username":"x"}`:                     {"80351110224678912", false}, // not known to be on
+		`{"id":"80351110224678912","username":"x","mfa_enabled":false}`: {"80351110224678912"},
 	} {
 		if got, err := fake(t, 200, token, user).Identify(context.Background(), "the-code", redirect); err != nil || got != want {
 			t.Errorf("%s: %+v %v", user, got, err)

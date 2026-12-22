@@ -3,13 +3,10 @@ package mcpserver
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -20,24 +17,22 @@ import (
 
 	"github.com/Coop25/eve-mcp/internal/accounts"
 	"github.com/Coop25/eve-mcp/internal/accounts/accountstest"
+	"github.com/Coop25/eve-mcp/internal/oauth"
 	"github.com/Coop25/eve-mcp/internal/security"
 	"github.com/Coop25/eve-mcp/internal/store"
-	"github.com/Coop25/eve-mcp/internal/testjwt"
 )
 
 type endpoint struct {
-	t       *testing.T
-	users   *accountstest.Fixture
-	st      *store.User // of Anna, who sends the requests
-	dbPath  string
-	h       http.Handler
-	iss     *testjwt.Issuer
-	lockout *security.Lockout
-	audit   *security.Audit
-	logs    *bytes.Buffer
-	now     time.Time
-	token   string
-	sec     Security
+	t     *testing.T
+	users *accountstest.Fixture
+	st    *store.User // of Anna, who sends the requests
+	h     http.Handler
+	ref   *store.Ref
+	audit *security.Audit
+	logs  *bytes.Buffer
+	now   time.Time
+	token string
+	sec   Security
 
 	hook   *httptest.Server
 	alerts *security.Alerter
@@ -53,20 +48,15 @@ func (e *endpoint) alerted(kind string) []string {
 	return slices.DeleteFunc(slices.Clone(e.posts), func(p string) bool { return !strings.Contains(p, kind) })
 }
 
-type toIssuer string
-
-func (u toIssuer) RoundTrip(r *http.Request) (*http.Response, error) {
-	t, _ := url.Parse(string(u))
-	r = r.Clone(r.Context())
-	r.URL.Scheme, r.URL.Host = t.Scheme, t.Host
-	return http.DefaultTransport.RoundTrip(r)
-}
-
 func newEndpoint(t *testing.T, extra ...tool) *endpoint {
 	e := &endpoint{t: t, users: accountstest.New(t), logs: &bytes.Buffer{}, now: t0}
-	e.st, e.dbPath, e.token = e.users.Of(e.users.A).Store, accounts.SharedPath(e.users.Options.Dir), e.users.Token(e.users.A)
+	e.st, e.token = e.users.Of(e.users.A).Store, e.users.Token(e.users.A)
 	now := func() time.Time { return e.now }
-	seedRef(t, e.users.Shared())
+	ref, err := accounts.OpenRef(e.users.Options.Dir)
+	must(t, err)
+	t.Cleanup(func() { _ = ref.Close() })
+	e.ref = ref
+	seedRef(t, ref)
 	seedChar(t, e.st, 1, "Zed")
 	log := security.NewLogger(e.logs, 0)
 	e.hook = httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
@@ -76,15 +66,11 @@ func newEndpoint(t *testing.T, extra ...tool) *endpoint {
 		e.posts = append(e.posts, string(b))
 	}))
 	t.Cleanup(e.hook.Close)
-	e.iss = testjwt.New(t, "cf")
 	e.audit = security.NewAudit(e.users.Shared())
-	e.lockout = security.NewLockout(now, nil)
 	e.alerts = security.NewAlerter(e.hook.URL, nil, log)
-	e.sec = Security{
-		Access: security.NewAccessVerifier("team.cloudflareaccess.com", "aud", &http.Client{Transport: toIssuer(e.iss.Srv.URL)}, now),
-		Users:  e.users.Registry, UserLockouts: security.NewUserLockouts(now, nil),
-		Lockout: e.lockout, Bans: security.NewBans(e.users.Shared(), e.alerts, now), Alerts: e.alerts, Audit: e.audit, Log: log, Now: now,
-	}
+	res, err := oauth.NewResource("https://eve-mcp.example/mcp", "https://eve.example")
+	must(t, err)
+	e.sec = Security{Users: e.users.Registry, Resource: res, Bans: security.NewBans(e.users.Shared(), e.alerts, now), Audit: e.audit, Log: log, Now: now}
 	e.serve(&fakeFresher{}, func(*accounts.Space) []tool { return extra })
 	return e
 }
@@ -92,17 +78,11 @@ func newEndpoint(t *testing.T, extra ...tool) *endpoint {
 // serve sets the handler up with extra tools beside the real ones.
 func (e *endpoint) serve(f refresher, extra func(*accounts.Space) []tool) *handler {
 	h := newHandler(func(sp *accounts.Space) []tool {
-		d := &deps{st: sp.Store, ref: e.users.Shared(), fresh: f, now: e.sec.Now, log: e.sec.Log}
+		d := &deps{st: sp.Store, ref: e.ref, fresh: f, now: e.sec.Now, log: e.sec.Log}
 		return append(d.tools(), extra(sp)...)
 	}, e.sec)
 	e.h = PublicMux(h, e.sec)
 	return h
-}
-
-func (e *endpoint) jwt() string { return e.jwtOf(e.users.A.ClientID) }
-
-func (e *endpoint) jwtOf(clientID string) string {
-	return e.iss.Token(map[string]any{"aud": []string{"aud"}, "iss": "https://team.cloudflareaccess.com", "exp": e.now.Add(time.Minute).Unix(), "common_name": clientID})
 }
 
 func rpc(method string, params any) string {
@@ -122,7 +102,6 @@ func (e *endpoint) request(body string, edit ...func(*http.Request)) *httptest.R
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("Accept", "application/json, text/event-stream")
 	r.Header.Set("Authorization", "Bearer "+e.token)
-	r.Header.Set("Cf-Access-Jwt-Assertion", e.jwt())
 	r.Header.Set("Cf-Connecting-Ip", "203.0.113.9")
 	r.Header.Set("Cf-Ipcountry", "US")
 	for _, f := range edit {
@@ -149,52 +128,6 @@ func (e *endpoint) auditRows() []security.AuditEntry {
 	return rows
 }
 
-func TestHandler_RequiresBearer(t *testing.T) {
-	e := newEndpoint(t)
-	for name, v := range map[string]string{"none": "", "wrong": "Bearer " + strings.Repeat("0", 64), "bare token": e.token, "basic": "Basic " + e.token} {
-		w := e.request(listCall, header("Authorization", v))
-		if w.Code != 401 || w.Header().Get("WWW-Authenticate") != "Bearer" || strings.Contains(w.Body.String(), "Zed") {
-			t.Errorf("%s: %d %s", name, w.Code, w.Body)
-		}
-	}
-	if w := e.request(listCall); w.Code != 200 || !strings.Contains(w.Body.String(), "Zed") {
-		t.Errorf("right token: %d %s", w.Code, w.Body)
-	}
-}
-
-func TestHandler_NoTokenConfiguredDeniesAll(t *testing.T) {
-	e := newEndpoint(t)
-	must(t, e.users.Shared().SetTokenHash(ctx, e.users.A.ID, nil))
-	for _, v := range []string{"Bearer ", "Bearer", ""} {
-		if w := e.request(listCall, header("Authorization", v)); w.Code != 401 {
-			t.Errorf("%q: %d", v, w.Code)
-		}
-	}
-}
-
-func TestHandler_RotationImmediate(t *testing.T) {
-	e := newEndpoint(t)
-	if w := e.request(listCall); w.Code != 200 {
-		t.Fatal(w.Code)
-	}
-	fresh := e.users.Token(e.users.A)
-	if w := e.request(listCall); w.Code != 401 {
-		t.Errorf("old token: %d", w.Code)
-	}
-	if w := e.request(listCall, header("Authorization", "Bearer "+fresh)); w.Code != 200 {
-		t.Errorf("new token: %d", w.Code)
-	}
-}
-
-func TestPublic_RequiresAccessJWT(t *testing.T) {
-	e := newEndpoint(t)
-	for name, v := range map[string]string{"none": "", "junk": "x.y.z"} {
-		if w := e.request(listCall, header("Cf-Access-Jwt-Assertion", v)); w.Code != 403 || strings.Contains(w.Body.String(), "Zed") {
-			t.Errorf("%s: %d %s", name, w.Code, w.Body)
-		}
-	}
-}
-
 func TestMCP_RequestLimits(t *testing.T) {
 	e := newEndpoint(t)
 	big := `{"jsonrpc":"2.0","id":1,"method":"ping","params":{"x":"` + strings.Repeat("a", 2<<20) + `"}}`
@@ -215,53 +148,15 @@ func TestMCP_RequestLimits(t *testing.T) {
 			t.Errorf("%s: %d", m, w.Code)
 		}
 	}
-	if locked, _ := e.lockout.Locked(); locked {
-		t.Error("limits counted as failed sign-ins")
-	}
 }
 
 func TestPublic_OnlyMCP(t *testing.T) {
 	e := newEndpoint(t)
-	for _, p := range []string{"/", "/connect", "/callback", "/mcp/", "/mcp/x", "/MCP", "//mcp", "/audit", "/.well-known/oauth-protected-resource"} {
+	for _, p := range []string{"/", "/connect", "/callback", "/mcp/", "/mcp/x", "/MCP", "//mcp", "/audit", "/.well-known/oauth-authorization-server", "/oauth/token"} {
 		w := e.request(listCall, func(r *http.Request) { r.URL.Path = p })
 		if w.Code != 404 || w.Body.Len() != 0 {
 			t.Errorf("%s: %d %q", p, w.Code, w.Body)
 		}
-	}
-}
-
-func TestLockout_PublicListener(t *testing.T) {
-	e := newEndpoint(t)
-	for i := range 5 {
-		edit := header("Cf-Access-Jwt-Assertion", "")
-		// From five addresses: one alone is banned instead.
-		if w := e.request(listCall, edit, header("Cf-Connecting-Ip", fmt.Sprintf("198.51.100.%d", i))); w.Code != 401 && w.Code != 403 {
-			t.Fatalf("attempt %d: %d", i, w.Code)
-		}
-	}
-	for _, p := range []string{"/mcp", "/"} {
-		if w := e.request(listCall, func(r *http.Request) { r.URL.Path = p }); w.Code != 503 {
-			t.Errorf("%s while locked: %d", p, w.Code)
-		}
-	}
-	e.lockout.Clear()
-	if w := e.request(listCall); w.Code != 200 {
-		t.Errorf("after Clear: %d", w.Code)
-	}
-}
-
-// An outage at Cloudflare's key endpoint denies calls but is no attack.
-func TestLockout_IgnoresUnavailableKeys(t *testing.T) {
-	e := newEndpoint(t)
-	e.iss.SetDown(true)
-	for range 6 {
-		if w := e.request(listCall); w.Code != 403 {
-			t.Fatalf("status %d", w.Code)
-		}
-	}
-	e.iss.SetDown(false)
-	if w := e.request(listCall); w.Code != 200 {
-		t.Errorf("after the outage: %d", w.Code)
 	}
 }
 
@@ -272,7 +167,7 @@ func TestAudit_RecordsCalls(t *testing.T) {
 	if len(rows) != 1 {
 		t.Fatalf("%d rows: %+v", len(rows), rows)
 	}
-	want := security.AuditEntry{At: t0, Listener: "public", UserID: e.users.A.ID, AccessName: "a.access", SourceIP: "203.0.113.9", Country: "US",
+	want := security.AuditEntry{At: t0, Listener: "public", UserID: e.users.A.ID, SourceIP: "203.0.113.9", Country: "US",
 		Tool: "can_fly", Outcome: "ok", Args: `{"target":"Guardian"}`, ResponseBytes: w.Body.Len()}
 	if rows[0] != want {
 		t.Errorf("got  %+v\nwant %+v", rows[0], want)
@@ -285,8 +180,7 @@ func TestAudit_RecordsCalls(t *testing.T) {
 		{call("get_skills", map[string]any{"character": "Nobody"}), nil, "get_skills", "tool_error"},
 		{call("no_such_tool", nil), nil, "no_such_tool", "error"},
 		{rpc("tools/list", map[string]any{}), nil, "(tools/list)", "ok"},
-		{listCall, header("Authorization", "Bearer wrong"), "", "denied_bearer"},
-		{listCall, header("Cf-Access-Jwt-Assertion", ""), "", "denied_access"},
+		{listCall, header("Authorization", "Bearer wrong"), "", "denied_token"},
 		{"not json", nil, "", "http_400"},
 	} {
 		if c.edit == nil {
@@ -299,8 +193,8 @@ func TestAudit_RecordsCalls(t *testing.T) {
 			t.Errorf("want %s/%s, got %d new rows, latest %+v", c.tool, c.outcome, len(rows)-before, rows[0])
 		}
 	}
-	if rows := e.auditRows(); rows[1].AccessName != "" || rows[2].AccessName != "a.access" || rows[1].UserID != "" || rows[2].UserID != e.users.A.ID {
-		t.Errorf("access names of denied calls: %q %q", rows[1].AccessName, rows[2].AccessName)
+	if rows := e.auditRows(); rows[1].UserID != "" || rows[2].UserID != e.users.A.ID {
+		t.Errorf("users of the last calls: %q %q", rows[1].UserID, rows[2].UserID)
 	}
 }
 
@@ -365,28 +259,10 @@ func TestBan_StoreFailureRefuses(t *testing.T) {
 	}
 }
 
-// The Access token was right, so this caller holds the service token: that
-// is worth an alert the first time.
-func TestAlert_WrongBearerBehindAccess(t *testing.T) {
-	e := newEndpoint(t)
-	e.request(listCall, header("Cf-Access-Jwt-Assertion", ""), header("Authorization", "Bearer wrong"))
-	if got := e.alerted("wrong_bearer"); len(got) != 0 {
-		t.Errorf("alert without Access: %v", got)
-	}
-	e.request(listCall, header("Authorization", "Bearer wrong"))
-	if got := e.alerted("wrong_bearer"); len(got) != 1 || !strings.Contains(got[0], "203.0.113.9") {
-		t.Errorf("alerts %v", got)
-	}
-}
-
 // No call may return data without leaving a trace.
 func TestAudit_FailureWithholdsData(t *testing.T) {
 	e := newEndpoint(t)
-	db, err := sql.Open("sqlite", e.dbPath)
-	must(t, err)
-	defer db.Close()
-	_, err = db.Exec("DROP TABLE audit_log")
-	must(t, err)
+	must(t, e.users.DropAuditLog())
 	if w := e.request(listCall); w.Code != 500 || strings.Contains(w.Body.String(), "Zed") {
 		t.Errorf("%d %s", w.Code, w.Body)
 	}
@@ -407,7 +283,7 @@ func TestNoSecretsInResponses(t *testing.T) {
 		for k, v := range w.Header() {
 			all += k + strings.Join(v, "")
 		}
-		for _, s := range append(secrets, e.jwt()) {
+		for _, s := range secrets {
 			if strings.Contains(all, s) || strings.Contains(e.logs.String(), s) {
 				t.Errorf("%.60s leaks %q", body, s)
 			}
@@ -427,7 +303,6 @@ func TestHandler_RealClientThroughProxyHost(t *testing.T) {
 	hc := &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
 		r = r.Clone(r.Context())
 		r.Header.Set("Authorization", "Bearer "+e.token)
-		r.Header.Set("Cf-Access-Jwt-Assertion", e.jwt())
 		r.Header.Set("Cf-Connecting-Ip", "203.0.113.9")
 		r.Header.Set("Cf-Ipcountry", "US")
 		return http.DefaultTransport.RoundTrip(r)
@@ -529,8 +404,7 @@ func TestHandler_PrivateToolsAreNotServed(t *testing.T) {
 func TestHandler_NeedsEveryCheck(t *testing.T) {
 	e := newEndpoint(t)
 	for name, drop := range map[string]func(*Security){
-		"Access": func(s *Security) { s.Access = nil }, "lockout": func(s *Security) { s.Lockout = nil }, "bans": func(s *Security) { s.Bans = nil },
-		"users": func(s *Security) { s.Users = nil }, "user lockouts": func(s *Security) { s.UserLockouts = nil },
+		"bans": func(s *Security) { s.Bans = nil }, "users": func(s *Security) { s.Users = nil }, "login address": func(s *Security) { s.Resource = oauth.Resource{} },
 	} {
 		sec := e.sec
 		drop(&sec)
@@ -540,7 +414,7 @@ func TestHandler_NeedsEveryCheck(t *testing.T) {
 					t.Errorf("built without %s", name)
 				}
 			}()
-			Handler(e.users.Shared(), nil, sec)
+			Handler(e.ref, nil, sec)
 		}()
 	}
 }

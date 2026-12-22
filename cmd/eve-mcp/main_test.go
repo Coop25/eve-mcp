@@ -5,15 +5,18 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -43,7 +46,6 @@ func env(t *testing.T) map[string]string {
 		"EVE_CLIENT_ID": "cid", "EVE_CLIENT_SECRET": "client-s3cret-seed", "EVE_CALLBACK_URL": "https://eve.test/callback",
 		"EVE_MCP_SECRET_KEY": hex.EncodeToString(key), "PANEL_HOST": "eve.test",
 		"PANEL_LISTEN_ADDR": "127.0.0.1:0", "MCP_LISTEN_ADDR": "127.0.0.1:0",
-		"CF_ACCESS_TEAM_DOMAIN": "team.invalid", "CF_ACCESS_AUD": "aud", "CF_ACCESS_CLIENT_ID": "abc.access",
 		"DISCORD_CLIENT_ID": "1", "DISCORD_CLIENT_SECRET": "discord-s3cret-seed", "DISCORD_OWNER_ID": owner,
 		"PUBLIC_MCP_URL": "https://eve-mcp.test/mcp", "DATA_DIR": t.TempDir(), "REFDATA_URL": down.URL,
 	}
@@ -73,26 +75,6 @@ func do(t *testing.T, method, addr, path, host, body string, headers ...string) 
 	return resp, string(b)
 }
 
-type toIssuer string
-
-func (u toIssuer) RoundTrip(r *http.Request) (*http.Response, error) {
-	t, _ := url.Parse(string(u))
-	r = r.Clone(r.Context())
-	r.URL.Scheme, r.URL.Host = t.Scheme, t.Host
-	return http.DefaultTransport.RoundTrip(r)
-}
-
-// cloudflare plays the edge: it signs what Access would.
-type cloudflare struct{ *testjwt.Issuer }
-
-func (c cloudflare) client() *http.Client { return &http.Client{Transport: toIssuer(c.Srv.URL)} }
-
-// desktop is the headers of a request Access let through with a service token.
-func (c cloudflare) desktop(clientID string) []string {
-	return append(fromUS("203.0.113.9"), "Cf-Access-Jwt-Assertion", c.Token(map[string]any{"iss": "https://team.invalid", "aud": []string{"aud"},
-		"common_name": clientID, "exp": time.Now().Add(time.Minute).Unix()}))
-}
-
 // fakeDiscord signs in whoever the end of the code names.
 func fakeDiscord(t *testing.T) discord.Options {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -103,7 +85,7 @@ func fakeDiscord(t *testing.T) discord.Options {
 			return
 		}
 		_, id, _ := strings.Cut(r.Header.Get("Authorization"), ".")
-		_, _ = w.Write([]byte(`{"id":"` + id + `","mfa_enabled":true}`))
+		_, _ = w.Write([]byte(`{"id":"` + id + `"}`))
 	}))
 	t.Cleanup(srv.Close)
 	return discord.Options{TokenURL: srv.URL + "/token", UserURL: srv.URL + "/me"}
@@ -131,7 +113,6 @@ func signIn(t *testing.T, addr, host, origin, discordID string, headers ...strin
 // running is a server under test and the world around it.
 type running struct {
 	t             *testing.T
-	cf            cloudflare
 	cfg           config.Config
 	getenv        func(string) string
 	panel, public string
@@ -141,7 +122,7 @@ type running struct {
 // start serves with the environment e until the test ends or stop is called.
 func start(t *testing.T, e map[string]string, o options) *running {
 	t.Helper()
-	r := &running{t: t, getenv: func(k string) string { return e[k] }, cf: cloudflare{testjwt.New(t, "k")}}
+	r := &running{t: t, getenv: func(k string) string { return e[k] }}
 	var err error
 	if r.cfg, err = config.Load(r.getenv); err != nil {
 		t.Fatal(err)
@@ -149,7 +130,7 @@ func start(t *testing.T, e map[string]string, o options) *running {
 	if o.logTo == nil {
 		o.logTo = io.Discard
 	}
-	o.access, o.discord = r.cf.client(), fakeDiscord(t)
+	o.discord = fakeDiscord(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	ready, done := make(chan struct{}), make(chan error, 1)
 	o.ready = func(panel, public string) { r.panel, r.public = panel, public; close(ready) }
@@ -213,19 +194,39 @@ func (b browser) addCharacter(code string) (state string, cookie *http.Cookie) {
 	return state, cookie
 }
 
+// connect logs an MCP client in, the user agreeing in this browser, and
+// returns the code, the access and the refresh token.
+func (b browser) connect() (code, access, refresh string) {
+	b.t.Helper()
+	verifier := rand.Text() + rand.Text()
+	h := sha256.Sum256([]byte(verifier))
+	r, body := b.post("/oauth/authorize?"+url.Values{"client_id": {"eve-mcp"}, "response_type": {"code"}, "redirect_uri": {"http://127.0.0.1:5000/callback"},
+		"code_challenge": {base64.RawURLEncoding.EncodeToString(h[:])}, "code_challenge_method": {"S256"}, "resource": {"https://eve-mcp.test/mcp"}}.Encode(), url.Values{"answer": {"connect"}})
+	loc, _ := url.Parse(r.Header.Get("Location"))
+	if code = loc.Query().Get("code"); code == "" {
+		b.t.Fatalf("connect: %d %s", r.StatusCode, body)
+	}
+	r, body = do(b.t, "POST", b.panel, "/oauth/token", "eve.test", url.Values{"grant_type": {"authorization_code"}, "client_id": {"eve-mcp"}, "code": {code}, "code_verifier": {verifier},
+		"redirect_uri": {"http://127.0.0.1:5000/callback"}, "resource": {"https://eve-mcp.test/mcp"}}.Encode(), append(fromUS("203.0.113.9"), "Content-Type", "application/x-www-form-urlencoded")...)
+	var a struct {
+		Access  string `json:"access_token"`
+		Refresh string `json:"refresh_token"`
+	}
+	if err := json.Unmarshal([]byte(body), &a); err != nil || r.StatusCode != 200 {
+		b.t.Fatalf("token: %d %s", r.StatusCode, body)
+	}
+	return code, a.Access, a.Refresh
+}
+
 func (b browser) newToken() string {
 	b.t.Helper()
-	r, body := b.post("/connect/token", nil)
-	_, rest, ok := strings.Cut(body, `<code class="token">`)
-	if r.StatusCode != 200 || !ok {
-		b.t.Fatalf("token: %d", r.StatusCode)
-	}
-	return rest[:64]
+	_, access, _ := b.connect()
+	return access
 }
 
 func (b browser) addAnna() {
 	b.t.Helper()
-	if r, body := b.post("/admin/users", url.Values{"name": {"Anna"}, "discord_id": {anna}, "client_id": {"a.access"}}); r.StatusCode != 303 {
+	if r, body := b.post("/admin/users", url.Values{"name": {"Anna"}, "discord_id": {anna}}); r.StatusCode != 303 {
 		b.t.Fatalf("add user: %d %s", r.StatusCode, body)
 	}
 }
@@ -233,9 +234,9 @@ func (b browser) addAnna() {
 const listCharacters = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_characters","arguments":{}}}`
 
 // mcp asks for the characters as an MCP client does.
-func (r *running) mcp(clientID, token string) (int, string) {
+func (r *running) mcp(token string) (int, string) {
 	r.t.Helper()
-	resp, body := do(r.t, "POST", r.public, "/mcp", "eve-mcp.test", listCharacters, append(r.cf.desktop(clientID),
+	resp, body := do(r.t, "POST", r.public, "/mcp", "eve-mcp.test", listCharacters, append(fromUS("203.0.113.9"),
 		"Content-Type", "application/json", "Accept", "application/json, text/event-stream", "Authorization", "Bearer "+token)...)
 	return resp.StatusCode, body
 }
@@ -305,15 +306,15 @@ func TestServe_TwoUsers(t *testing.T) {
 	admin.addCharacter("code.7")
 	member.addCharacter("code.8")
 	adminToken, memberToken := admin.newToken(), member.newToken()
-	for _, c := range []struct{ client, token, own, sp, other, otherSP string }{
-		{"abc.access", adminToken, "Zed", "1007", "Abe", "1008"},
-		{"a.access", memberToken, "Abe", "1008", "Zed", "1007"},
+	for _, c := range []struct{ token, own, sp, other, otherSP string }{
+		{adminToken, "Zed", "1007", "Abe", "1008"},
+		{memberToken, "Abe", "1008", "Zed", "1007"},
 	} {
 		var code int
 		var body string
-		eventually(t, c.own+" synced", func() bool { code, body = s.mcp(c.client, c.token); return strings.Contains(body, c.sp) })
+		eventually(t, c.own+" synced", func() bool { code, body = s.mcp(c.token); return strings.Contains(body, c.sp) })
 		if code != 200 || !strings.Contains(body, c.own) || strings.Contains(body, c.other) || strings.Contains(body, c.otherSP) {
-			t.Errorf("%s: %d %s", c.client, code, body)
+			t.Errorf("%s: %d %s", c.own, code, body)
 		}
 	}
 	if _, body := admin.get("/"); strings.Contains(body, "Abe") {
@@ -322,10 +323,29 @@ func TestServe_TwoUsers(t *testing.T) {
 	if _, body := member.get("/"); strings.Contains(body, "Zed") || !strings.Contains(body, "Abe") {
 		t.Error("Anna's panel is wrong")
 	}
-	for _, c := range [][2]string{{"a.access", adminToken}, {"abc.access", memberToken}} {
-		if code, body := s.mcp(c[0], c[1]); code != 401 || strings.Contains(body, "Abe") || strings.Contains(body, "Zed") {
-			t.Errorf("%s with the other's token: %d %s", c[0], code, body)
+	if r, _ := admin.post("/admin/disconnect", nil); r.StatusCode != 303 {
+		t.Errorf("disconnect: %d", r.StatusCode)
+	}
+	for _, token := range []string{adminToken, memberToken} {
+		if code, body := s.mcp(token); code != 401 || strings.Contains(body, "Abe") || strings.Contains(body, "Zed") {
+			t.Errorf("after disconnecting everyone: %d %s", code, body)
 		}
+	}
+	// Nothing about anybody can be read from the files.
+	s.stop()
+	if err := filepath.WalkDir(s.cfg.DataDir, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		b, err := os.ReadFile(path)
+		for _, x := range []string{"Zed", "Abe", "Anna", owner, "1007", "1008", "list_characters", "203.0.113.9", "EVE:7", "refresh."} {
+			if bytes.Contains(b, []byte(x)) {
+				t.Errorf("%s has %q in clear", filepath.Base(path), x)
+			}
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -338,8 +358,8 @@ func TestCutOff_WhileServing(t *testing.T) {
 	member.addCharacter("code.8")
 	adminToken, memberToken := admin.newToken(), member.newToken()
 	works := func() bool {
-		a, _ := s.mcp("abc.access", adminToken)
-		m, _ := s.mcp("a.access", memberToken)
+		a, _ := s.mcp(adminToken)
+		m, _ := s.mcp(memberToken)
 		return a == 200 && m == 200
 	}
 	if !works() {
@@ -349,9 +369,9 @@ func TestCutOff_WhileServing(t *testing.T) {
 	if err := cutOff(nil, s.getenv, &out); err != nil || !strings.Contains(out.String(), "Let everyone back in") {
 		t.Fatalf("%v %s", err, out.String())
 	}
-	for client, token := range map[string]string{"abc.access": adminToken, "a.access": memberToken} {
-		if code, _ := s.mcp(client, token); code != 403 {
-			t.Errorf("%s: %d", client, code)
+	for who, token := range map[string]string{"the admin": adminToken, "Anna": memberToken} {
+		if code, _ := s.mcp(token); code != 403 {
+			t.Errorf("%s: %d", who, code)
 		}
 	}
 	if r, _ := member.get("/"); r.StatusCode != 303 {
@@ -423,7 +443,7 @@ func TestServe_StopKeepsTheNewRefreshToken(t *testing.T) {
 	s.stop()
 
 	users, err := accounts.Open(context.Background(), accounts.Options{Dir: s.cfg.DataDir, Key: s.cfg.SecretKey, AdminDiscordID: owner,
-		AdminClientID: "abc.access", Alert: func(string, map[string]string) {}, Log: slog.New(slog.DiscardHandler)})
+		Alert: func(string, map[string]string) {}, Log: slog.New(slog.DiscardHandler)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -456,7 +476,7 @@ func TestCutOff_BeforeStart(t *testing.T) {
 	if _, body := admin.get("/admin"); !strings.Contains(body, "Let everyone back in") {
 		t.Error("started without the cut-off")
 	}
-	if code, _ := s.mcp("abc.access", admin.newToken()); code != 403 {
+	if code, _ := s.mcp(admin.newToken()); code != 403 { // the admin may log in, for afterwards
 		t.Errorf("MCP: %d", code)
 	}
 }
@@ -475,19 +495,27 @@ func TestServe_TwoListeners(t *testing.T) {
 		t.Errorf("panel under another host: %d", r.StatusCode)
 	}
 	// Neither credential opens the other door.
-	if r, _ := do(t, "GET", s.panel, "/", "eve.test", "", s.cf.desktop("abc.access")...); r.StatusCode != 303 || r.Header.Get("Location") != "/login" {
-		t.Errorf("panel with the MCP service token: %d", r.StatusCode)
+	if r, _ := do(t, "GET", s.panel, "/", "eve.test", "", append(us, "Authorization", "Bearer "+admin.newToken())...); r.StatusCode != 303 || r.Header.Get("Location") != "/login" {
+		t.Errorf("panel with an MCP token: %d", r.StatusCode)
 	}
-	if r, _ := do(t, "POST", s.public, "/mcp", "eve-mcp.test", "{}", append(us, "Cookie", admin.session)...); r.StatusCode != 403 {
+	if r, _ := do(t, "POST", s.public, "/mcp", "eve-mcp.test", "{}", append(us, "Cookie", admin.session)...); r.StatusCode != 401 {
 		t.Errorf("/mcp with the panel's session: %d", r.StatusCode)
 	}
 	if r, _ := do(t, "GET", s.panel, "/", "eve.test", ""); r.StatusCode != 403 {
 		t.Errorf("panel from a local process: %d", r.StatusCode)
 	}
-	if r, _ := do(t, "POST", s.public, "/mcp", "eve-mcp.test", "{}", s.cf.desktop("abc.access")...); r.StatusCode != 401 {
-		t.Errorf("public /mcp without a bearer: %d", r.StatusCode)
+	r, _ := do(t, "POST", s.public, "/mcp", "eve-mcp.test", "{}", us...)
+	at, ok := strings.CutPrefix(r.Header.Get("WWW-Authenticate"), `Bearer resource_metadata="https://eve-mcp.test`)
+	if r.StatusCode != 401 || !ok {
+		t.Fatalf("public /mcp without a token: %d %v", r.StatusCode, r.Header)
 	}
-	for _, p := range []string{"/", "/login", "/connect", "/callback", "/audit", "/admin"} {
+	if _, body := do(t, "GET", s.public, strings.TrimSuffix(at, `"`), "eve-mcp.test", "", us...); !strings.Contains(body, `"authorization_servers":["https://eve.test"]`) {
+		t.Errorf("where to log in: %s", body)
+	}
+	if _, body := do(t, "GET", s.panel, "/.well-known/oauth-authorization-server", "eve.test", "", us...); !strings.Contains(body, `"token_endpoint":"https://eve.test/oauth/token"`) {
+		t.Errorf("how to log in: %s", body)
+	}
+	for _, p := range []string{"/", "/login", "/connect", "/callback", "/audit", "/admin", "/oauth/authorize", "/.well-known/oauth-authorization-server"} {
 		if r, body := do(t, "GET", s.public, p, "eve.test", "", append(us, "Cookie", admin.session)...); r.StatusCode != 404 || body != "" {
 			t.Errorf("public %s: %d %q", p, r.StatusCode, body)
 		}
@@ -569,17 +597,20 @@ func TestLog_Redaction(t *testing.T) {
 		_, body := member.get("/")
 		return strings.Contains(body, `class="badge revoked"`) && strings.Contains(logs.String(), "alert not delivered")
 	})
-	bearer, adminBearer := member.newToken(), admin.newToken()
-	if code, body := srv.mcp("a.access", bearer); code != 200 || !strings.Contains(body, "Zed") {
+	mcpCode, bearer, renew := member.connect()
+	if code, body := srv.mcp(bearer); code != 200 || !strings.Contains(body, "Zed") {
 		t.Errorf("MCP call: %d %s", code, body)
 	}
-	srv.mcp("a.access", adminBearer)
-	srv.mcp("nobody.access", bearer)
-	do(t, "POST", srv.public, "/mcp", "eve-mcp.test", listCharacters, append(fromUS("203.0.113.9"), "Cf-Access-Jwt-Assertion", access)...)
+	srv.mcp("guessed-token-seed")
+	for _, f := range []url.Values{{"grant_type": {"refresh_token"}, "refresh_token": {renew}}, {"grant_type": {"refresh_token"}, "refresh_token": {"guessed-token-seed"}}, {"grant_type": {"authorization_code"}, "code": {mcpCode}}} {
+		f.Set("client_id", "eve-mcp")
+		do(t, "POST", srv.panel, "/oauth/token", "eve.test", f.Encode(), append(fromUS("203.0.113.9"), "Content-Type", "application/x-www-form-urlencoded")...)
+	}
+	srv.mcp(bearer) // ended by now: its code was used twice
 	do(t, "GET", srv.panel, "/callback?code=auth-code-seed&state=wrong", "eve.test", "", append(fromUS("203.0.113.9"), "Cookie", member.session+"; "+cookie.Name+"="+cookie.Value)...)
 	srv.stop()
 	for name, s := range map[string]string{
-		"access token": access, "refresh token": "refresh-token-seed", "code": "auth-code-seed", "state": state, "bearer": bearer, "admin's bearer": adminBearer,
+		"access token": access, "refresh token": "refresh-token-seed", "code": "auth-code-seed", "state": state, "MCP code": mcpCode, "MCP token": bearer, "MCP refresh token": renew, "guess": "guessed-token-seed",
 		"client secret": e["EVE_CLIENT_SECRET"], "discord secret": e["DISCORD_CLIENT_SECRET"], "discord token": "discord-token-seed", "discord code": "discord-code-seed", "session": strings.SplitN(member.session, "=", 2)[1], "admin's session": strings.SplitN(admin.session, "=", 2)[1], "secret key": e["EVE_MCP_SECRET_KEY"], "webhook": "webhook-credential-seed", "authorization scheme": "Bearer ey",
 	} {
 		if strings.Contains(logs.String(), s) {
@@ -593,14 +624,18 @@ func TestLog_Redaction(t *testing.T) {
 	}
 }
 
-// Lockout alert (SEC-14) and audit retention (SEC-16) as wired up by serve.
-func TestServe_LockoutAlertAndPrune(t *testing.T) {
+// Ban alert (SEC-14) and audit retention (SEC-16) as wired up by serve.
+func TestServe_BanAlertAndPrune(t *testing.T) {
 	e := env(t)
 	alerts := &syncBuffer{}
 	hook := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { _, _ = io.Copy(alerts, r.Body) }))
 	defer hook.Close()
 	e["ALERT_DISCORD_WEBHOOK"] = hook.URL
-	st, err := store.OpenShared(accounts.SharedPath(e["DATA_DIR"]))
+	cfg, err := config.Load(func(k string) string { return e[k] })
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := accounts.OpenShared(cfg.DataDir, cfg.SecretKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -622,11 +657,11 @@ func TestServe_LockoutAlertAndPrune(t *testing.T) {
 	case err := <-done:
 		t.Fatal(err)
 	}
-	for i := range 5 {
-		do(t, "POST", public, "/mcp", "eve-mcp.test", "{}", fromUS(fmt.Sprintf("198.51.100.%d", i))...)
+	for range 5 {
+		do(t, "POST", public, "/mcp", "eve-mcp.test", "{}", append(fromUS("198.51.100.1"), "Authorization", "Bearer guess")...)
 	}
 	do(t, "POST", public, "/mcp", "eve-mcp.test", "{}", "Cf-Connecting-Ip", "198.51.100.9", "Cf-Ipcountry", "NL")
-	if r, _ := do(t, "POST", public, "/mcp", "eve-mcp.test", "{}", fromUS("203.0.113.9")...); r.StatusCode != 503 {
+	if r, _ := do(t, "POST", public, "/mcp", "eve-mcp.test", "{}", fromUS("198.51.100.1")...); r.StatusCode != 403 {
 		t.Errorf("sixth call: %d", r.StatusCode)
 	}
 	pruned := func() bool {
@@ -641,7 +676,7 @@ func TestServe_LockoutAlertAndPrune(t *testing.T) {
 		return strings.Contains(tools, "recent") && !strings.Contains(tools, "old")
 	}
 	deadline := time.Now().Add(5 * time.Second)
-	for !strings.Contains(alerts.String(), "lockout_started") || !strings.Contains(alerts.String(), "ip_banned") || !pruned() {
+	for !strings.Contains(alerts.String(), "ip_banned") || !pruned() {
 		if time.Now().After(deadline) {
 			t.Fatalf("alerts %q, pruned %v", alerts, pruned())
 		}
@@ -689,10 +724,6 @@ func TestServe_AlertsAboutMembers(t *testing.T) {
 	eventually(t, "revoked alert", func() bool { return strings.Contains(alerts.String(), "character_revoked") })
 	admin.addCharacter("code.7")
 	eventually(t, "revoked alert with the admin's character", func() bool { return strings.Count(alerts.String(), "Zed") >= 2 })
-	for i := range 5 {
-		do(t, "POST", s.public, "/mcp", "eve-mcp.test", "{}", append(s.cf.desktop("a.access"), "Cf-Connecting-Ip", fmt.Sprintf("198.51.100.%d", i))...)
-	}
-	eventually(t, "lockout alert", func() bool { return strings.Contains(alerts.String(), "user_lockout_started") })
 	if got := alerts.String(); strings.Contains(got, "Abe") || !strings.Contains(got, "Anna") {
 		t.Errorf("alerts %s", got)
 	}
@@ -763,7 +794,7 @@ func TestLocalDoor(t *testing.T) {
 	becomes(false)
 
 	// A session ends with the door, and a door left open closes by itself.
-	st, err := store.OpenShared(accounts.SharedPath(cfg.DataDir))
+	st, err := accounts.OpenShared(cfg.DataDir, cfg.SecretKey)
 	if err != nil {
 		t.Fatal(err)
 	}

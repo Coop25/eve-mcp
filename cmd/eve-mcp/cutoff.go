@@ -8,7 +8,6 @@ import (
 
 	"github.com/Coop25/eve-mcp/internal/accounts"
 	"github.com/Coop25/eve-mcp/internal/config"
-	"github.com/Coop25/eve-mcp/internal/store"
 )
 
 // cutOff is the command behind "Cut off everyone" for when the panel is out of
@@ -22,7 +21,7 @@ func cutOff(args []string, getenv func(string) string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	st, err := store.OpenShared(accounts.SharedPath(cfg.DataDir))
+	st, err := accounts.OpenShared(cfg.DataDir, cfg.SecretKey)
 	if err != nil {
 		return err
 	}

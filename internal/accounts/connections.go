@@ -167,6 +167,11 @@ func (r *Registry) Revoke(ctx context.Context, token string) error {
 	return err
 }
 
+// TouchMCP notes that a connection was used, and by which program.
+func (r *Registry) TouchMCP(ctx context.Context, userID, connID, client string, at time.Time) error {
+	return r.st.TouchMCP(ctx, userID, connID, client, at)
+}
+
 // EndConnection ends one connection, whoever's it is.
 func (r *Registry) EndConnection(ctx context.Context, userID, connID string) error {
 	return r.st.EndConnection(ctx, userID, connID)

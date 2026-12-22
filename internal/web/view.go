@@ -20,14 +20,12 @@ type recorder interface {
 
 // view is what every page has: rendering, and putting actions on record.
 type view struct {
-	local        bool
-	now          func() time.Time
-	log          *slog.Logger
-	alerts       *security.Alerter
-	record       recorder
-	lockout      *security.Lockout
-	userLockouts *security.UserLockouts
-	pages        map[string]*template.Template
+	local  bool
+	now    func() time.Time
+	log    *slog.Logger
+	alerts *security.Alerter
+	record recorder
+	pages  map[string]*template.Template
 }
 
 type (
@@ -72,14 +70,12 @@ func (s *view) listener() string {
 
 // page is what every template gets.
 type page struct {
-	Title          string
-	Local          bool
-	SignedIn       bool // false on the login page, which has no menu
-	Admin          bool
-	User           string
-	LockedUntil    time.Time // zero unless MCP is locked for this user
-	AllLockedUntil time.Time // zero unless it is for everybody; admin only
-	Data           any
+	Title    string
+	Local    bool
+	SignedIn bool // false on the login page, which has no menu
+	Admin    bool
+	User     string
+	Data     any
 }
 
 func (s *view) render(w http.ResponseWriter, r *http.Request, name, title string, data any) {
@@ -89,16 +85,6 @@ func (s *view) render(w http.ResponseWriter, r *http.Request, name, title string
 func (s *view) renderStatus(w http.ResponseWriter, r *http.Request, status int, name, title string, data any) {
 	u := who(r)
 	p := page{Title: title, Local: s.local, SignedIn: u.ID != "", Admin: u.Admin, User: u.Name, Data: data}
-	if u.ID != "" {
-		if locked, until := s.userLockouts.Locked(u.ID); locked {
-			p.LockedUntil = until
-		}
-	}
-	if u.Admin {
-		if locked, until := s.lockout.Locked(); locked {
-			p.AllLockedUntil = until
-		}
-	}
 	var b bytes.Buffer
 	if err := s.pages[name].Execute(&b, p); err != nil {
 		s.fail(w, "render "+name, err)

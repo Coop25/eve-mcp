@@ -3,7 +3,6 @@ package web
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -77,22 +76,20 @@ func (f *fakeDiscord) Identify(_ context.Context, code, redirect string) (discor
 // fixture is a panel for an admin and the members Anna (A) and Bert (B).
 type fixture struct {
 	*accountstest.Fixture
-	t            *testing.T
-	srv          *server
-	h            http.Handler
-	local        bool
-	session      *http.Cookie // sent by do unless nil; the admin's at first
-	discord      *fakeDiscord
-	sso          *fakeSSO
-	lockout      *security.Lockout
-	userLockouts *security.UserLockouts
-	audit        *security.Audit
-	bans         *security.Bans
-	alerter      *security.Alerter
-	synced       chan string // user ID/character ID
-	forgot       []string
-	logs         *bytes.Buffer
-	log          *slog.Logger
+	t       *testing.T
+	srv     *server
+	h       http.Handler
+	local   bool
+	session *http.Cookie // sent by do unless nil; the admin's at first
+	discord *fakeDiscord
+	sso     *fakeSSO
+	audit   *security.Audit
+	bans    *security.Bans
+	alerter *security.Alerter
+	synced  chan string // user ID/character ID
+	forgot  []string
+	logs    *bytes.Buffer
+	log     *slog.Logger
 
 	mu     sync.Mutex
 	alerts []string
@@ -103,7 +100,7 @@ func setup(t *testing.T) *fixture { return setupPanel(t, false) }
 func setupPanel(t *testing.T, local bool) *fixture {
 	f := &fixture{Fixture: accountstest.New(t), t: t, local: local, synced: make(chan string, 100), logs: &bytes.Buffer{}}
 	f.sso = &fakeSSO{id: sso.Identity{CharacterID: 7, Name: "Test Pilot", Scopes: sso.Scopes}}
-	f.discord = &fakeDiscord{user: discord.User{ID: f.Admin.DiscordID, MFA: true}}
+	f.discord = &fakeDiscord{user: discord.User{ID: f.Admin.DiscordID}}
 	hook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var b bytes.Buffer
 		_, _ = b.ReadFrom(r.Body)
@@ -124,11 +121,9 @@ func setupPanel(t *testing.T, local bool) *fixture {
 func (f *fixture) build() {
 	f.audit = security.NewAudit(f.Shared())
 	f.bans = security.NewBans(f.Shared(), f.alerter, time.Now)
-	f.lockout = security.NewLockout(time.Now, nil)
-	f.userLockouts = security.NewUserLockouts(time.Now, nil)
 	f.srv = newServer(Deps{
 		Users: f.Registry, Discord: f.discord, Local: f.local, SSO: f.sso, Log: f.log, Alerts: f.alerter, Audit: f.audit,
-		Lockout: f.lockout, UserLockouts: f.userLockouts, Bans: f.bans, Now: time.Now,
+		Bans: f.bans, Now: time.Now,
 		Forget: func(user string, id int64) { f.forgot = append(f.forgot, fmt.Sprint(user, "/", id)) },
 		SyncNow: func(_ context.Context, sp *accounts.Space, id int64) error {
 			f.synced <- fmt.Sprint(sp.UserID(), "/", id)
@@ -357,7 +352,7 @@ func TestPost_CrossOriginRejected(t *testing.T) {
 	f := setup(t)
 	f.Character(f.Admin, 7, "Zed")
 	for _, bad := range []string{"https://evil.example", "null", "", "http://" + panelHost, origin + ".evil.example"} {
-		for _, path := range []string{"/characters/add", "/characters/7/remove", "/connect/token", "/lockout/clear", "/bans/remove", "/admin/users", "/admin/users/" + f.A.ID + "/remove", "/admin/cut-off"} {
+		for _, path := range []string{"/characters/add", "/characters/7/remove", "/oauth/authorize", "/connections/x/disconnect", "/admin/disconnect", "/bans/remove", "/admin/users", "/admin/users/" + f.A.ID + "/remove", "/admin/cut-off"} {
 			r := newRequest("POST", path, nil)
 			r.Header.Del("Origin")
 			if bad != "" {
@@ -408,70 +403,16 @@ func TestCharactersPage_Renders(t *testing.T) {
 	}
 }
 
-func TestToken_ShownOnce(t *testing.T) {
+func TestAuditPage(t *testing.T) {
 	f := setup(t)
-	f.as(f.A)
-	page := f.get("/connect").Body.String()
-	for _, want := range []string{"https://eve-mcp.example.com/mcp", "EVE_MCP_TOKEN", "EVE_CF_ID", "EVE_CF_SECRET", "You have no token yet"} {
-		if !strings.Contains(page, want) {
-			t.Errorf("page lacks %q", want)
-		}
-	}
-	token := func() string {
-		t.Helper()
-		w := f.post("/connect/token")
-		_, rest, ok := strings.Cut(w.Body.String(), `<code class="token">`)
-		if w.Code != 200 || !ok || len(rest) < 64 || w.Header().Get("Cache-Control") != "no-store" {
-			t.Fatalf("%d %v", w.Code, w.Header())
-		}
-		return rest[:64]
-	}
-	first := token()
-	if !accounts.TokenMatches(f.User("1002"), first) {
-		t.Error("the token shown is not the user's")
-	}
-	second := token()
-	if u := f.User("1002"); first == second || accounts.TokenMatches(u, first) || !accounts.TokenMatches(u, second) {
-		t.Error("the old token was not replaced")
-	}
-	for _, p := range []string{"/connect", "/", "/activity"} {
-		if b := f.get(p).Body.String(); strings.Contains(b, first) || strings.Contains(b, second) {
-			t.Errorf("%s shows the token again", p)
-		}
-	}
-	if all := strings.Join(f.sent(), "") + f.logs.String(); strings.Contains(all, first) || strings.Contains(all, second) {
-		t.Error("token in an alert or the log")
-	}
-	if f.User("1003").TokenHash != nil || f.User("1001").TokenHash != nil {
-		t.Error("somebody else got a token")
-	}
-}
-
-func TestAuditPageAndLockoutBanner(t *testing.T) {
-	f := setup(t)
-	if err := f.audit.Record(ctx, security.AuditEntry{At: time.Now(), Listener: "public", AccessName: "abc.access", SourceIP: "203.0.113.9", Country: "NL", Tool: "can_fly", Outcome: "ok", Args: `{"target":"<b>"}`, ResponseBytes: 4321}); err != nil {
+	if err := f.audit.Record(ctx, security.AuditEntry{At: time.Now(), Listener: "public", SourceIP: "203.0.113.9", Country: "NL", Tool: "can_fly", Outcome: "ok", Args: `{"target":"<b>"}`, ResponseBytes: 4321}); err != nil {
 		t.Fatal(err)
 	}
 	body := f.get("/audit").Body.String()
-	for _, want := range []string{"203.0.113.9", "NL", "can_fly", "abc.access", "4321", "&lt;b&gt;"} {
+	for _, want := range []string{"203.0.113.9", "NL", "can_fly", "4321", "&lt;b&gt;"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("audit page lacks %q", want)
 		}
-	}
-	if strings.Contains(body, "/lockout/clear") {
-		t.Error("lockout banner without a lockout")
-	}
-	for range 5 {
-		f.lockout.Fail()
-	}
-	if !strings.Contains(f.get("/").Body.String(), "/lockout/clear") {
-		t.Error("no lockout banner")
-	}
-	if w := f.post("/lockout/clear"); w.Code != http.StatusSeeOther {
-		t.Errorf("clear: %d", w.Code)
-	}
-	if locked, _ := f.lockout.Locked(); locked {
-		t.Error("still locked")
 	}
 }
 
@@ -538,18 +479,19 @@ func TestPanelActions_AlertedAndAudited(t *testing.T) {
 		kind, detail string
 		do           func() *httptest.ResponseRecorder
 	}{
-		{"token_created", "", func() *httptest.ResponseRecorder { return f.post("/connect/token") }},
+		{"mcp_connected", "", func() *httptest.ResponseRecorder { return f.post(authorize(nil), "answer", "connect") }},
+		{"mcp_disconnected", "Bert", func() *httptest.ResponseRecorder { return f.post(bert + "/disconnect") }},
+		{"mcp_disconnected_all", "", func() *httptest.ResponseRecorder { return f.post("/admin/disconnect") }},
 		{"character_added", "Test Pilot", func() *httptest.ResponseRecorder { return f.callback(state, cookie) }},
 		{"character_removed", "Old Pilot", func() *httptest.ResponseRecorder { return f.post("/characters/8/remove") }},
-		{"lockout_cleared", "", func() *httptest.ResponseRecorder { return f.post("/lockout/clear") }},
 		{"ip_unbanned", "203.0.113.9", func() *httptest.ResponseRecorder { return f.post("/bans/remove", "addr", "203.0.113.9") }},
 		{"user_added", "Cleo", func() *httptest.ResponseRecorder {
-			return f.post("/admin/users", "name", "Cleo", "discord_id", "1004", "client_id", "c.access")
+			return f.post("/admin/users", "name", "Cleo", "discord_id", "1004")
 		}},
 		{"user_suspended", "Bert", func() *httptest.ResponseRecorder { return f.post(bert + "/suspend") }},
 		{"user_restored", "Bert", func() *httptest.ResponseRecorder { return f.post(bert + "/restore") }},
 		{"user_edited", "Bert", func() *httptest.ResponseRecorder {
-			return f.post(bert+"/edit", "name", "Bert", "discord_id", "1005", "client_id", "b.access")
+			return f.post(bert+"/edit", "name", "Bert", "discord_id", "1005")
 		}},
 		{"user_removed", "Bert", func() *httptest.ResponseRecorder { return f.post(bert+"/remove", "confirm", "Bert") }},
 		{"cut_off", "", func() *httptest.ResponseRecorder { return f.post("/admin/cut-off") }},
@@ -567,21 +509,6 @@ func TestPanelActions_AlertedAndAudited(t *testing.T) {
 		if len(rows) != 1 || rows[0].Tool != "("+c.kind+")" || rows[0].Listener != "panel" || rows[0].SourceIP != "192.0.2.1" || rows[0].Args != c.detail || rows[0].UserID != f.Admin.ID || rows[0].Country != "US" {
 			t.Errorf("%s: audit %+v", c.kind, rows)
 		}
-	}
-}
-
-func TestToken_NotMadeWithoutAuditRow(t *testing.T) {
-	f := setup(t)
-	db, err := sql.Open("sqlite", accounts.SharedPath(f.Options.Dir))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	if _, err := db.Exec("DROP TABLE audit_log"); err != nil {
-		t.Fatal(err)
-	}
-	if w := f.post("/connect/token"); w.Code != 500 || f.User("1001").TokenHash != nil {
-		t.Errorf("status %d", w.Code)
 	}
 }
 
@@ -716,7 +643,7 @@ func TestLogin_Refused(t *testing.T) {
 
 // Only a stranger or a made-up code counts towards a ban.
 func TestLogin_WhoIsRefused(t *testing.T) {
-	anna := discord.User{ID: "1002", MFA: true}
+	anna := discord.User{ID: "1002"}
 	for _, c := range []struct {
 		name    string
 		prepare func(f *fixture) error
@@ -727,11 +654,9 @@ func TestLogin_WhoIsRefused(t *testing.T) {
 		outcome string
 		counts  bool
 	}{
-		{"unknown", nil, discord.User{ID: "111111111111111111", MFA: true}, nil, 403, "This Discord account may not use the panel.", "denied_discord", true},
+		{"unknown", nil, discord.User{ID: "111111111111111111"}, nil, 403, "This Discord account may not use the panel.", "denied_discord", true},
 		{"rejected code", nil, discord.User{}, discord.ErrRejected, 403, "Discord did not accept", "denied_discord_code", true},
 		{"outage", nil, discord.User{}, errors.New("discord is down"), 502, "Discord sign-in failed", "", false},
-		{"no 2FA", nil, discord.User{ID: "1002"}, nil, 403, "Turn on two-factor authentication in Discord, then sign in again.", "denied_no_2fa", false},
-		{"admin without 2FA", nil, discord.User{ID: "1001"}, nil, 403, "Turn on two-factor", "denied_no_2fa", false},
 		{"suspended", func(f *fixture) error { return f.Suspend(ctx, f.A.ID) }, anna, nil, 403, "This account is suspended.", "denied_stopped", false},
 		{"cut off", func(f *fixture) error { return f.CutOff(ctx, true) }, anna, nil, 403, "Access is paused", "denied_stopped", false},
 	} {
@@ -785,8 +710,8 @@ func TestLocalDoor_Limits(t *testing.T) {
 	f := setupPanel(t, true)
 	f.Character(f.Admin, 7, "Zed")
 	bert := "/admin/users/" + f.B.ID
-	for _, p := range []string{"/connect/token", "/characters/add", "/admin/users", bert + "/edit", bert + "/remove"} {
-		w := f.post(p, "confirm", "Bert", "name", "New", "discord_id", "1009", "client_id", "n.access")
+	for _, p := range []string{"/oauth/authorize", "/oauth/token", "/oauth/revoke", "/characters/add", "/admin/users", bert + "/edit", bert + "/remove"} {
+		w := f.post(p, "confirm", "Bert", "name", "New", "discord_id", "1009")
 		if w.Code != 404 && w.Code != 405 {
 			t.Errorf("%s: %d", p, w.Code)
 		}
@@ -794,18 +719,18 @@ func TestLocalDoor_Limits(t *testing.T) {
 	if w := f.get("/callback"); w.Code != 404 {
 		t.Errorf("/callback: %d", w.Code)
 	}
-	if l, _ := f.List(ctx); len(l) != 3 || f.User("1003").Name != "Bert" || f.User("1001").TokenHash != nil {
+	if l, _ := f.List(ctx); len(l) != 3 || f.User("1003").Name != "Bert" {
 		t.Errorf("changed: %+v", l)
 	}
 	for _, p := range []string{"/", "/connect", "/admin"} {
 		b := f.get(p).Body.String()
-		for _, action := range []string{"/connect/token", "/characters/add", `action="/admin/users"`, "/edit", "/admin/users/" + f.B.ID + "/remove"} {
+		for _, action := range []string{"/characters/add", `action="/admin/users"`, "/edit", "/admin/users/" + f.B.ID + "/remove"} {
 			if strings.Contains(b, action) {
 				t.Errorf("%s offers %s, which does not work", p, action)
 			}
 		}
 	}
-	for _, p := range []string{bert + "/suspend", bert + "/restore", "/admin/cut-off", "/admin/let-in"} {
+	for _, p := range []string{bert + "/disconnect", "/admin/disconnect", bert + "/suspend", bert + "/restore", "/admin/cut-off", "/admin/let-in"} {
 		if w := f.post(p); w.Code != http.StatusSeeOther {
 			t.Errorf("%s: %d", p, w.Code)
 		}

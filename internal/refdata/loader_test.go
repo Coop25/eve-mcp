@@ -63,8 +63,8 @@ func newServer(t *testing.T, body []byte) *server {
 	return s
 }
 
-func newStore(t *testing.T) *store.Shared {
-	st, err := store.OpenShared(filepath.Join(t.TempDir(), "t.db"))
+func newStore(t *testing.T) *store.Ref {
+	st, err := store.OpenRef(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

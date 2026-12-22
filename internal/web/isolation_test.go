@@ -39,22 +39,23 @@ func TestIsolation_Routes(t *testing.T) {
 	const annas, berts, nobodys = 2001, 2002, 2999
 	f.Character(f.A, annas, "Alpha")
 	f.Character(f.B, berts, "Bravo")
-	f.Token(f.B)
+	bertsToken := f.Token(f.B)
+	_, bertsConn, err := f.Caller(ctx, bertsToken)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, u := range []accounts.User{f.A, f.B} {
 		name := map[string]string{f.A.ID: "Alpha", f.B.ID: "Bravo"}[u.ID]
-		if err := f.audit.Record(ctx, security.AuditEntry{At: time.Now(), UserID: u.ID, Listener: security.ListenerPublic, AccessName: u.ClientID, SourceIP: "192.0.2.77", Tool: "can_fly", Outcome: "ok", Args: name + " args"}); err != nil {
+		if err := f.audit.Record(ctx, security.AuditEntry{At: time.Now(), UserID: u.ID, Listener: security.ListenerPublic, SourceIP: "192.0.2.77", Tool: "can_fly", Outcome: "ok", Args: name + " args"}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for range 5 {
-		f.userLockouts.Fail(f.B.ID)
-	}
-	marks := []string{"Bravo", "Bert", f.B.ID, f.B.DiscordID, f.B.ClientID, "locked for you"}
+	marks := []string{"Bravo", "Bert", bertsConn, f.B.ID, f.B.DiscordID}
 	before := f.everythingOf(f.B)
 
 	// The marks do show up where they belong, or the test would prove nothing.
 	f.as(f.B)
-	if home, act := f.get("/").Body.String(), f.get("/activity").Body.String(); !strings.Contains(home, "Bravo") || !strings.Contains(home, "Bert") || !strings.Contains(home, "locked for you") || !strings.Contains(act, "Bravo args") {
+	if home, act := f.get("/").Body.String(), f.get("/activity").Body.String(); !strings.Contains(home, "Bravo") || !strings.Contains(home, "Bert") || !strings.Contains(act, "Bravo args") {
 		t.Fatal("Bert does not see his own data")
 	}
 
@@ -64,6 +65,9 @@ func TestIsolation_Routes(t *testing.T) {
 		theirs, unknown := fmt.Sprint(berts), fmt.Sprint(nobodys)
 		if strings.HasPrefix(path, "/admin/users/") {
 			theirs, unknown = f.B.ID, strings.Repeat("0", 32)
+		}
+		if strings.HasPrefix(path, "/connections/") {
+			theirs, unknown = bertsConn, strings.Repeat("0", 32)
 		}
 		ask := func(id string) string {
 			f.as(f.A)
@@ -82,11 +86,11 @@ func TestIsolation_Routes(t *testing.T) {
 			t.Errorf("%s: somebody else's gives %q, an unknown one %q", rt.pattern, a, b)
 		}
 	}
+	if _, _, err := f.Caller(ctx, bertsToken); err != nil {
+		t.Errorf("Bert was disconnected: %v", err)
+	}
 	if after := f.everythingOf(f.B); after != before {
 		t.Errorf("Bert's data changed:\n%s\n%s", before, after)
-	}
-	if locked, _ := f.userLockouts.Locked(f.B.ID); !locked {
-		t.Error("Anna cleared Bert's lockout")
 	}
 	for len(f.synced) > 0 {
 		if s := <-f.synced; strings.HasPrefix(s, f.B.ID) {
@@ -138,7 +142,7 @@ func TestSession_EndsWithTheUsersAccess(t *testing.T) {
 			return f.Restore(ctx, f.A.ID)
 		},
 		"edited": func(f *fixture) error {
-			return f.Edit(ctx, f.A.ID, accounts.NewUser{Name: "Anna", DiscordID: "1009", ClientID: "a.access"})
+			return f.Edit(ctx, f.A.ID, accounts.NewUser{Name: "Anna", DiscordID: "1009"})
 		},
 		"cut off": func(f *fixture) error { return f.CutOff(ctx, true) },
 		"cut off and let in": func(f *fixture) error {

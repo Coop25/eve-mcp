@@ -5,14 +5,20 @@ package accountstest
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
+	"errors"
 	"log/slog"
+	"path/filepath"
 	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"modernc.org/sqlite/vfs/xts"
+
 	"github.com/Coop25/eve-mcp/internal/accounts"
+	"github.com/Coop25/eve-mcp/internal/secret"
 	"github.com/Coop25/eve-mcp/internal/store"
 )
 
@@ -124,6 +130,20 @@ func (f *Fixture) Character(u accounts.User, id int64, name string) {
 			f.t.Fatal(err)
 		}
 	}
+}
+
+// DropAuditLog breaks the audit log, so that nothing can be recorded.
+func (f *Fixture) DropAuditLog() error {
+	vfs, closer, err := xts.Register("", secret.Derive(f.Options.Key, "file shared"))
+	if err != nil {
+		return err
+	}
+	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(filepath.Join(f.Options.Dir, "eve-mcp.db"))+"?vfs="+vfs)
+	if err != nil {
+		return err
+	}
+	_, err = db.Exec("DROP TABLE audit_log")
+	return errors.Join(err, db.Close(), closer.Close())
 }
 
 // Revoked lists the EVE refresh tokens that were revoked.

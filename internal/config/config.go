@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/netip"
 	"net/url"
-	"regexp"
 	"strconv"
 	"strings"
 )
@@ -29,16 +28,15 @@ const (
 
 // Config is the validated configuration.
 type Config struct {
-	EVEClientID, EVEClientSecret, EVECallbackURL      string
-	SecretKey                                         [32]byte
-	PanelListenAddr, PanelHost, MCPListenAddr         string
-	CFAccessTeamDomain, CFAccessAUD, CFAccessClientID string
-	DiscordClientID, DiscordClientSecret              string
-	DiscordOwnerID                                    string // the admin
-	LocalPanelURL                                     string // of the local door; "" = there is none
-	PublicMCPURL                                      string // shown on the Connect page only
-	AlertDiscordWebhook                               string
-	DataDir, RefDataURL                               string
+	EVEClientID, EVEClientSecret, EVECallbackURL string
+	SecretKey                                    [32]byte
+	PanelListenAddr, PanelHost, MCPListenAddr    string
+	DiscordClientID, DiscordClientSecret         string
+	DiscordOwnerID                               string // the admin
+	LocalPanelURL                                string // of the local door; "" = there is none
+	PublicMCPURL                                 string // where clients reach /mcp
+	AlertDiscordWebhook                          string
+	DataDir, RefDataURL                          string
 }
 
 // Load reads the configuration through getenv and reports every problem at
@@ -67,9 +65,6 @@ func Load(getenv func(string) string) (Config, error) {
 		PanelHost:           required("PANEL_HOST"),
 		PanelListenAddr:     optional("PANEL_LISTEN_ADDR", defaultPanelAddr),
 		MCPListenAddr:       optional("MCP_LISTEN_ADDR", defaultMCPAddr),
-		CFAccessTeamDomain:  required("CF_ACCESS_TEAM_DOMAIN"),
-		CFAccessAUD:         required("CF_ACCESS_AUD"),
-		CFAccessClientID:    required("CF_ACCESS_CLIENT_ID"),
 		DiscordClientID:     required("DISCORD_CLIENT_ID"),
 		DiscordClientSecret: required("DISCORD_CLIENT_SECRET"),
 		DiscordOwnerID:      required("DISCORD_OWNER_ID"),
@@ -103,11 +98,10 @@ func Load(getenv func(string) string) (Config, error) {
 			fail("LOCAL_PANEL_URL must look like http://192.168.1.10:47615, with this machine's own LAN address")
 		}
 	}
-	if c.CFAccessClientID != "" && !IsClientID(c.CFAccessClientID) {
-		fail("CF_ACCESS_CLIENT_ID must be the service token's Client ID, which ends in .access, not its secret")
-	}
-	if strings.ContainsAny(c.CFAccessTeamDomain, "/:") {
-		fail("CF_ACCESS_TEAM_DOMAIN must be a bare hostname such as myteam.cloudflareaccess.com")
+	if c.PublicMCPURL != "" {
+		if err := checkMCP(c.PublicMCPURL, c.PanelHost); err != nil {
+			errs = append(errs, err)
+		}
 	}
 	if c.EVECallbackURL != "" {
 		if err := checkCallback(c.EVECallbackURL, c.PanelHost); err != nil {
@@ -161,8 +155,18 @@ func checkCallback(raw, panelHost string) error {
 	return nil
 }
 
-var clientIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,190}\.access$`)
-
-// IsClientID reports whether s looks like the client ID of an Access service
-// token. Its secret, which must not be stored, does not.
-func IsClientID(s string) bool { return clientIDPattern.MatchString(s) }
+// checkMCP checks the address clients are given. They compare it letter by
+// letter, so it must be written as they write it.
+func checkMCP(raw, panelHost string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || raw != u.Scheme+"://"+browserHost(u.Scheme, u.Host)+"/mcp" {
+		return errors.New("PUBLIC_MCP_URL must look like https://eve-mcp.example.com/mcp, in lower case")
+	}
+	if u.Scheme != "https" && (u.Scheme != "http" || u.Hostname() != "localhost") {
+		return errors.New("PUBLIC_MCP_URL must be https (plain http works only for localhost)")
+	}
+	if u.Host == browserHost(u.Scheme, panelHost) {
+		return errors.New("PUBLIC_MCP_URL must have another host than PANEL_HOST")
+	}
+	return nil
+}

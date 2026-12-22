@@ -1,34 +1,79 @@
 package web
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/Coop25/eve-mcp/internal/accounts"
+	"github.com/Coop25/eve-mcp/internal/oauth"
 	"github.com/Coop25/eve-mcp/internal/store"
 )
 
 type connectData struct {
-	Local     bool
-	PublicURL string
-	HasToken  bool
-	Token     string // only in answer to making it
+	Local               bool
+	PublicURL, ClientID string
+	Connections         []store.Connection
 }
 
-func (s *userPages) connect(w http.ResponseWriter, r *http.Request, _ *accounts.Space) {
-	s.render(w, r, "connect", "Connect", connectData{Local: s.local, PublicURL: s.mcpURL, HasToken: who(r).TokenHash != nil})
-}
-
-// newToken replaces the user's MCP token and shows it, this once.
-func (s *userPages) newToken(w http.ResponseWriter, r *http.Request, sp *accounts.Space) {
-	if !s.sensitive(w, r, "token_created", "") {
-		return
-	}
-	token, err := sp.NewToken(r.Context())
+func (s *userPages) connect(w http.ResponseWriter, r *http.Request, sp *accounts.Space) {
+	l, err := sp.Connections(r.Context())
 	if err != nil {
-		s.fail(w, "make MCP token", err)
+		s.fail(w, "list MCP connections", err)
 		return
 	}
-	s.render(w, r, "connect", "Connect", connectData{Local: s.local, PublicURL: s.mcpURL, HasToken: true, Token: token})
+	s.render(w, r, "connect", "Connect", connectData{Local: s.local, PublicURL: s.mcpURL, ClientID: oauth.ClientID, Connections: l})
+}
+
+// disconnect ends one of the user's own connections.
+func (s *userPages) disconnect(w http.ResponseWriter, r *http.Request, sp *accounts.Space) {
+	err := sp.Disconnect(r.Context(), r.PathValue("id"))
+	if errors.Is(err, store.ErrNotFound) {
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		s.fail(w, "disconnect", err)
+		return
+	}
+	http.Redirect(w, r, "/connect", http.StatusSeeOther)
+}
+
+type consentData struct {
+	Problem string // why this cannot be agreed to
+	Name    string
+	Action  string // where the answer goes
+}
+
+// consent asks the user whether to connect the MCP client that sent them here.
+// It always asks: otherwise any program on their computer could connect itself
+// unseen.
+func (s *userPages) consent(w http.ResponseWriter, r *http.Request, _ *accounts.Space) {
+	if _, ok := s.request(w, r); ok {
+		s.render(w, r, "consent", "Connect to your account?", consentData{Name: who(r).Name, Action: r.URL.RequestURI()})
+	}
+}
+
+// request checks what the client asks for, telling the user if it is not right.
+func (s *userPages) request(w http.ResponseWriter, r *http.Request) (oauth.Request, bool) {
+	req, err := s.oauth.Parse(r.URL.Query())
+	if err != nil {
+		s.renderStatus(w, r, http.StatusBadRequest, "consent", "This can't be connected", consentData{Problem: err.Error()})
+	}
+	return req, err == nil
+}
+
+func (s *userPages) decide(w http.ResponseWriter, r *http.Request, _ *accounts.Space) {
+	req, ok := s.request(w, r)
+	if !ok {
+		return
+	}
+	if r.PostFormValue("answer") != "connect" {
+		http.Redirect(w, r, s.oauth.Deny(req), http.StatusSeeOther)
+		return
+	}
+	if s.sensitive(w, r, "mcp_connected", "") {
+		http.Redirect(w, r, s.oauth.Grant(who(r), req), http.StatusSeeOther)
+	}
 }
 
 // activity lists the user's own MCP calls.
@@ -39,17 +84,4 @@ func (s *userPages) activity(w http.ResponseWriter, r *http.Request, sp *account
 		return
 	}
 	s.render(w, r, "activity", "Activity", struct{ Rows []store.AuditEntry }{rows})
-}
-
-// clearLockout reopens MCP for the user, and for everybody when it is the
-// admin who asks.
-func (s *userPages) clearLockout(w http.ResponseWriter, r *http.Request, sp *accounts.Space) {
-	if !s.sensitive(w, r, "lockout_cleared", "") {
-		return
-	}
-	s.userLockouts.Clear(sp.UserID())
-	if who(r).Admin {
-		s.lockout.Clear()
-	}
-	http.Redirect(w, r, "/", http.StatusSeeOther)
 }

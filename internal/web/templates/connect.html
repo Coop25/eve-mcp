@@ -1,34 +1,13 @@
 {{define "content"}}
-<p>Endpoint: <code>{{.PublicURL}}</code>. It needs your MCP token and your Cloudflare Access service token, and serves only your characters.</p>
-
-<h2>MCP token</h2>
-{{if .Token}}
-<p><code class="token">{{.Token}}</code></p>
-<p class="hint">Store it in the environment variable <code>EVE_MCP_TOKEN</code> now: it is shown only this once.</p>
-{{else if .Local}}
-<p class="hint">A token can only be made at the panel's normal address.</p>
-{{else}}
-<p>{{if .HasToken}}You have a token. It cannot be shown again; if you lost it, make a new one.{{else}}You have no token yet.{{end}}</p>
-<form method="post" action="/connect/token"><button{{if .HasToken}} class="danger"{{end}}>New token</button>
-{{if .HasToken}}<p class="hint">The old token stops working on the next request. Update every client before using it again: five calls with the old token ban your address.</p>{{end}}</form>
-{{end}}
-
-<h2>Environment variables</h2>
-<p>Set these for your user on the desktop. The snippets below refer to them by name, so no secret ends up in a config file.</p>
-<ul>
-<li><code>EVE_MCP_TOKEN</code>: the MCP token above</li>
-<li><code>EVE_CF_ID</code>: Cloudflare Access service token client ID, from the admin</li>
-<li><code>EVE_CF_SECRET</code>: Cloudflare Access service token client secret, from the admin</li>
-</ul>
-
 <h2>Claude Code</h2>
-<p>Keep the single quotes: with double quotes the shell would write the secrets themselves into the config.</p>
-<pre>claude mcp add --scope user --transport http eve {{.PublicURL}} --header 'Authorization: Bearer ${EVE_MCP_TOKEN}' --header 'CF-Access-Client-Id: ${EVE_CF_ID}' --header 'CF-Access-Client-Secret: ${EVE_CF_SECRET}'</pre>
-
+<pre>claude mcp add --scope user --transport http --client-id {{.ClientID}} eve {{.PublicURL}}
+claude mcp login eve</pre>
 <h2>Codex</h2>
-<p>In <code>~/.codex/config.toml</code>:</p>
-<pre>[mcp_servers.eve]
-url = "{{.PublicURL}}"
-bearer_token_env_var = "EVE_MCP_TOKEN"
-env_http_headers = { "CF-Access-Client-Id" = "EVE_CF_ID", "CF-Access-Client-Secret" = "EVE_CF_SECRET" }</pre>
+<pre>codex mcp add eve --url {{.PublicURL}} --oauth-client-id {{.ClientID}}</pre>
+<h2>Connected</h2>
+<table>
+<tr><th>Program</th><th>Connected</th><th>Last used</th><th></th></tr>
+{{range .Connections}}<tr><td>{{or .Client "Not used yet"}}</td><td>{{utc .AddedAt}}</td><td>{{utc .LastUsed}}</td><td><form method="post" action="/connections/{{.ID}}/disconnect"><button>Disconnect</button></form></td></tr>
+{{else}}<tr><td colspan="4">Nothing is connected.</td></tr>
+{{end}}</table>
 {{end}}

@@ -1,6 +1,7 @@
 package security
 
 import (
+	"crypto/rand"
 	"io"
 	"net/netip"
 	"path/filepath"
@@ -19,7 +20,7 @@ type bansFixture struct {
 }
 
 func newBans(t *testing.T) *bansFixture {
-	st, err := store.OpenShared(filepath.Join(t.TempDir(), "t.db"))
+	st, err := store.OpenShared(filepath.Join(t.TempDir(), "t.db"), []byte(rand.Text() + rand.Text())[:32])
 	if err != nil {
 		t.Fatal(err)
 	}

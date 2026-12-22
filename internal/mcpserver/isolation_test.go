@@ -3,20 +3,19 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Coop25/eve-mcp/internal/accounts"
 	"github.com/Coop25/eve-mcp/internal/store"
 )
 
-// as makes a request on behalf of another user.
-func (e *endpoint) as(u accounts.User, token string) func(*http.Request) {
+// with sends another token.
+func with(token string) func(*http.Request) {
 	return func(r *http.Request) {
-		r.Header.Set("Cf-Access-Jwt-Assertion", e.jwtOf(u.ClientID))
 		r.Header.Set("Authorization", "Bearer "+token)
 	}
 }
@@ -31,7 +30,7 @@ func TestIsolation_Tools(t *testing.T) {
 	e.users.Character(e.users.B, 900000001, "Quorra")
 	b := e.users.Of(e.users.B).Store
 	must(t, b.ReplaceSkills(ctx, 900000001, store.SkillSet{TotalSP: secretSP, UpdatedAt: t0, Rows: []store.SkillRow{{SkillID: gunnery, TrainedLevel: 5, ActiveLevel: 5, SP: secretSP}}}))
-	if w := e.request(listCall, e.as(e.users.B, e.users.Token(e.users.B))); !strings.Contains(w.Body.String(), "Quorra corp") || !strings.Contains(w.Body.String(), "7654321") {
+	if w := e.request(listCall, with(e.users.Token(e.users.B))); !strings.Contains(w.Body.String(), "Quorra corp") || !strings.Contains(w.Body.String(), "7654321") {
 		t.Fatalf("Bert does not see his own character, so nothing would be tested: %s", w.Body)
 	}
 
@@ -68,7 +67,7 @@ func TestIsolation_Tools(t *testing.T) {
 				t.Errorf("%s: argument %s is a %v, which this test cannot fill", tool.Name, arg, p.Type)
 				continue
 			}
-			with := func(v string) string {
+			asking := func(v string) string {
 				args := map[string]any{arg: v}
 				for k, x := range base {
 					if k != arg {
@@ -78,9 +77,9 @@ func TestIsolation_Tools(t *testing.T) {
 				// The answer may repeat what was asked.
 				return strings.ReplaceAll(e.request(call(tool.Name, args)).Body.String(), v, "ASKED")
 			}
-			unknown := with("Nobody-at-all")
+			unknown := asking("Nobody-at-all")
 			for _, v := range []string{"Quorra", "quorra", "Quorra label", "900000001", "Quorra corp"} {
-				if got := with(v); got != unknown {
+				if got := asking(v); got != unknown {
 					t.Errorf("%s with %s=%q\n got %s\nwant %s", tool.Name, arg, v, got, unknown)
 				}
 			}
@@ -88,84 +87,106 @@ func TestIsolation_Tools(t *testing.T) {
 	}
 }
 
-// Only a user's own service token and own MCP token go together.
-func TestAuth_Pairings(t *testing.T) {
+func TestAuth_WhoseData(t *testing.T) {
 	e := newEndpoint(t)
-	users := []accounts.User{e.users.Admin, e.users.A, e.users.B}
-	tokens := map[string]string{e.users.Admin.ID: e.users.Token(e.users.Admin), e.users.A.ID: e.token, e.users.B.ID: e.users.Token(e.users.B)}
-	n := 0
-	for _, who := range users {
-		for _, whose := range users {
-			n++
-			w := e.request(listCall, e.as(who, tokens[whose.ID]), header("Cf-Connecting-Ip", fmt.Sprintf("198.51.100.%d", n)))
-			want := 401
-			if who.ID == whose.ID {
-				want = 200
+	e.users.Character(e.users.B, 2, "Kim")
+	for _, c := range []struct{ token, sees, not string }{{e.token, "Zed", "Kim"}, {e.users.Token(e.users.B), "Kim", "Zed"}} {
+		if w := e.request(listCall, with(c.token)); w.Code != 200 || !strings.Contains(w.Body.String(), c.sees) || strings.Contains(w.Body.String(), c.not) {
+			t.Errorf("want %s only: %d %s", c.sees, w.Code, w.Body)
+		}
+	}
+	if w := e.request(listCall, with(e.users.Token(e.users.Admin))); strings.Contains(w.Body.String(), "Zed") || strings.Contains(w.Body.String(), "Kim") {
+		t.Errorf("the admin sees %s", w.Body)
+	}
+}
+
+const loginAt = `Bearer resource_metadata="https://eve-mcp.example/.well-known/oauth-protected-resource/mcp"`
+
+// What is refused, what the client is told, and what counts towards a ban.
+func TestAuth_WhatCounts(t *testing.T) {
+	plain := header("X", "")
+	for name, c := range map[string]struct {
+		edit    func(e *endpoint) func(*http.Request)
+		status  int
+		login   string // WWW-Authenticate
+		outcome string // audited, "" for not at all
+		banned  bool
+	}{
+		"no token":   {func(*endpoint) func(*http.Request) { return header("Authorization", "") }, 401, loginAt, "", false},
+		"made up":    {func(*endpoint) func(*http.Request) { return with("x") }, 401, loginAt + `, error="invalid_token"`, "denied_token", true},
+		"empty":      {func(*endpoint) func(*http.Request) { return with("") }, 401, loginAt + `, error="invalid_token"`, "denied_token", true},
+		"not Bearer": {func(e *endpoint) func(*http.Request) { return header("Authorization", "Basic "+e.token) }, 401, loginAt + `, error="invalid_token"`, "denied_token", true},
+		"two tokens": {func(e *endpoint) func(*http.Request) {
+			return func(r *http.Request) { r.Header.Add("Authorization", "Bearer "+e.token) }
+		}, 401, loginAt + `, error="invalid_token"`, "denied_token", true},
+		"refresh token": {func(e *endpoint) func(*http.Request) { return with(e.users.Login(e.users.A).Refresh) }, 401, loginAt + `, error="invalid_token"`, "denied_token", true},
+		"disconnected": {func(e *endpoint) func(*http.Request) {
+			old := e.users.Token(e.users.B)
+			must(t, e.users.Disconnect(ctx, e.users.B.ID))
+			return with(old)
+		}, 401, loginAt + `, error="invalid_token"`, "", false},
+		"expired": {func(e *endpoint) func(*http.Request) {
+			old := e.users.Token(e.users.B)
+			e.users.Advance(9 * time.Hour)
+			e.token = e.users.Token(e.users.A)
+			return with(old)
+		}, 401, loginAt + `, error="invalid_token"`, "", false},
+		"suspended member": {func(e *endpoint) func(*http.Request) {
+			tok := e.users.Token(e.users.B)
+			must(t, e.users.Suspend(ctx, e.users.B.ID))
+			return with(tok)
+		}, 403, "", "denied_stopped", false},
+		"cut off": {func(e *endpoint) func(*http.Request) { must(t, e.users.CutOff(ctx, true)); return plain }, 403, "", "denied_stopped", false},
+	} {
+		e := newEndpoint(t)
+		edit := c.edit(e)
+		for range 5 {
+			w := e.request(listCall, edit)
+			if w.Code != c.status || w.Header().Get("WWW-Authenticate") != c.login || strings.Contains(w.Body.String(), "Zed") {
+				t.Errorf("%s: %d %q %s", name, w.Code, w.Header().Get("WWW-Authenticate"), w.Body)
 			}
-			if w.Code != want || (who.ID != e.users.A.ID && strings.Contains(w.Body.String(), "Zed")) {
-				t.Errorf("%s's service token with %s's MCP token: %d %s", who.Name, whose.Name, w.Code, w.Body)
+		}
+		rows := e.auditRows()
+		if c.outcome == "" && len(rows) != 0 || c.outcome != "" && (len(rows) != 5 || rows[0].Outcome != c.outcome) {
+			t.Errorf("%s: audited %+v", name, rows)
+		}
+		for _, id := range []string{"1002", "1003"} {
+			if u := e.users.User(id); !u.LastMCP.IsZero() {
+				t.Errorf("%s: noted as a use of MCP", name)
 			}
+		}
+		must(t, e.users.CutOff(ctx, false))
+		if w := e.request(listCall); (w.Code == 403) != c.banned {
+			t.Errorf("%s: %d afterwards, banned should be %v", name, w.Code, c.banned)
+		}
+		if w := e.request(listCall, header("Cf-Connecting-Ip", "198.51.100.2")); w.Code != 200 {
+			t.Errorf("%s: one address closed MCP for others: %d", name, w.Code)
 		}
 	}
 }
 
-func TestAuth_WhatCounts(t *testing.T) {
-	stranger := accounts.User{ClientID: "stranger.access"}
-	for name, c := range map[string]struct {
-		edit                    func(e *endpoint) func(*http.Request)
-		status                  int
-		outcome                 string
-		banned, all, onlyMyself bool
-	}{
-		"no Access token": {func(*endpoint) func(*http.Request) { return header("Cf-Access-Jwt-Assertion", "") }, 403, "denied_access", true, true, false},
-		"unknown service": {func(e *endpoint) func(*http.Request) { return e.as(stranger, e.token) }, 403, "denied_unknown_user", true, false, false},
-		"wrong MCP token": {func(*endpoint) func(*http.Request) { return header("Authorization", "Bearer x") }, 401, "denied_bearer", true, false, true},
-		"suspended member": {func(e *endpoint) func(*http.Request) {
-			must(e.t, e.users.Suspend(ctx, e.users.A.ID))
-			return header("X", "")
-		}, 403, "denied_stopped", false, false, false},
-		"cut off": {func(e *endpoint) func(*http.Request) { must(e.t, e.users.CutOff(ctx, true)); return header("X", "") }, 403, "denied_stopped", false, false, false},
-	} {
-		undo := func(e *endpoint) {
-			must(t, e.users.Restore(ctx, e.users.A.ID))
-			must(t, e.users.CutOff(ctx, false))
-		}
-		try := func(e *endpoint, edit func(*http.Request), ip string) *httptest.ResponseRecorder {
-			return e.request(listCall, edit, header("Cf-Connecting-Ip", ip))
-		}
-		// Five times from one address.
-		e := newEndpoint(t)
-		edit := c.edit(e)
-		for range 5 {
-			if w := try(e, edit, "198.51.100.1"); w.Code != c.status || strings.Contains(w.Body.String(), "Zed") {
-				t.Errorf("%s: %d %s", name, w.Code, w.Body)
-			}
-		}
-		if row := e.auditRows()[0]; row.Outcome != c.outcome {
-			t.Errorf("%s: audited %+v", name, row)
-		}
-		if u := e.users.User("1002"); !u.LastMCP.IsZero() {
-			t.Errorf("%s: noted as a use of MCP", name)
-		}
-		undo(e)
-		if w := try(e, header("X", ""), "198.51.100.1"); (w.Code == 403) != c.banned {
-			t.Errorf("%s: %d afterwards, banned should be %v", name, w.Code, c.banned)
-		}
-		if w := try(e, header("X", ""), "198.51.100.2"); w.Code != 200 {
-			t.Errorf("%s: one address closed MCP for others: %d", name, w.Code)
-		}
-		// Five times from five addresses.
-		e = newEndpoint(t)
-		edit = c.edit(e)
-		for i := range 5 {
-			try(e, edit, fmt.Sprintf("198.51.100.%d", i))
-		}
-		undo(e)
-		if w := try(e, header("X", ""), "198.51.100.77"); (w.Code == 503) != (c.all || c.onlyMyself) {
-			t.Errorf("%s: %d for the user", name, w.Code)
-		}
-		if w := try(e, e.as(e.users.B, e.users.Token(e.users.B)), "198.51.100.78"); (w.Code == 503) != c.all {
-			t.Errorf("%s: %d for another user", name, w.Code)
+// Clients read this before they have anything to log in with.
+func TestPublic_SaysWhereToLogIn(t *testing.T) {
+	e := newEndpoint(t)
+	get := func(edit ...func(*http.Request)) *httptest.ResponseRecorder {
+		return e.request("", append([]func(*http.Request){header("Authorization", ""), func(r *http.Request) {
+			r.Method, r.URL.Path = "GET", "/.well-known/oauth-protected-resource/mcp"
+		}}, edit...)...)
+	}
+	if w := get(); w.Code != 200 || !strings.Contains(w.Body.String(), `"authorization_servers":["https://eve.example"]`) {
+		t.Errorf("%d %s", w.Code, w.Body)
+	}
+	if w := get(header("Cf-Ipcountry", "NL")); w.Code != 403 {
+		t.Errorf("from NL: %d", w.Code)
+	}
+}
+
+func TestClientName(t *testing.T) {
+	e := newEndpoint(t)
+	for ua, want := range map[string]string{"claude-code/2.1.355 (sdk-cli)": "Claude Code", "codex-mcp-client/0.179.0": "Codex", "<b>curl": "Another MCP client", "": "Another MCP client"} {
+		e.request(listCall, header("User-Agent", ua))
+		if l, err := e.users.Of(e.users.A).Connections(ctx); err != nil || len(l) != 1 || l[0].Client != want {
+			t.Errorf("%q: %+v %v", ua, l, err)
 		}
 	}
 }
@@ -174,11 +195,20 @@ func TestAuth_WhatCounts(t *testing.T) {
 func TestStopped_DuringCall(t *testing.T) {
 	type none struct{}
 	for name, stop := range map[string]func(*endpoint) error{
-		"suspended": func(e *endpoint) error { return e.users.Suspend(ctx, e.users.A.ID) },
-		"removed":   func(e *endpoint) error { return e.users.Remove(ctx, e.users.A.ID) },
-		"cut off":   func(e *endpoint) error { return e.users.CutOff(ctx, true) },
+		"suspended":        func(e *endpoint) error { return e.users.Suspend(ctx, e.users.A.ID) },
+		"removed":          func(e *endpoint) error { return e.users.Remove(ctx, e.users.A.ID) },
+		"disconnected":     func(e *endpoint) error { return e.users.Disconnect(ctx, e.users.A.ID) },
+		"all disconnected": func(e *endpoint) error { return e.users.DisconnectAll(ctx) },
+		"this client disconnected": func(e *endpoint) error {
+			_, id, err := e.users.Caller(ctx, e.token)
+			if err != nil {
+				return err
+			}
+			return e.users.Of(e.users.A).Disconnect(ctx, id)
+		},
+		"cut off": func(e *endpoint) error { return e.users.CutOff(ctx, true) },
 		"cut off by another process": func(e *endpoint) error {
-			s, err := store.OpenShared(e.dbPath)
+			s, err := accounts.OpenShared(e.users.Options.Dir, e.users.Options.Key)
 			if err != nil {
 				return err
 			}
@@ -210,7 +240,7 @@ func TestLocation_PerUser(t *testing.T) {
 	if w := e.request(list); strings.Contains(w.Body.String(), `"where"`) {
 		t.Error("one user's setting opened location tools for another")
 	}
-	if w := e.request(list, e.as(e.users.B, e.users.Token(e.users.B))); !strings.Contains(w.Body.String(), `"where"`) {
+	if w := e.request(list, with(e.users.Token(e.users.B))); !strings.Contains(w.Body.String(), `"where"`) {
 		t.Errorf("not served to the user who turned it on: %s", w.Body)
 	}
 }

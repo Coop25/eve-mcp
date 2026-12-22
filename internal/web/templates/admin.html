@@ -5,26 +5,26 @@
 <button>Let everyone back in</button>
 </form>
 {{else}}<form method="post" action="/admin/cut-off"><button class="danger">Cut off everyone</button></form>
-{{end}}
+{{end}}<form method="post" action="/admin/disconnect"><button>Disconnect MCP for everyone</button></form>
 <h2>Users</h2>
 <table>
-<tr><th>User</th><th>Discord ID</th><th>Cloudflare client ID</th><th>Characters</th><th>Last MCP use</th><th>Status</th><th></th></tr>
-{{range .Users}}<tr><td>{{.Name}}</td><td>{{.DiscordID}}</td><td class="args">{{.ClientID}}</td><td>{{.Characters}}</td><td>{{utc .LastMCP}}</td>
-<td>{{if .Removing}}being removed{{else if .Suspended}}suspended{{else if and $.CutOff (not .Admin)}}cut off{{else}}active{{end}}{{if not .LockedUntil.IsZero}}, MCP locked until {{utc .LockedUntil}}{{end}}</td>
-<td>{{if .Admin}}admin{{else if not .Removing}}<div class="actions">
-{{if .Suspended}}<form method="post" action="/admin/users/{{.ID}}/restore"><button>Restore</button></form>
+<tr><th>User</th><th>Discord ID</th><th>Last MCP use</th><th>Status</th><th></th></tr>
+{{range .Users}}<tr><td>{{.Name}}</td><td>{{.DiscordID}}</td><td>{{utc .LastMCP}}</td>
+<td>{{if .Removing}}being removed{{else if .Suspended}}suspended{{else if and $.CutOff (not .Admin)}}cut off{{else}}active{{end}}</td>
+<td>{{if not .Removing}}<div class="actions">
+<form method="post" action="/admin/users/{{.ID}}/disconnect"><button>Disconnect MCP</button></form>
+{{if not .Admin}}{{if .Suspended}}<form method="post" action="/admin/users/{{.ID}}/restore"><button>Restore</button></form>
 {{else}}<form method="post" action="/admin/users/{{.ID}}/suspend"><button>Suspend</button></form>{{end}}
 {{if not $.Local}}<details><summary>Edit</summary>
 <form class="fields" method="post" action="/admin/users/{{.ID}}/edit">
 <label>Name <input name="name" value="{{.Name}}" maxlength="50" required></label>
 <label>Discord ID <input name="discord_id" value="{{.DiscordID}}" inputmode="numeric" required></label>
-<label>Cloudflare client ID <input name="client_id" value="{{.ClientID}}" maxlength="200" required></label>
 <button>Save</button><p class="hint">Signs them out of the panel. Their data stays.</p></form></details>
 <details><summary>Remove</summary>
 <form class="fields" method="post" action="/admin/users/{{.ID}}/remove">
-<p>Deletes their characters and data here and revokes their EVE tokens. There is no undo. Delete their service token in Cloudflare as well.</p>
+<p>Deletes their characters and data here and revokes their EVE tokens. There is no undo. Backups made before keep it until they expire, 30 days unless you changed that.</p>
 <label>Type “{{.Name}}” to confirm <input name="confirm" autocomplete="off" required></label>
-<button class="danger">Remove</button></form></details>{{end}}
+<button class="danger">Remove</button></form></details>{{end}}{{end}}
 </div>{{end}}</td></tr>
 {{end}}</table>
 
@@ -33,8 +33,7 @@
 <form class="fields" method="post" action="/admin/users">
 <label>Name <input name="name" value="{{.New.Name}}" maxlength="50" required></label>
 <label>Discord ID <input name="discord_id" value="{{.New.DiscordID}}" inputmode="numeric" required></label>
-<label>Cloudflare client ID <input name="client_id" value="{{.New.ClientID}}" maxlength="200" required></label>
 <button>Add</button>
-<p class="hint">Make their service token in Cloudflare first. They need two-factor authentication on in Discord to sign in.</p>
+<p class="hint">They can then sign in here with Discord.</p>
 </form>{{end}}
 {{end}}

@@ -59,7 +59,7 @@ type refSkill struct {
 // Load downloads the reference-data tar.xz from url and replaces the store's
 // reference data in one transaction. loaded is false when the archive's build
 // is the stored one. On any error the stored data stays as it was.
-func Load(ctx context.Context, hc *http.Client, url, userAgent string, st *store.Shared) (loaded bool, err error) {
+func Load(ctx context.Context, hc *http.Client, url, userAgent string, st *store.Ref) (loaded bool, err error) {
 	stored, err := st.RefBuild(ctx)
 	if err != nil {
 		return false, err

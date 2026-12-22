@@ -38,7 +38,7 @@ func localAccess(args []string, getenv func(string) string, out io.Writer) error
 	if cfg.LocalPanelURL == "" {
 		return errors.New("LOCAL_PANEL_URL is not set, so there is no local door")
 	}
-	st, err := store.OpenShared(accounts.SharedPath(cfg.DataDir))
+	st, err := accounts.OpenShared(cfg.DataDir, cfg.SecretKey)
 	if err != nil {
 		return err
 	}

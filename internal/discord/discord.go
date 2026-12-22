@@ -33,8 +33,7 @@ var ErrRejected = errors.New("discord: the code was rejected")
 
 // User is who signed in.
 type User struct {
-	ID  string
-	MFA bool // has two-factor authentication on
+	ID string
 }
 
 type statusError int
@@ -103,8 +102,7 @@ func (c *Client) Identify(ctx context.Context, code, redirect string) (User, err
 	}
 	req.Header.Set("Authorization", "Bearer "+tok.AccessToken)
 	var user struct {
-		ID  string `json:"id"`
-		MFA bool   `json:"mfa_enabled"`
+		ID string `json:"id"`
 	}
 	if err := c.do(req, &user); err != nil {
 		return User{}, fmt.Errorf("discord user: %w", err)
@@ -112,7 +110,7 @@ func (c *Client) Identify(ctx context.Context, code, redirect string) (User, err
 	if _, err := strconv.ParseUint(user.ID, 10, 64); err != nil {
 		return User{}, errors.New("discord user: no ID in the answer")
 	}
-	return User{ID: user.ID, MFA: user.MFA}, nil
+	return User{ID: user.ID}, nil
 }
 
 func (c *Client) do(req *http.Request, out any) error {

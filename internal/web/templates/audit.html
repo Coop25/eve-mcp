@@ -10,8 +10,8 @@
 <h2>Calls and panel actions</h2>
 <p>The last 1,000 MCP calls and sensitive panel actions. Results are never stored; entries are kept for 90 days. What members asked for is not shown.</p>
 <table>
-<tr><th>Time</th><th>Listener</th><th>User</th><th>Service token</th><th>Source</th><th>Country</th><th>Call</th><th>Outcome</th><th>Bytes</th><th>Arguments</th></tr>
-{{range .Rows}}<tr><td>{{utc .At}}</td><td>{{.Listener}}</td><td>{{.User}}</td><td class="args">{{.AccessName}}</td><td>{{.SourceIP}}</td><td>{{.Country}}</td><td>{{.Tool}}</td><td>{{.Outcome}}</td><td>{{.ResponseBytes}}</td><td class="args">{{if .HiddenArgs}}<i>not shown</i>{{else}}{{.Args}}{{end}}</td></tr>
-{{else}}<tr><td colspan="10">No calls yet.</td></tr>
+<tr><th>Time</th><th>Listener</th><th>User</th><th>Source</th><th>Country</th><th>Call</th><th>Outcome</th><th>Bytes</th><th>Arguments</th></tr>
+{{range .Rows}}<tr><td>{{utc .At}}</td><td>{{.Listener}}</td><td>{{.User}}</td><td>{{.SourceIP}}</td><td>{{.Country}}</td><td>{{.Tool}}</td><td>{{.Outcome}}</td><td>{{.ResponseBytes}}</td><td class="args">{{if .HiddenArgs}}<i>not shown</i>{{else}}{{.Args}}{{end}}</td></tr>
+{{else}}<tr><td colspan="9">No calls yet.</td></tr>
 {{end}}</table>
 {{end}}

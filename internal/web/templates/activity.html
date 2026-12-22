@@ -1,5 +1,5 @@
 {{define "content"}}
-<p>Your last 1,000 MCP calls. Results are never stored; entries are kept for 90 days. A call you don't recognise means somebody else has your keys: make a new token under Connect and tell the admin.</p>
+<p>Your last 1,000 MCP calls. Results are never stored; entries are kept for 90 days. A call you don't recognise means somebody else is connected to your account: disconnect them under Connect and tell the admin.</p>
 <table>
 <tr><th>Time</th><th>Source</th><th>Country</th><th>Call</th><th>Outcome</th><th>Bytes</th><th>Arguments</th></tr>
 {{range .Rows}}<tr><td>{{utc .At}}</td><td>{{.SourceIP}}</td><td>{{.Country}}</td><td>{{.Tool}}</td><td>{{.Outcome}}</td><td>{{.ResponseBytes}}</td><td class="args">{{.Args}}</td></tr>

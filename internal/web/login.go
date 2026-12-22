@@ -4,15 +4,18 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/base64"
 	"errors"
 	"net/http"
 	"net/netip"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/Coop25/eve-mcp/internal/accounts"
 	"github.com/Coop25/eve-mcp/internal/discord"
+	"github.com/Coop25/eve-mcp/internal/oauth"
 	"github.com/Coop25/eve-mcp/internal/security"
 )
 
@@ -20,6 +23,8 @@ const (
 	sessionLifetime = 12 * time.Hour
 	loginCookie     = "eve_login"
 	loginPath       = "/login/callback"
+	nextCookie      = "eve_next" // where to go after the login
+	maxNext         = 3 << 10    // so that it fits in a cookie
 
 	suspendedText = "This account is suspended."
 )
@@ -147,12 +152,27 @@ func (s *server) requireLAN(next http.Handler) http.Handler {
 }
 
 func (s *server) loginPage(w http.ResponseWriter, r *http.Request) {
-	s.render(w, r, "login", "Sign in", nil)
+	next := r.URL.Query().Get("next")
+	if !isNext(next) {
+		next = ""
+	}
+	s.render(w, r, "login", "Sign in", struct{ Next string }{next})
+}
+
+// isNext reports whether a login may lead to v: only to where MCP clients are
+// connected, which is on this host.
+func isNext(v string) bool {
+	return strings.HasPrefix(v, oauth.AuthorizePath+"?") && len(v) <= maxNext
 }
 
 func (s *server) startLogin(w http.ResponseWriter, r *http.Request) {
 	state := randomState()
 	s.setCookie(w, loginCookie, state, loginPath, int(stateLifetime/time.Second))
+	if next := r.PostFormValue("next"); isNext(next) && !s.Local {
+		s.setCookie(w, nextCookie, base64.RawURLEncoding.EncodeToString([]byte(next)), loginPath, int(stateLifetime/time.Second))
+	} else {
+		s.setCookie(w, nextCookie, "", loginPath, -1)
+	}
 	http.Redirect(w, r, s.Discord.AuthorizeURL(state, s.PublicURL+loginPath), http.StatusSeeOther)
 }
 
@@ -198,8 +218,6 @@ func (s *server) finishLogin(w http.ResponseWriter, r *http.Request) {
 		refusal, outcome = "Access is paused for everybody. Ask the admin.", "denied_stopped"
 	case !s.mayEnter(u):
 		refusal, outcome = "Only the admin can use the local door.", "denied_local"
-	case !id.MFA:
-		refusal, outcome = "Turn on two-factor authentication in Discord, then sign in again.", "denied_no_2fa"
 	}
 	if refusal != "" {
 		s.note(r, security.AuditEntry{UserID: u.ID, Tool: "(panel_login)", Outcome: outcome})
@@ -213,16 +231,28 @@ func (s *server) finishLogin(w http.ResponseWriter, r *http.Request) {
 		s.Bans.Succeeded(ip)
 	}
 	s.setCookie(w, s.sessionCookie(), s.sessions.start(u), "/", int(sessionLifetime/time.Second))
-	http.Redirect(w, r, "/", http.StatusSeeOther)
+	to := "/"
+	if c, err := r.Cookie(nextCookie); err == nil {
+		s.setCookie(w, nextCookie, "", loginPath, -1)
+		if next, err := base64.RawURLEncoding.DecodeString(c.Value); err == nil && isNext(string(next)) {
+			to = string(next)
+		}
+	}
+	http.Redirect(w, r, to, http.StatusSeeOther)
 }
 
-// loginFailed records a sign-in by nobody we know. On the public panel it
-// counts towards a ban (SEC-17).
+// loginFailed records a sign-in by nobody we know.
 func (s *server) loginFailed(r *http.Request, outcome, discordID string) {
 	c := callerOf(r)
 	s.log.Warn("panel: sign-in refused", "outcome", outcome, "discord_user", discordID, "source_ip", c.ip)
 	s.alerts.Notify("panel_login_denied", map[string]string{"discord_user": discordID, "source_ip": c.ip, "country": c.country})
-	s.note(r, security.AuditEntry{Outcome: outcome, Args: discordID})
+	s.refused(r, outcome, discordID)
+}
+
+// refused records a failure that, on the public panel, counts towards a ban
+// (SEC-17).
+func (s *server) refused(r *http.Request, outcome, detail string) {
+	s.note(r, security.AuditEntry{Outcome: outcome, Args: detail})
 	if s.Local {
 		return
 	}

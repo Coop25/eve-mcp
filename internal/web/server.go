@@ -10,10 +10,12 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
 	"github.com/Coop25/eve-mcp/internal/accounts"
+	"github.com/Coop25/eve-mcp/internal/oauth"
 	"github.com/Coop25/eve-mcp/internal/security"
 	"github.com/Coop25/eve-mcp/internal/sso"
 )
@@ -36,18 +38,16 @@ type SSO interface {
 
 // Deps are what the panel needs.
 type Deps struct {
-	Users        *accounts.Registry
-	Discord      Discord
-	SSO          SSO
-	Audit        *security.Audit
-	Lockout      *security.Lockout // of the MCP listener
-	UserLockouts *security.UserLockouts
-	Bans         *security.Bans // of both listeners
-	Alerts       *security.Alerter
-	Log          *slog.Logger
-	Now          func() time.Time
-	Forget       func(userID string, charID int64)
-	SyncNow      func(ctx context.Context, sp *accounts.Space, charID int64) error
+	Users   *accounts.Registry
+	Discord Discord
+	SSO     SSO
+	Audit   *security.Audit
+	Bans    *security.Bans // of both listeners
+	Alerts  *security.Alerter
+	Log     *slog.Logger
+	Now     func() time.Time
+	Forget  func(userID string, charID int64)
+	SyncNow func(ctx context.Context, sp *accounts.Space, charID int64) error
 
 	PanelHost    string
 	PublicURL    string // the panel's origin, that of EVE_CALLBACK_URL
@@ -67,12 +67,22 @@ type userPages struct {
 	forget  func(userID string, charID int64)
 	syncNow func(ctx context.Context, sp *accounts.Space, charID int64) error
 	mcpURL  string
+	oauth   connector
+}
+
+// connector is the part of oauth.Server a user needs to connect a client. The
+// whole of it leads to other users.
+type connector interface {
+	Parse(q url.Values) (oauth.Request, error)
+	Grant(u accounts.User, r oauth.Request) string
+	Deny(r oauth.Request) string
 }
 
 type server struct {
 	*view
 	Deps
 	sessions *sessions
+	oauth    *oauth.Server
 	user     *userPages
 	admin    *adminPages
 }
@@ -85,14 +95,17 @@ type server struct {
 func NewServer(d Deps) http.Handler { return newServer(d).handler() }
 
 func newServer(d Deps) *server {
-	v := &view{local: d.Local, now: d.Now, log: d.Log, alerts: d.Alerts, record: d.Audit, lockout: d.Lockout, userLockouts: d.UserLockouts,
+	v := &view{local: d.Local, now: d.Now, log: d.Log, alerts: d.Alerts, record: d.Audit,
 		pages: map[string]*template.Template{}}
-	for _, p := range []string{"characters", "connect", "activity", "admin", "audit", "login"} {
+	for _, p := range []string{"characters", "connect", "activity", "admin", "audit", "login", "consent"} {
 		v.pages[p] = template.Must(template.New("layout.html").Funcs(funcs).ParseFS(files, "templates/layout.html", "templates/"+p+".html"))
 	}
-	return &server{view: v, Deps: d, sessions: newSessions(d.Now),
-		user:  &userPages{view: v, sso: d.SSO, forget: d.Forget, syncNow: d.SyncNow, mcpURL: d.PublicMCPURL},
+	o := &oauth.Server{Users: d.Users, Issuer: d.PublicURL, Resource: d.PublicMCPURL, Now: d.Now, Log: d.Log}
+	s := &server{view: v, Deps: d, sessions: newSessions(d.Now), oauth: o,
+		user:  &userPages{view: v, sso: d.SSO, forget: d.Forget, syncNow: d.SyncNow, mcpURL: d.PublicMCPURL, oauth: o},
 		admin: &adminPages{view: v, users: d.Users, audit: d.Audit, bans: d.Bans}}
+	o.Forged = func(r *http.Request) { s.refused(r, "denied_token", "") }
+	return s
 }
 
 // route is one page or action. Exactly one of the handlers is set, which is
@@ -124,10 +137,17 @@ func (s *server) routes() []route {
 		{pattern: "POST /characters/{id}/label", user: u.labelCharacter},
 		{pattern: "GET /connect", user: u.connect},
 		{pattern: "GET /activity", user: u.activity},
-		{pattern: "POST /lockout/clear", user: u.clearLockout},
-		// The token would cross the LAN in clear, and EVE only sends a
-		// sign-in back to the panel's public address.
-		{pattern: "POST /connect/token", secret: true, user: u.newToken},
+		{pattern: "POST /connections/{id}/disconnect", user: u.disconnect},
+
+		// MCP clients log in here, with this page as the only one a person
+		// sees. Tokens would cross the LAN in clear on the local door.
+		{pattern: "GET " + oauth.MetadataPath, secret: true, anyone: s.oauth.Metadata},
+		{pattern: "POST " + oauth.TokenPath, secret: true, anyone: s.oauth.Token},
+		{pattern: "POST " + oauth.RevokePath, secret: true, anyone: s.oauth.Revoke},
+		{pattern: "GET " + oauth.AuthorizePath, secret: true, user: u.consent},
+		{pattern: "POST " + oauth.AuthorizePath, secret: true, user: u.decide},
+
+		// EVE only sends a sign-in back to the panel's public address.
 		{pattern: "POST /characters/add", secret: true, user: u.addCharacter},
 		{pattern: "GET /callback", secret: true, user: u.callback},
 
@@ -136,6 +156,8 @@ func (s *server) routes() []route {
 		{pattern: "POST /bans/remove", admin: a.removeBan},
 		{pattern: "POST /admin/cut-off", admin: a.cutOff},
 		{pattern: "POST /admin/let-in", admin: a.letIn},
+		{pattern: "POST /admin/disconnect", admin: a.disconnectAll},
+		{pattern: "POST /admin/users/{id}/disconnect", admin: a.disconnectUser},
 		{pattern: "POST /admin/users/{id}/suspend", admin: a.suspendUser},
 		{pattern: "POST /admin/users/{id}/restore", admin: a.restoreUser},
 		{pattern: "POST /admin/users", secret: true, admin: a.addUser},
@@ -173,11 +195,16 @@ func (s *server) handler() http.Handler {
 	return securityHeaders(s.requireHost(s.identify(from(s.requireOrigin(mux)))))
 }
 
-// signedIn sends whoever is not signed in to the login page.
+// signedIn sends whoever is not signed in to the login page, and back here
+// afterwards if they are connecting an MCP client.
 func (s *server) signedIn(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if who(r).ID == "" {
-			http.Redirect(w, r, "/login", http.StatusSeeOther)
+			to := "/login"
+			if next := r.URL.RequestURI(); r.Method == http.MethodGet && isNext(next) && !s.Local {
+				to += "?next=" + url.QueryEscape(next)
+			}
+			http.Redirect(w, r, to, http.StatusSeeOther)
 			return
 		}
 		h(w, r)
@@ -251,10 +278,12 @@ func (s *server) requireHost(next http.Handler) http.Handler {
 }
 
 // requireOrigin lets a state-changing request through only from the panel's
-// own pages.
+// own pages. MCP clients are no browsers and send no Origin; the endpoints made
+// for them refuse one.
 func (s *server) requireOrigin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		forClients := !s.Local && (r.URL.Path == oauth.TokenPath || r.URL.Path == oauth.RevokePath)
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && !forClients {
 			if o := r.Header.Values("Origin"); len(o) != 1 || o[0] != s.PublicURL {
 				http.Error(w, "forbidden", http.StatusForbidden)
 				return

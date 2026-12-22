@@ -23,6 +23,7 @@ import (
 	"github.com/Coop25/eve-mcp/internal/discord"
 	"github.com/Coop25/eve-mcp/internal/esi"
 	"github.com/Coop25/eve-mcp/internal/mcpserver"
+	"github.com/Coop25/eve-mcp/internal/oauth"
 	"github.com/Coop25/eve-mcp/internal/refdata"
 	"github.com/Coop25/eve-mcp/internal/security"
 	"github.com/Coop25/eve-mcp/internal/sso"
@@ -78,7 +79,6 @@ type options struct {
 	ready    func(panelAddr, publicAddr string)
 	esiBase  string
 	sso      sso.Options     // URLs only
-	access   *http.Client    // fetches the Access signing keys
 	discord  discord.Options // URLs only
 	doorPoll time.Duration
 }
@@ -92,12 +92,17 @@ func serve(ctx context.Context, cfg config.Config, o options) error {
 	o.sso.ClientID, o.sso.ClientSecret, o.sso.CallbackURL = cfg.EVEClientID, cfg.EVEClientSecret, cfg.EVECallbackURL
 	eve := sso.New(o.sso)
 	users, err := accounts.Open(ctx, accounts.Options{Dir: cfg.DataDir, Key: cfg.SecretKey,
-		AdminDiscordID: cfg.DiscordOwnerID, AdminClientID: cfg.CFAccessClientID, Revoke: eve.Revoke, Alert: alerts.Notify, Log: log})
+		AdminDiscordID: cfg.DiscordOwnerID, Revoke: eve.Revoke, Alert: alerts.Notify, Log: log})
 	if err != nil {
 		return err
 	}
 	defer users.Close()
 	st := users.Shared()
+	ref, err := accounts.OpenRef(cfg.DataDir)
+	if err != nil {
+		return err
+	}
+	defer ref.Close()
 
 	audit := security.NewAudit(st)
 	bans := security.NewBans(st, alerts, time.Now)
@@ -106,10 +111,6 @@ func serve(ctx context.Context, cfg config.Config, o options) error {
 	}
 	var bg sync.WaitGroup // finished before the databases close
 	defer bg.Wait()
-	lockout := security.NewLockout(time.Now, func() {
-		log.Warn("public listener locked after repeated failed sign-ins")
-		bg.Go(func() { alerts.Send(ctx, "lockout_started", nil) })
-	})
 	nameOf := func(userID string) (accounts.User, map[string]string) {
 		u, _, err := users.Get(context.WithoutCancel(ctx), userID)
 		if err != nil {
@@ -117,13 +118,6 @@ func serve(ctx context.Context, cfg config.Config, o options) error {
 		}
 		return u, map[string]string{"user": u.Name}
 	}
-	userLockouts := security.NewUserLockouts(time.Now, func(userID string) {
-		log.Warn("MCP locked for a user after repeated wrong tokens", "user", userID)
-		bg.Go(func() {
-			_, fields := nameOf(userID)
-			alerts.Send(ctx, "user_lockout_started", fields)
-		})
-	})
 
 	source := tokens.New(eve, time.Now)
 	defer source.Close()
@@ -143,14 +137,17 @@ func serve(ctx context.Context, cfg config.Config, o options) error {
 
 	o.discord.ClientID, o.discord.ClientSecret = cfg.DiscordClientID, cfg.DiscordClientSecret
 	panelDeps := web.Deps{
-		Users: users, Discord: discord.New(o.discord), SSO: eve, Audit: audit, Lockout: lockout, UserLockouts: userLockouts, Bans: bans, Alerts: alerts, Log: log, Now: time.Now,
+		Users: users, Discord: discord.New(o.discord), SSO: eve, Audit: audit, Bans: bans, Alerts: alerts, Log: log, Now: time.Now,
 		Forget: source.Forget, SyncNow: worker.SyncNow,
 		PanelHost: cfg.PanelHost, PublicURL: cfg.PanelOrigin(), PublicMCPURL: cfg.PublicMCPURL,
 	}
 	panel := web.NewServer(panelDeps)
-	publicSec := mcpserver.Security{Access: security.NewAccessVerifier(cfg.CFAccessTeamDomain, cfg.CFAccessAUD, o.access, time.Now),
-		Users: users, Lockout: lockout, UserLockouts: userLockouts, Bans: bans, Alerts: alerts, Audit: audit, Log: log, Now: time.Now}
-	public := mcpserver.PublicMux(mcpserver.Handler(st, worker, publicSec), publicSec)
+	resource, err := oauth.NewResource(cfg.PublicMCPURL, cfg.PanelOrigin())
+	if err != nil {
+		return err
+	}
+	publicSec := mcpserver.Security{Users: users, Resource: resource, Bans: bans, Audit: audit, Log: log, Now: time.Now}
+	public := mcpserver.PublicMux(mcpserver.Handler(ref, worker, publicSec), publicSec)
 
 	panelLn, err := net.Listen("tcp", cfg.PanelListenAddr)
 	if err != nil {
@@ -165,10 +162,10 @@ func serve(ctx context.Context, cfg config.Config, o options) error {
 	// From here on everything stops when ctx ends or a server fails.
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	bg.Go(func() { loadRefData(ctx, cfg.RefDataURL, st, log) })
+	bg.Go(func() { loadRefData(ctx, cfg.RefDataURL, ref, log) })
 	bg.Go(func() { users.Watch(ctx, usersPoll) })
 	bg.Go(func() { _ = worker.Run(ctx) })
-	bg.Go(func() { pruneAudit(ctx, audit, log) })
+	bg.Go(func() { prune(ctx, users, audit, log) })
 	if cfg.LocalPanelURL != "" {
 		local := panelDeps
 		local.Local = true
@@ -188,7 +185,7 @@ func serve(ctx context.Context, cfg config.Config, o options) error {
 		warnIfNotLoopback(ln.Addr(), log)
 		bg.Go(func() { failed <- servers[i].Serve(ln) })
 	}
-	logStart(ctx, users, panelLn.Addr(), publicLn.Addr(), log)
+	logStart(ctx, users, ref, panelLn.Addr(), publicLn.Addr(), log)
 	if o.ready != nil {
 		o.ready(panelLn.Addr().String(), publicLn.Addr().String())
 	}
@@ -226,12 +223,12 @@ func warnIfNotLoopback(a net.Addr, log *slog.Logger) {
 	}
 }
 
-func logStart(ctx context.Context, users *accounts.Registry, panel, public net.Addr, log *slog.Logger) {
+func logStart(ctx context.Context, users *accounts.Registry, ref *store.Ref, panel, public net.Addr, log *slog.Logger) {
 	list, err := users.List(ctx)
 	if err != nil {
 		log.Error("list users", "err", err)
 	}
-	build, err := users.Shared().RefBuild(ctx)
+	build, err := ref.RefBuild(ctx)
 	if err != nil {
 		log.Error("read reference data build", "err", err)
 	}
@@ -240,7 +237,7 @@ func logStart(ctx context.Context, users *accounts.Registry, panel, public net.A
 }
 
 // loadRefData loads reference data now and then daily, sooner after a failure.
-func loadRefData(ctx context.Context, url string, st *store.Shared, log *slog.Logger) {
+func loadRefData(ctx context.Context, url string, st *store.Ref, log *slog.Logger) {
 	hc := &http.Client{Timeout: refTimeout}
 	for {
 		wait := daily
@@ -260,10 +257,14 @@ func loadRefData(ctx context.Context, url string, st *store.Shared, log *slog.Lo
 	}
 }
 
-func pruneAudit(ctx context.Context, audit *security.Audit, log *slog.Logger) {
+// prune deletes what is too old, daily.
+func prune(ctx context.Context, users *accounts.Registry, audit *security.Audit, log *slog.Logger) {
 	for {
 		if err := audit.Prune(ctx, security.AuditRetention); err != nil && ctx.Err() == nil {
 			log.Error("prune audit log", "err", err)
+		}
+		if err := users.PruneConnections(ctx); err != nil && ctx.Err() == nil {
+			log.Error("prune MCP logins", "err", err)
 		}
 		if !sleep(ctx, daily) {
 			return

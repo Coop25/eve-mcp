@@ -17,17 +17,6 @@
 <form method="post" action="/logout"><button>Sign out {{.User}}</button></form>{{end}}
 </header>
 {{if .Local}}<p class="banner">Local door: this connection is not encrypted. It closes by itself after 30 minutes.</p>{{end}}
-{{if not .AllLockedUntil.IsZero}}
-<form class="banner" method="post" action="/lockout/clear">
-<span>The MCP endpoint is locked for everybody until {{utc .AllLockedUntil}} after repeated failed sign-ins. Check the audit log before clearing.</span>
-<button>Clear</button>
-</form>
-{{else if not .LockedUntil.IsZero}}
-<form class="banner" method="post" action="/lockout/clear">
-<span>MCP is locked for you until {{utc .LockedUntil}} after wrong tokens from several addresses. Check your activity before clearing.</span>
-<button>Clear</button>
-</form>
-{{end}}
 <main>
 <h1>{{.Title}}</h1>
 {{template "content" .Data}}

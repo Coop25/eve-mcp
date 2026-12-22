@@ -1,6 +1,7 @@
 package security
 
 import (
+	"crypto/rand"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -10,7 +11,7 @@ import (
 )
 
 func newAudit(t *testing.T) *Audit {
-	st, err := store.OpenShared(filepath.Join(t.TempDir(), "t.db"))
+	st, err := store.OpenShared(filepath.Join(t.TempDir(), "t.db"), []byte(rand.Text() + rand.Text())[:32])
 	if err != nil {
 		t.Fatal(err)
 	}

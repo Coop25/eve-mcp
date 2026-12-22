@@ -21,17 +21,17 @@ func TestAdmin_AddEditSuspendRemove(t *testing.T) {
 			t.Fatalf("%s: %d %s", path, w.Code, w.Body)
 		}
 	}
-	ok("/admin/users", "name", "Cleo <b>", "discord_id", "1004", "client_id", "c.access")
+	ok("/admin/users", "name", "Cleo <b>", "discord_id", "1004")
 	page := f.get("/admin").Body.String()
-	for _, want := range []string{"Anna", "Bert", "Cleo &lt;b&gt;", "1004", "c.access", "Cut off everyone"} {
+	for _, want := range []string{"Anna", "Bert", "Cleo &lt;b&gt;", "1004", "Cut off everyone"} {
 		if !strings.Contains(page, want) {
 			t.Errorf("page lacks %q", want)
 		}
 	}
 	cleo := f.User("1004")
 	path := "/admin/users/" + cleo.ID
-	ok(path+"/edit", "name", "Cleo", "discord_id", "1005", "client_id", "c2.access")
-	if u := f.User("1005"); u.ID != cleo.ID || u.Name != "Cleo" || u.ClientID != "c2.access" {
+	ok(path+"/edit", "name", "Cleo", "discord_id", "1005")
+	if u := f.User("1005"); u.ID != cleo.ID || u.Name != "Cleo" {
 		t.Errorf("%+v", u)
 	}
 	ok(path + "/suspend")
@@ -71,11 +71,10 @@ func TestAdmin_InputErrors(t *testing.T) {
 	f := setup(t)
 	before := f.everythingOf(f.A) + f.everythingOf(f.B) + f.everythingOf(f.Admin)
 	for name, form := range map[string][]string{
-		"no name":            {"name", " ", "discord_id", "1004", "client_id", "c.access"},
-		"discord name":       {"name", "Cleo", "discord_id", "cleo#1", "client_id", "c.access"},
-		"no client ID":       {"name", "Cleo", "discord_id", "1004", "client_id", ""},
-		"Bert's Discord ID":  {"name", "Cleo", "discord_id", "1003", "client_id", "c.access"},
-		"the admin's client": {"name", "Cleo", "discord_id", "1004", "client_id", "admin.access"},
+		"no name":           {"name", " ", "discord_id", "1004"},
+		"discord name":      {"name", "Cleo", "discord_id", "cleo#1"},
+		"Bert's Discord ID": {"name", "Cleo", "discord_id", "1003"},
+		"the admin's ID":    {"name", "Cleo", "discord_id", "1001"},
 	} {
 		for _, path := range []string{"/admin/users", "/admin/users/" + f.A.ID + "/edit"} {
 			if w := f.post(path, form...); w.Code != 400 || !strings.Contains(w.Body.String(), `class="problem"`) {
@@ -84,7 +83,7 @@ func TestAdmin_InputErrors(t *testing.T) {
 		}
 	}
 	for _, action := range []string{"edit", "suspend", "remove"} {
-		w := f.post("/admin/users/"+f.Admin.ID+"/"+action, "confirm", "Admin", "name", "X", "discord_id", "1004", "client_id", "c.access")
+		w := f.post("/admin/users/"+f.Admin.ID+"/"+action, "confirm", "Admin", "name", "X", "discord_id", "1004")
 		if w.Code != 400 || !strings.Contains(w.Body.String(), `class="problem"`) {
 			t.Errorf("%s the admin: %d", action, w.Code)
 		}
@@ -127,30 +126,11 @@ func TestAlerts_MembersWithoutCharacterNames(t *testing.T) {
 	}
 }
 
-func TestLockout_MembersClearOnlyTheirOwn(t *testing.T) {
-	f := setup(t)
-	for range 5 {
-		f.lockout.Fail()
-		f.userLockouts.Fail(f.A.ID)
-	}
-	f.as(f.A)
-	if b := f.get("/").Body.String(); !strings.Contains(b, "locked for you") || strings.Contains(b, "locked for everybody") {
-		t.Error("wrong banner for a member")
-	}
-	f.post("/lockout/clear")
-	if own, _ := f.userLockouts.Locked(f.A.ID); own {
-		t.Error("own lockout not cleared")
-	}
-	if all, _ := f.lockout.Locked(); !all {
-		t.Error("a member cleared the lockout for all")
-	}
-}
-
 // Only the panel lifts bans, so one must not keep a signed-in admin out.
 func TestBannedAddress_AdminSessionPasses(t *testing.T) {
 	f := setup(t)
 	f.session = nil
-	f.discord.user = discord.User{ID: "111", MFA: true}
+	f.discord.user = discord.User{ID: "111"}
 	state, cookie := f.startLogin()
 	for range 5 {
 		f.discordLogin(state, cookie)
@@ -188,7 +168,7 @@ func TestBannedAddress_AdminSessionPasses(t *testing.T) {
 func TestLocalDoor_AdminOnly(t *testing.T) {
 	f := setupPanel(t, true)
 	f.session = nil
-	f.discord.user = discord.User{ID: f.A.DiscordID, MFA: true}
+	f.discord.user = discord.User{ID: f.A.DiscordID}
 	state, cookie := f.startLogin()
 	if w := f.discordLogin(state, cookie); w.Code != 403 || cookieNamed(w, "session") != nil {
 		t.Errorf("a member signed in: %d", w.Code)
@@ -197,7 +177,7 @@ func TestLocalDoor_AdminOnly(t *testing.T) {
 	if w := f.get("/"); w.Code != http.StatusSeeOther {
 		t.Errorf("a member's session: %d", w.Code)
 	}
-	f.discord.user = discord.User{ID: "111", MFA: true}
+	f.discord.user = discord.User{ID: "111"}
 	for range 6 {
 		f.discordLogin(state, cookie)
 	}
@@ -213,7 +193,7 @@ func TestAdmin_WorksWithoutTheirOwnFile(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(f.Options.Dir, "users", f.Admin.ID+".db"), []byte("damaged"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, x := range []string{"-wal", "-shm"} {
+	for _, x := range []string{"-journal"} {
 		_ = os.Remove(filepath.Join(f.Options.Dir, "users", f.Admin.ID+".db"+x))
 	}
 	f.Reopen()

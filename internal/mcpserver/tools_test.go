@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -43,7 +44,7 @@ func must(t *testing.T, err error) {
 	}
 }
 
-func seedRef(t *testing.T, st *store.Shared) {
+func seedRef(t *testing.T, st *store.Ref) {
 	skill := func(id int32, name, group string, req map[int32]int) store.RefType {
 		return store.RefType{ID: id, Name: name, GroupName: group, CategoryID: 16, Published: true, RequiredSkills: req}
 	}
@@ -87,14 +88,17 @@ func connect(t *testing.T, srv *mcp.Server) *mcp.ClientSession {
 type caller struct {
 	t   *testing.T
 	st  *store.User
-	ref *store.Shared
+	ref *store.Ref
 	f   *fakeFresher
 	cs  *mcp.ClientSession
 }
 
 func setup(t *testing.T) *caller {
 	users := accountstest.New(t)
-	c := &caller{t: t, st: users.Of(users.A).Store, ref: users.Shared(), f: &fakeFresher{}}
+	ref, err := store.OpenRef(filepath.Join(t.TempDir(), "r.db"))
+	must(t, err)
+	t.Cleanup(func() { _ = ref.Close() })
+	c := &caller{t: t, st: users.Of(users.A).Store, ref: ref, f: &fakeFresher{}}
 	c.cs = connect(t, buildServer((&deps{st: c.st, ref: c.ref, fresh: c.f, now: func() time.Time { return t0 }}).tools(), false))
 	return c
 }

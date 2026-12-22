@@ -1,5 +1,5 @@
 // Package mcpserver serves the MCP tools over Streamable HTTP, behind the
-// request limits, authentication, lockout and audit log of docs/security.
+// request limits, authentication and audit log of docs/security.
 package mcpserver
 
 import (
@@ -19,7 +19,7 @@ import (
 
 	"github.com/Coop25/eve-mcp/internal/accounts"
 	"github.com/Coop25/eve-mcp/internal/config"
-	"github.com/Coop25/eve-mcp/internal/jwtverify"
+	"github.com/Coop25/eve-mcp/internal/oauth"
 	"github.com/Coop25/eve-mcp/internal/security"
 	"github.com/Coop25/eve-mcp/internal/store"
 )
@@ -85,15 +85,12 @@ func buildServer(tools []tool, location bool) *mcp.Server {
 
 // Security is what Handler checks and records requests with.
 type Security struct {
-	Access       *security.AccessVerifier
-	Users        *accounts.Registry
-	Lockout      *security.Lockout
-	UserLockouts *security.UserLockouts
-	Bans         *security.Bans
-	Alerts       *security.Alerter // may be nil
-	Audit        *security.Audit
-	Log          *slog.Logger
-	Now          func() time.Time
+	Users    *accounts.Registry
+	Resource oauth.Resource // tells clients where to log in
+	Bans     *security.Bans
+	Audit    *security.Audit
+	Log      *slog.Logger
+	Now      func() time.Time
 }
 
 type handler struct {
@@ -105,10 +102,9 @@ type handler struct {
 type spaceKey struct{}
 
 // Handler serves each user the tools over their own data at /mcp, inside
-// PublicMux. In order: lockout (SEC-13), request limits (SEC-15), Access JWT
-// (SEC-10), the user it names, their lockout, their MCP token (SEC-11),
-// whether they are stopped, the call itself, whether they are stopped by now,
-// audit log (SEC-16).
+// PublicMux. In order: request limits (SEC-15), the access token (SEC-11),
+// whose it is and whether they are stopped, the call itself, whether they are
+// stopped or disconnected by now, audit log (SEC-16).
 func Handler(ref RefData, f Fresher, sec Security) http.Handler {
 	return newHandler(func(sp *accounts.Space) []tool {
 		return (&deps{st: sp.Store, ref: ref, fresh: userFresher{f, sp}, now: sec.Now, log: sec.Log}).tools()
@@ -116,8 +112,8 @@ func Handler(ref RefData, f Fresher, sec Security) http.Handler {
 }
 
 func newHandler(tools func(*accounts.Space) []tool, sec Security) *handler {
-	if sec.Access == nil || sec.Users == nil || sec.Lockout == nil || sec.UserLockouts == nil || sec.Bans == nil {
-		panic("mcpserver: Access verification, users, bans and lockouts are not optional")
+	if sec.Users == nil || sec.Bans == nil || sec.Resource.Header == "" {
+		panic("mcpserver: users, bans and the login address are not optional")
 	}
 	// The server is built for the user of each request; a nil one is refused.
 	forUser := func(r *http.Request) *mcp.Server {
@@ -134,15 +130,15 @@ func newHandler(tools func(*accounts.Space) []tool, sec Security) *handler {
 			Stateless:    true,
 			JSONResponse: true,
 			// cloudflared forwards a public Host name to loopback,
-			// which this protection refuses. The Access JWT, the bearer
-			// token and the Origin ban stand in for it.
+			// which this protection refuses. The bearer token and the
+			// Origin ban stand in for it.
 			DisableLocalhostProtection:   true,
 			PropagateRequestCancellation: true,
 		})}
 }
 
-// PublicMux is the whole public listener: /mcp and nothing else (SEC-02), and
-// nothing at all for banned addresses (SEC-17) and other countries (SEC-18).
+// PublicMux is the whole public listener: /mcp, the document that says where to
+// log in for it, and nothing else (SEC-02); and nothing at all for banned addresses (SEC-17) and other countries (SEC-18).
 func PublicMux(mcpHandler http.Handler, sec Security) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ip, country := security.Source(r)
@@ -162,7 +158,8 @@ func PublicMux(mcpHandler http.Handler, sec Security) http.Handler {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
-		if refuseLocked(w, sec.Lockout) {
+		if r.URL.Path == sec.Resource.Path && r.Method == http.MethodGet {
+			sec.Resource.ServeHTTP(w, r)
 			return
 		}
 		if r.URL.Path != "/mcp" {
@@ -173,78 +170,43 @@ func PublicMux(mcpHandler http.Handler, sec Security) http.Handler {
 	})
 }
 
-func refuseLocked(w http.ResponseWriter, l *security.Lockout) bool {
-	locked, _ := l.Locked()
-	if locked {
-		http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
-	}
-	return locked
-}
-
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if refuseLocked(w, h.Lockout) || !limitRequest(w, r) {
+	if !limitRequest(w, r) {
 		return
 	}
 
 	entry := security.AuditEntry{At: h.Now(), Listener: security.ListenerPublic}
 	entry.SourceIP, entry.Country = sourceText(r)
-	deny := func(outcome string, status int) {
-		entry.Outcome = outcome
-		h.deny(w, r, entry, status)
-	}
 	broken := func(what string, err error) {
 		h.Log.Error(what, "err", err)
-		deny("error", http.StatusInternalServerError)
+		entry.Outcome = "error"
+		h.deny(w, r, entry, http.StatusInternalServerError)
 	}
-	id, err := h.Access.Verify(r.Context(), r)
-	if errors.Is(err, jwtverify.ErrKeysUnavailable) {
-		// Nobody was found out: an outage must not lock me out.
-		h.Log.Error("Access JWT not checked", "err", err)
-		deny("denied_access_unchecked", http.StatusForbidden)
-		return
-	} else if err != nil {
-		// An address that gets itself banned does not lock everybody too:
-		// that is for failures spread over several.
-		if !h.failed(r) {
-			h.Lockout.Fail()
-		}
-		deny("denied_access", http.StatusForbidden)
+	token, ok := bearer(r)
+	if !ok { // how every client begins, so no failure and nothing to record
+		h.logIn(w, false)
 		return
 	}
-	entry.AccessName = id.Name
-	u, ok, err := h.Users.ByClient(r.Context(), id.Name)
-	if err != nil {
-		broken("find the user of an Access token", err)
-		return
-	} else if !ok {
-		// Cloudflare still accepts the token, such as a removed user's.
-		h.Alerts.Notify("unknown_service_token", map[string]string{"client_id": id.Name, "source_ip": entry.SourceIP})
-		h.failed(r)
-		deny("denied_unknown_user", http.StatusForbidden)
-		return
-	}
+	u, connID, err := h.Users.Caller(r.Context(), token)
 	entry.UserID = u.ID
-	if locked, _ := h.UserLockouts.Locked(u.ID); locked {
-		http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
+	switch {
+	case errors.Is(err, accounts.ErrEnded): // once was good; clients try it again
+		h.logIn(w, true)
 		return
-	}
-	if !accounts.TokenMatches(u, bearer(r)) {
-		// Access let this caller in, so it holds the user's service token.
-		h.Alerts.Notify("wrong_bearer", map[string]string{"user": u.Name, "source_ip": entry.SourceIP, "country": entry.Country})
-		if !h.failed(r) {
-			h.UserLockouts.Fail(u.ID)
-		}
-		w.Header().Set("WWW-Authenticate", "Bearer")
-		deny("denied_bearer", http.StatusUnauthorized)
+	case errors.Is(err, accounts.ErrForged):
+		h.failed(r)
+		w.Header().Set("WWW-Authenticate", h.Resource.Header+`, error="invalid_token"`)
+		entry.Outcome = "denied_token"
+		h.deny(w, r, entry, http.StatusUnauthorized)
 		return
-	}
-	if ok, err := h.Users.MayUseMCP(r.Context(), u); err != nil {
-		broken("check whether a user is stopped", err)
+	case errors.Is(err, accounts.ErrStopped): // no failure: a client that keeps trying is not an attacker
+		entry.Outcome = "denied_stopped"
+		h.deny(w, r, entry, http.StatusForbidden)
 		return
-	} else if !ok { // no failure: a client that keeps trying is not an attacker
-		deny("denied_stopped", http.StatusForbidden)
+	case err != nil:
+		broken("check an access token", err)
 		return
 	}
 	sp, err := h.Users.Space(r.Context(), u.ID)
@@ -254,31 +216,39 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	ip, _ := security.Source(r)
 	h.Bans.Succeeded(ip)
-	if err := h.Users.Shared().TouchMCP(r.Context(), u.ID, entry.At); err != nil {
+	if err := h.Users.TouchMCP(r.Context(), u.ID, connID, clientName(r.UserAgent()), entry.At); err != nil {
 		h.Log.Warn("last use not noted", "err", err)
 	}
-	h.serve(w, r, sp, entry)
+	h.serve(w, r, sp, connID, entry)
 }
 
-// failed counts a failed sign-in against its address and reports whether that
-// is now banned.
-func (h *handler) failed(r *http.Request) (banned bool) {
+// logIn tells a client to log its user in, again when it had a token.
+func (h *handler) logIn(w http.ResponseWriter, again bool) {
+	v := h.Resource.Header
+	if again {
+		v += `, error="invalid_token"`
+	}
+	w.Header().Set("WWW-Authenticate", v)
+	http.Error(w, "log in first", http.StatusUnauthorized)
+}
+
+// clientName is the program behind a User-Agent, for people to recognise.
+func clientName(ua string) string {
+	switch ua = strings.ToLower(ua); {
+	case strings.HasPrefix(ua, "claude-code/"):
+		return "Claude Code"
+	case strings.HasPrefix(ua, "codex"):
+		return "Codex"
+	}
+	return "Another MCP client"
+}
+
+// failed counts a made-up token against its address.
+func (h *handler) failed(r *http.Request) {
 	ip, country := security.Source(r)
-	banned, err := h.Bans.Fail(r.Context(), ip, country)
-	if err != nil {
+	if _, err := h.Bans.Fail(r.Context(), ip, country); err != nil {
 		h.Log.Error("ban not stored", "err", err)
 	}
-	return banned && err == nil
-}
-
-// stopped reports whether a user has lost access since the request came in.
-func (h *handler) stopped(ctx context.Context, userID string) bool {
-	u, ok, err := h.Users.Get(ctx, userID)
-	if err != nil || !ok {
-		return true
-	}
-	ok, err = h.Users.MayUseMCP(ctx, u)
-	return err != nil || !ok
 }
 
 // limitRequest applies SEC-15 and leaves the whole body in memory.
@@ -317,17 +287,16 @@ func sourceText(r *http.Request) (ip, country string) {
 	return ip, country
 }
 
-// bearer is the request's MCP token, "" unless there is exactly one.
-func bearer(r *http.Request) string {
+// bearer is the request's token; ok is false when it has none.
+func bearer(r *http.Request) (token string, ok bool) {
 	v := r.Header.Values("Authorization")
-	if len(v) != 1 {
-		return ""
+	if len(v) == 0 {
+		return "", false
 	}
-	token, ok := strings.CutPrefix(v[0], "Bearer ")
-	if !ok {
-		return ""
+	if token, ok = strings.CutPrefix(v[0], "Bearer "); !ok || len(v) > 1 {
+		return "", true // something, but no token of ours
 	}
-	return token
+	return token, true
 }
 
 func (h *handler) deny(w http.ResponseWriter, r *http.Request, e security.AuditEntry, status int) {
@@ -339,7 +308,7 @@ func (h *handler) deny(w http.ResponseWriter, r *http.Request, e security.AuditE
 
 // serve runs an authenticated request on its user's data. The response is held back until its
 // audit entries are stored; without them the caller gets no data.
-func (h *handler) serve(w http.ResponseWriter, r *http.Request, sp *accounts.Space, e security.AuditEntry) {
+func (h *handler) serve(w http.ResponseWriter, r *http.Request, sp *accounts.Space, connID string, e security.AuditEntry) {
 	ctx, cancel := context.WithTimeout(r.Context(), h.timeout)
 	defer cancel()
 	ctx, release := sp.Bind(ctx)
@@ -349,8 +318,9 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request, sp *accounts.Spa
 	h.mcp.ServeHTTP(buf, r.WithContext(context.WithValue(context.WithValue(ctx, recorderKey{}, rec), spaceKey{}, sp)))
 
 	calls := rec.take()
+	still, err := h.Users.Connected(context.WithoutCancel(ctx), sp.UserID(), connID)
 	switch {
-	case h.stopped(context.WithoutCancel(ctx), sp.UserID()):
+	case err != nil || !still:
 		buf = &bufferedResponse{header: http.Header{"Content-Type": {"text/plain; charset=utf-8"}}, status: http.StatusForbidden}
 		buf.body.WriteString("forbidden\n")
 		if len(calls) == 0 {

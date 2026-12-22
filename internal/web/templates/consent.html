@@ -1,0 +1,8 @@
+{{define "content"}}
+{{if .Problem}}<p class="problem">This login can't go on: {{.Problem}}. Start again from your MCP client, with the command on the <a href="/connect">Connect page</a>.</p>
+{{else}}<p>Claude Code or Codex on this computer wants to connect to your account, <strong>{{.Name}}</strong>. It will be able to read the data of your EVE characters. Only go on if you just started this yourself.</p>
+<form class="actions" method="post" action="{{.Action}}">
+<button name="answer" value="connect">Connect</button>
+<button name="answer" value="cancel">Cancel</button>
+</form>{{end}}
+{{end}}

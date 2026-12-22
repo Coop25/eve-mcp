@@ -12,9 +12,6 @@ func validEnv() map[string]string {
 		"EVE_CALLBACK_URL":      "https://eve.example.com/callback",
 		"EVE_MCP_SECRET_KEY":    strings.Repeat("0a", 32),
 		"PANEL_HOST":            "eve.example.com",
-		"CF_ACCESS_TEAM_DOMAIN": "team.cloudflareaccess.com",
-		"CF_ACCESS_AUD":         "aud",
-		"CF_ACCESS_CLIENT_ID":   "client.access",
 		"DISCORD_CLIENT_ID":     "1",
 		"DISCORD_CLIENT_SECRET": "ds",
 		"DISCORD_OWNER_ID":      "80351110224678912",
@@ -58,7 +55,7 @@ func TestLoad_MissingRequired(t *testing.T) {
 		}
 	}
 	_, err := Load(func(string) string { return "" })
-	if err == nil || !strings.Contains(err.Error(), "EVE_CLIENT_ID") || !strings.Contains(err.Error(), "CF_ACCESS_AUD") {
+	if err == nil || !strings.Contains(err.Error(), "EVE_CLIENT_ID") || !strings.Contains(err.Error(), "PUBLIC_MCP_URL") {
 		t.Errorf("want every missing variable named, got %v", err)
 	}
 }
@@ -100,14 +97,6 @@ func TestLoad_CallbackMustBeHTTPSOrLocalhost(t *testing.T) {
 	}
 	if _, err := load("EVE_CALLBACK_URL", "https://eve.example.com/elsewhere"); err == nil {
 		t.Error("callback path other than /callback accepted")
-	}
-}
-
-func TestLoad_TeamDomainIsAHostname(t *testing.T) {
-	for _, bad := range []string{"https://team.cloudflareaccess.com", "team.cloudflareaccess.com/x"} {
-		if _, err := load("CF_ACCESS_TEAM_DOMAIN", bad); err == nil {
-			t.Errorf("%q accepted", bad)
-		}
 	}
 }
 
@@ -157,8 +146,14 @@ func TestLoad_LocalPanel(t *testing.T) {
 	}
 }
 
-func TestLoad_ClientIDIsNotTheSecret(t *testing.T) {
-	if _, err := load("CF_ACCESS_CLIENT_ID", strings.Repeat("ab", 32)); err == nil || !strings.Contains(err.Error(), "CF_ACCESS_CLIENT_ID") || strings.Contains(err.Error(), "abab") {
-		t.Errorf("err = %v", err)
+func TestLoad_PublicMCPURL(t *testing.T) {
+	for _, bad := range []string{"http://eve-mcp.example.com/mcp", "https://eve-mcp.example.com", "https://eve-mcp.example.com/mcp/", "https://Eve-mcp.example.com/mcp", "https://eve-mcp.example.com:443/mcp",
+		"https://eve-mcp.example.com/mcp?x", "eve-mcp.example.com/mcp", "https://eve.example.com/mcp", "https://u@eve-mcp.example.com/mcp", "https://"} {
+		if _, err := load("PUBLIC_MCP_URL", bad); err == nil || !strings.Contains(err.Error(), "PUBLIC_MCP_URL") {
+			t.Errorf("%q: %v", bad, err)
+		}
+	}
+	if _, err := load("PUBLIC_MCP_URL", "http://localhost:8091/mcp", "PANEL_HOST", "localhost:8090", "EVE_CALLBACK_URL", "http://localhost:8090/callback"); err != nil {
+		t.Error(err)
 	}
 }

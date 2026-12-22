@@ -1,3 +1,4 @@
 {{define "content"}}
-<form method="post" action="/login"><button>Sign in with Discord</button></form>
+{{if .Next}}<p>Sign in to connect your MCP client.</p>{{end}}
+<form method="post" action="/login">{{with .Next}}<input type="hidden" name="next" value="{{.}}">{{end}}<button>Sign in with Discord</button></form>
 {{end}}

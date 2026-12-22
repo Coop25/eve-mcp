@@ -3,7 +3,6 @@ package web
 import (
 	"errors"
 	"net/http"
-	"time"
 
 	"github.com/Coop25/eve-mcp/internal/accounts"
 	"github.com/Coop25/eve-mcp/internal/security"
@@ -19,15 +18,10 @@ type adminPages struct {
 	bans  *security.Bans
 }
 
-type adminRow struct {
-	accounts.User
-	LockedUntil time.Time // zero unless their MCP is locked
-}
-
 type adminData struct {
 	Local, CutOff bool
 	Problem       string
-	Users         []adminRow
+	Users         []accounts.User
 	New           accounts.NewUser // what was typed, to be corrected
 }
 
@@ -36,17 +30,10 @@ func (s *adminPages) admin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *adminPages) show(w http.ResponseWriter, r *http.Request, status int, d adminData) {
-	users, err := s.users.List(r.Context())
-	if err != nil {
+	var err error
+	if d.Users, err = s.users.List(r.Context()); err != nil {
 		s.fail(w, "list users", err)
 		return
-	}
-	for _, u := range users {
-		row := adminRow{User: u}
-		if locked, until := s.userLockouts.Locked(u.ID); locked {
-			row.LockedUntil = until
-		}
-		d.Users = append(d.Users, row)
 	}
 	if d.CutOff, err = s.users.Shared().CutOff(r.Context()); err != nil {
 		s.fail(w, "read cut-off", err)
@@ -74,7 +61,7 @@ func (s *adminPages) done(w http.ResponseWriter, r *http.Request, what string, e
 }
 
 func typedUser(r *http.Request) accounts.NewUser {
-	return accounts.NewUser{Name: r.PostFormValue("name"), DiscordID: r.PostFormValue("discord_id"), ClientID: r.PostFormValue("client_id")}
+	return accounts.NewUser{Name: r.PostFormValue("name"), DiscordID: r.PostFormValue("discord_id")}
 }
 
 func (s *adminPages) addUser(w http.ResponseWriter, r *http.Request) {
@@ -124,6 +111,19 @@ func (s *adminPages) removeUser(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.sensitive(w, r, "user_removed", u.Name) {
 		s.done(w, r, "remove user", s.users.Remove(r.Context(), u.ID), accounts.NewUser{})
+	}
+}
+
+// disconnectUser ends a user's MCP connections, the admin's own as well.
+func (s *adminPages) disconnectUser(w http.ResponseWriter, r *http.Request) {
+	if u, ok := s.target(w, r); ok && s.sensitive(w, r, "mcp_disconnected", u.Name) {
+		s.done(w, r, "disconnect user", s.users.Disconnect(r.Context(), u.ID), accounts.NewUser{})
+	}
+}
+
+func (s *adminPages) disconnectAll(w http.ResponseWriter, r *http.Request) {
+	if s.sensitive(w, r, "mcp_disconnected_all", "") {
+		s.done(w, r, "disconnect everyone", s.users.DisconnectAll(r.Context()), accounts.NewUser{})
 	}
 }
 
