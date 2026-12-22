@@ -1,8 +1,17 @@
 {{define "content"}}
-<p>The last 1,000 MCP calls. Results are never stored; entries are kept for 90 days.</p>
+<h2>Banned addresses</h2>
+<p>The public endpoint refuses these for good: 5 failed sign-ins in a day, or any request from outside the US.</p>
+<table>
+<tr><th>Address</th><th>Country</th><th>Reason</th><th>Since</th><th></th></tr>
+{{range .Bans}}<tr><td>{{.Addr}}</td><td>{{.Country}}</td><td>{{.Reason}}</td><td>{{utc .At}}</td><td><form method="post" action="/bans/remove"><input type="hidden" name="addr" value="{{.Addr}}"><button>Unban</button></form></td></tr>
+{{else}}<tr><td colspan="5">None.</td></tr>
+{{end}}</table>
+
+<h2>Calls and panel actions</h2>
+<p>The last 1,000 MCP calls and sensitive panel actions. Results are never stored; entries are kept for 90 days.</p>
 <table>
 <tr><th>Time</th><th>Listener</th><th>Access identity</th><th>Source</th><th>Country</th><th>Call</th><th>Outcome</th><th>Bytes</th><th>Arguments</th></tr>
-{{range .}}<tr><td>{{utc .At}}</td><td>{{.Listener}}</td><td>{{.AccessName}}</td><td>{{.SourceIP}}</td><td>{{.Country}}</td><td>{{.Tool}}</td><td>{{.Outcome}}</td><td>{{.ResponseBytes}}</td><td class="args">{{.Args}}</td></tr>
+{{range .Rows}}<tr><td>{{utc .At}}</td><td>{{.Listener}}</td><td>{{.AccessName}}</td><td>{{.SourceIP}}</td><td>{{.Country}}</td><td>{{.Tool}}</td><td>{{.Outcome}}</td><td>{{.ResponseBytes}}</td><td class="args">{{.Args}}</td></tr>
 {{else}}<tr><td colspan="9">No calls yet.</td></tr>
 {{end}}</table>
 {{end}}

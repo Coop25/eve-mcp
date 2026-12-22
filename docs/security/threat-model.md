@@ -45,7 +45,7 @@ Internet ──► Cloudflare edge (Access + WAF) ──► cloudflared (home se
                                                    ▼
                                           eve-mcp MCP listener ─┐
 LAN desktop ──► Caddy (HTTPS, LAN-only name) ──► eve-mcp panel  │──► SQLite
-                     127.0.0.1:8090 only          listener      │
+                     Unix socket only             listener      │
 eve-mcp sync worker ──► ESI / EVE SSO / EVE Ref (outbound only) ┘
 ```
 
@@ -62,9 +62,9 @@ Each row names the requirement(s) in `security-requirements.md` that close it.
 | T1 | Scanner reaches the panel over the internet | Panel binds loopback behind LAN-only Caddy; the tunnel can only reach the MCP port; no public DNS record for the panel name (SEC-01, SEC-02, SEC-30) |
 | T2 | Tunnel misroute exposes the panel | Separate listener on a separate port; the panel listener rejects any request carrying `Cf-Ray` or `Cf-Connecting-IP` (SEC-02, SEC-03) |
 | T3 | Request reaches the MCP listener without passing Cloudflare Access | App verifies `Cf-Access-Jwt-Assertion` signature, `aud`, `iss`, expiry and service-token identity on every request (SEC-10) |
-| T4 | Stolen Access service token | Still needs the app bearer token; failed bearer attempts trip a lockout and an alert (SEC-11, SEC-13, SEC-14) |
+| T4 | Stolen Access service token | Still needs the app bearer token; the first wrong bearer raises an alert, the fifth bans the address (SEC-11, SEC-14, SEC-17) |
 | T5 | Stolen bearer token | Still needs the Access service token; rotate from the panel takes effect on the next request (SEC-11, SEC-12) |
-| T6 | Brute force or flooding of `/mcp` | Cloudflare rate-limit rule plus app lockout after 5 failures in 10 min (SEC-13, SEC-31) |
+| T6 | Brute force or flooding of `/mcp` | Cloudflare rate-limit rule plus address bans, US-only access and an app lockout (SEC-13, SEC-17, SEC-18, SEC-31) |
 | T7 | Location leak to a hunter | Live location tools are LAN-only by default; the public tool set excludes them (SEC-20) |
 | T8 | Prompt injection through player-chosen names | Strings sanitized and length-capped; tool descriptions mark results as data; no tool can send anything anywhere (SEC-21, SEC-22) |
 | T9 | Tokens or secrets in logs | Redacting logger; tests assert no token, code or `Authorization` value ever reaches a log line (SEC-40) |
@@ -75,11 +75,15 @@ Each row names the requirement(s) in `security-requirements.md` that close it.
 | T14 | CSRF or DNS rebinding against the panel | Host header must equal the panel name; POSTs need a matching Origin; `/mcp` rejects any request with an `Origin` header (SEC-04, SEC-15) |
 | T15 | OAuth callback abuse (forged state, code injection) | State bound to a cookie, JWT verified against EVE's JWKS, panel-only route (SEC-05) |
 | T16 | Cloudflare or GitHub account takeover | Hardware-key 2FA (YubiKey) on both; Access policy changes alert by email (SEC-60) |
-| T17 | Unnoticed abuse | Audit log of every MCP call with Access identity and source IP, visible on the panel; alert on lockout or first use from a new country (SEC-14, SEC-16) |
+| T17 | Unnoticed abuse | Audit log of every MCP call with Access identity and source IP, visible on the panel; alerts on bans, wrong bearers and every sensitive panel action (SEC-14, SEC-16) |
 | T18 | Desktop config files hold credentials in plain text | Claude Code and Codex read both credentials from environment variables, not config files (SEC-61) |
+| T19 | Another process on the home server passes for the desktop | The panel is on a Unix socket only Caddy can open; every sensitive action alerts (SEC-07, SEC-14) |
 
 ## Accepted risks
 
+- **Bans go by address.** Somebody holding the Access service token on a network I
+  share can get that network banned; I lift it on the panel. A VPN exit in the US passes
+  the country check, and still needs both credentials.
 - **Home server root compromise** exposes everything: the key sits in `.env` next to
   the database. Mitigated only by keeping that box patched and single-purpose.
 - **Cloudflare sees MCP traffic in clear** at its edge, as with every other service

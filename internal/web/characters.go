@@ -118,6 +118,9 @@ func (s *server) callback(w http.ResponseWriter, r *http.Request) {
 			status = store.TokenMissingScopes
 		}
 	}
+	if !s.sensitive(w, r, "character_added", security.Sanitize(id.Name)) {
+		return
+	}
 	err = s.Store.UpsertCharacter(r.Context(), store.Character{ID: id.CharacterID, Name: id.Name, Scopes: id.Scopes,
 		TokenStatus: status, RefreshTokenEnc: enc, AddedAt: s.Now()})
 	if err != nil {
@@ -162,6 +165,9 @@ func (s *server) character(w http.ResponseWriter, r *http.Request) (store.Charac
 func (s *server) removeCharacter(w http.ResponseWriter, r *http.Request) {
 	c, ok := s.character(w, r)
 	if !ok {
+		return
+	}
+	if !s.sensitive(w, r, "character_removed", security.Sanitize(c.Name)) {
 		return
 	}
 	// Best effort: a character EVE cannot revoke right now is still removed.

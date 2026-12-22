@@ -67,6 +67,8 @@ func buildServer(tools []tool, public, location bool) *mcp.Server {
 type Security struct {
 	Access  *security.AccessVerifier // nil on the panel listener
 	Lockout *security.Lockout        // nil on the panel listener
+	Bans    *security.Bans           // nil on the panel listener
+	Alerts  *security.Alerter        // may be nil
 	Audit   *security.Audit
 	Log     *slog.Logger
 	Now     func() time.Time
@@ -97,10 +99,10 @@ func Handler(st *store.Store, f Fresher, sec Security, listener string) http.Han
 // (SEC-20): the listener that decides the checks also decides the tools.
 func newHandler(st *store.Store, tools []tool, location bool, sec Security, listener string) *handler {
 	switch {
-	case listener == security.ListenerPublic && sec.Access != nil && sec.Lockout != nil:
-	case listener == security.ListenerPanel && sec.Access == nil && sec.Lockout == nil:
+	case listener == security.ListenerPublic && sec.Access != nil && sec.Lockout != nil && sec.Bans != nil:
+	case listener == security.ListenerPanel && sec.Access == nil && sec.Lockout == nil && sec.Bans == nil:
 	default:
-		panic("mcpserver: Access verification and the lockout belong to the public listener, and to it alone")
+		panic("mcpserver: Access verification, bans and the lockout belong to the public listener, and to it alone")
 	}
 	srv := buildServer(tools, listener != security.ListenerPanel, location)
 	return &handler{Security: sec, st: st, listener: listener, timeout: callTimeout,
@@ -116,10 +118,28 @@ func newHandler(st *store.Store, tools []tool, location bool, sec Security, list
 		})}
 }
 
-// PublicMux is the whole public listener: /mcp and nothing else (SEC-02).
-func PublicMux(mcpHandler http.Handler, l *security.Lockout) http.Handler {
+// PublicMux is the whole public listener: /mcp and nothing else (SEC-02), and
+// nothing at all for banned addresses (SEC-17) and other countries (SEC-18).
+func PublicMux(mcpHandler http.Handler, sec Security) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if refuseLocked(w, l) {
+		ip, country := cloudflareSource(r)
+		verdict, err := sec.Bans.Admit(r.Context(), ip, country)
+		if err != nil {
+			sec.Log.Error("ban list not checked", "err", err)
+			http.Error(w, "internal error", http.StatusInternalServerError)
+			return
+		}
+		if verdict == security.NewlyBanned { // later requests leave no row, or they could fill the log
+			e := security.AuditEntry{At: sec.Now(), Listener: security.ListenerPublic, SourceIP: ip.String(), Country: country, Outcome: "banned_country"}
+			if err := sec.Audit.Record(context.WithoutCancel(r.Context()), e); err != nil {
+				sec.Log.Error("audit log write failed", "err", err)
+			}
+		}
+		if verdict != security.Admitted {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		if refuseLocked(w, sec.Lockout) {
 			return
 		}
 		if r.URL.Path != "/mcp" {
@@ -158,7 +178,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				h.Log.Error("Access JWT not checked", "err", err)
 				entry.Outcome = "denied_access_unchecked"
 			} else {
-				h.Lockout.Fail()
+				h.failed(r)
 				entry.Outcome = "denied_access"
 			}
 			h.deny(w, r, entry, http.StatusForbidden)
@@ -172,15 +192,34 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.deny(w, r, entry, http.StatusInternalServerError)
 		return
 	} else if !ok {
-		if h.Lockout != nil {
-			h.Lockout.Fail()
+		if h.Access != nil {
+			// Access let this caller in, so it holds the service token.
+			h.Alerts.Notify("wrong_bearer", map[string]string{"source_ip": entry.SourceIP, "country": entry.Country})
+			h.failed(r)
 		}
 		w.Header().Set("WWW-Authenticate", "Bearer")
 		entry.Outcome = "denied_bearer"
 		h.deny(w, r, entry, http.StatusUnauthorized)
 		return
 	}
+	if h.Bans != nil {
+		ip, _ := cloudflareSource(r)
+		h.Bans.Succeeded(ip)
+	}
 	h.serve(w, r, entry)
+}
+
+// failed counts a failed sign-in. An address that gets itself banned does not
+// lock the listener too: that is for failures spread over several.
+func (h *handler) failed(r *http.Request) {
+	ip, country := cloudflareSource(r)
+	banned, err := h.Bans.Fail(r.Context(), ip, country)
+	if err != nil {
+		h.Log.Error("ban not stored", "err", err)
+	}
+	if !banned || err != nil {
+		h.Lockout.Fail()
+	}
 }
 
 // limitRequest applies SEC-15 and leaves the whole body in memory.
@@ -219,8 +258,18 @@ func (h *handler) source(r *http.Request) (ip, country string) {
 		}
 		return ip, ""
 	}
+	a, country := cloudflareSource(r)
+	if a.IsValid() {
+		ip = a.String()
+	}
+	return ip, country
+}
+
+// cloudflareSource is the client address and country Cloudflare put in the
+// headers, each zero when missing or malformed.
+func cloudflareSource(r *http.Request) (ip netip.Addr, country string) {
 	if a, err := netip.ParseAddr(r.Header.Get("Cf-Connecting-Ip")); err == nil {
-		ip = a.WithZone("").String()
+		ip = a.WithZone("")
 	}
 	if c := r.Header.Get("Cf-Ipcountry"); len(c) == 2 && isAlnum(c[0]) && isAlnum(c[1]) {
 		country = strings.ToUpper(c)

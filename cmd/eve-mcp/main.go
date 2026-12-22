@@ -15,6 +15,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -84,7 +85,12 @@ func serve(ctx context.Context, cfg config.Config, o options) error {
 	}
 
 	alerts := security.NewAlerter(cfg.AlertDiscordWebhook, nil, log)
-	audit := security.NewAudit(st, alerts)
+	audit := security.NewAudit(st)
+	bans := security.NewBans(st, alerts, time.Now)
+	defer alerts.Wait()
+	if cfg.AlertDiscordWebhook == "" {
+		log.Warn("ALERT_DISCORD_WEBHOOK is not set: nobody will hear about an intrusion")
+	}
 	var bg sync.WaitGroup // finished before the store closes
 	defer bg.Wait()
 	lockout := security.NewLockout(time.Now, func() {
@@ -107,19 +113,22 @@ func serve(ctx context.Context, cfg config.Config, o options) error {
 	}
 	worker := syncer.New(st, esi.NewClient(o.esiBase, config.UserAgent(), nil), source, time.Now, logf)
 
+	guard := netguard.New(cfg.AllowedIPs, cfg.TrustedProxies, logf)
+	guard.UnixPeer = cfg.PanelSocket() != ""
+	guard.OnDenied = func(ip netip.Addr) { alerts.Notify("panel_denied", map[string]string{"source_ip": ip.String()}) }
 	panel := web.NewServer(web.Deps{
-		Store: st, Box: box, SSO: eve, Audit: audit, Lockout: lockout, Alerts: alerts, Log: log, Now: time.Now,
-		Guard:  netguard.New(cfg.AllowedIPs, cfg.TrustedProxies, logf),
+		Store: st, Box: box, SSO: eve, Audit: audit, Lockout: lockout, Bans: bans, Alerts: alerts, Log: log, Now: time.Now,
+		Guard:  guard,
 		Forget: source.Forget, SyncNow: worker.SyncNow,
 		PanelHost: cfg.PanelHost, PublicURL: cfg.PanelOrigin(), PublicMCPURL: cfg.PublicMCPURL,
 		MCP: mcpserver.Handler(st, worker,
 			mcpserver.Security{Audit: audit, Log: log, Now: time.Now}, security.ListenerPanel),
 	})
-	public := mcpserver.PublicMux(mcpserver.Handler(st, worker,
-		mcpserver.Security{Access: security.NewAccessVerifier(cfg.CFAccessTeamDomain, cfg.CFAccessAUD, cfg.CFAccessClientID, nil, time.Now),
-			Lockout: lockout, Audit: audit, Log: log, Now: time.Now}, security.ListenerPublic), lockout)
+	publicSec := mcpserver.Security{Access: security.NewAccessVerifier(cfg.CFAccessTeamDomain, cfg.CFAccessAUD, cfg.CFAccessClientID, nil, time.Now),
+		Lockout: lockout, Bans: bans, Alerts: alerts, Audit: audit, Log: log, Now: time.Now}
+	public := mcpserver.PublicMux(mcpserver.Handler(st, worker, publicSec, security.ListenerPublic), publicSec)
 
-	panelLn, err := net.Listen("tcp", cfg.PanelListenAddr)
+	panelLn, err := listenPanel(cfg.PanelListenAddr)
 	if err != nil {
 		return fmt.Errorf("panel listener: %w", err)
 	}
@@ -162,6 +171,29 @@ func serve(ctx context.Context, cfg config.Config, o options) error {
 	return err
 }
 
+// listenPanel listens on a TCP address, or on unix:<path>, a socket its owner
+// and group may open. A socket left by a crash is replaced.
+func listenPanel(addr string) (net.Listener, error) {
+	path, ok := strings.CutPrefix(addr, "unix:")
+	if !ok {
+		return net.Listen("tcp", addr)
+	}
+	if fi, err := os.Lstat(path); err == nil && !fi.Mode().IsRegular() && !fi.IsDir() {
+		if err := os.Remove(path); err != nil {
+			return nil, err
+		}
+	}
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(path, 0o660); err != nil {
+		_ = ln.Close()
+		return nil, err
+	}
+	return ln, nil
+}
+
 func newHTTPServer(h http.Handler, log *slog.Logger) *http.Server {
 	return &http.Server{
 		Handler:           h,
@@ -175,6 +207,9 @@ func newHTTPServer(h http.Handler, log *slog.Logger) *http.Server {
 }
 
 func warnIfNotLoopback(a net.Addr, log *slog.Logger) {
+	if a.Network() == "unix" {
+		return
+	}
 	if ap, err := netip.ParseAddrPort(a.String()); err != nil || !ap.Addr().Unmap().IsLoopback() {
 		log.Warn("listening beyond loopback; only Caddy and cloudflared on this machine should reach the app", "addr", a.String())
 	}

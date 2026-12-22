@@ -9,5 +9,5 @@ eve.{$EVE_DOMAIN} {
 	tls {
 		dns cloudflare {env.CF_API_TOKEN}
 	}
-	reverse_proxy 127.0.0.1:8090
+	reverse_proxy unix//run/eve-mcp/panel.sock
 }

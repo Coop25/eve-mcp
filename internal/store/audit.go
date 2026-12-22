@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-// AuditEntry is one MCP call. Args are kept, results never are (SEC-16).
+// AuditEntry is one MCP call or sensitive panel action. Args are kept, results never are (SEC-16).
 type AuditEntry struct {
 	At                                                     time.Time
 	Listener, AccessName, SourceIP, Country, Tool, Outcome string

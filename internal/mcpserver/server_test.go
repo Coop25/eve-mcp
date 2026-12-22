@@ -5,13 +5,16 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -34,6 +37,19 @@ type endpoint struct {
 	logs    *bytes.Buffer
 	now     time.Time
 	token   string
+
+	hook   *httptest.Server
+	alerts *security.Alerter
+	mu     sync.Mutex
+	posts  []string
+}
+
+// alerted returns the alerts of one kind.
+func (e *endpoint) alerted(kind string) []string {
+	e.alerts.Wait()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return slices.DeleteFunc(slices.Clone(e.posts), func(p string) bool { return !strings.Contains(p, kind) })
 }
 
 type toIssuer string
@@ -53,7 +69,7 @@ func newEndpoint(t *testing.T, public bool, extra ...tool) *endpoint {
 	seedChar(t, e.st, 1, "Zed")
 	must(t, e.st.SetSetting(ctx, "mcp_token", e.token))
 	log := security.NewLogger(e.logs, 0)
-	e.audit = security.NewAudit(e.st, nil)
+	e.audit = security.NewAudit(e.st)
 	sec := Security{Audit: e.audit, Log: log, Now: now}
 	name := security.ListenerPanel
 	if public {
@@ -61,12 +77,22 @@ func newEndpoint(t *testing.T, public bool, extra ...tool) *endpoint {
 		e.iss = testjwt.New(t, "cf")
 		e.lockout = security.NewLockout(now, nil)
 		sec.Lockout = e.lockout
+		e.hook = httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			b, _ := io.ReadAll(r.Body)
+			e.mu.Lock()
+			defer e.mu.Unlock()
+			e.posts = append(e.posts, string(b))
+		}))
+		t.Cleanup(e.hook.Close)
+		sec.Alerts = security.NewAlerter(e.hook.URL, nil, log)
+		e.alerts = sec.Alerts
+		sec.Bans = security.NewBans(e.st, sec.Alerts, now)
 		sec.Access = security.NewAccessVerifier("team.cloudflareaccess.com", "aud", "abc.access", &http.Client{Transport: toIssuer(e.iss.Srv.URL)}, now)
 	}
 	d := &deps{st: e.st, fresh: &fakeFresher{}, now: now, log: log}
 	e.h = newHandler(e.st, append(d.tools(), extra...), false, sec, name)
 	if public {
-		e.h = PublicMux(e.h, e.lockout)
+		e.h = PublicMux(e.h, sec)
 	}
 	return e
 }
@@ -95,7 +121,7 @@ func (e *endpoint) request(body string, edit ...func(*http.Request)) *httptest.R
 	if e.iss != nil {
 		r.Header.Set("Cf-Access-Jwt-Assertion", e.jwt())
 		r.Header.Set("Cf-Connecting-Ip", "203.0.113.9")
-		r.Header.Set("Cf-Ipcountry", "NL")
+		r.Header.Set("Cf-Ipcountry", "US")
 	}
 	for _, f := range edit {
 		f(r)
@@ -216,7 +242,8 @@ func TestLockout_PublicListener(t *testing.T) {
 		if i%2 == 0 {
 			edit = header("Cf-Access-Jwt-Assertion", "")
 		}
-		if w := e.request(listCall, edit); w.Code != 401 && w.Code != 403 {
+		// From five addresses: one alone is banned instead.
+		if w := e.request(listCall, edit, header("Cf-Connecting-Ip", fmt.Sprintf("198.51.100.%d", i))); w.Code != 401 && w.Code != 403 {
 			t.Fatalf("attempt %d: %d", i, w.Code)
 		}
 	}
@@ -253,7 +280,7 @@ func TestAudit_RecordsCalls(t *testing.T) {
 	if len(rows) != 1 {
 		t.Fatalf("%d rows: %+v", len(rows), rows)
 	}
-	want := security.AuditEntry{At: t0, Listener: "public", AccessName: "abc.access", SourceIP: "203.0.113.9", Country: "NL",
+	want := security.AuditEntry{At: t0, Listener: "public", AccessName: "abc.access", SourceIP: "203.0.113.9", Country: "US",
 		Tool: "can_fly", Outcome: "ok", Args: `{"target":"Guardian"}`, ResponseBytes: w.Body.Len()}
 	if rows[0] != want {
 		t.Errorf("got  %+v\nwant %+v", rows[0], want)
@@ -285,11 +312,78 @@ func TestAudit_RecordsCalls(t *testing.T) {
 	}
 }
 
-func TestAudit_ForgedHeadersNotStored(t *testing.T) {
+func TestPublic_ForgedOriginRefused(t *testing.T) {
 	e := newEndpoint(t, true)
-	e.request(listCall, header("Cf-Connecting-Ip", "<script>"), header("Cf-Ipcountry", "Neverland"))
-	if r := e.auditRows()[0]; r.SourceIP != "" || r.Country != "" {
-		t.Errorf("got %+v", r)
+	for _, edit := range [][2]string{{"Cf-Connecting-Ip", "<script>"}, {"Cf-Connecting-Ip", ""}, {"Cf-Ipcountry", "Neverland"}, {"Cf-Ipcountry", ""}} {
+		if w := e.request(listCall, header(edit[0], edit[1])); w.Code != 403 || strings.Contains(w.Body.String(), "Zed") {
+			t.Errorf("%v: %d %s", edit, w.Code, w.Body)
+		}
+	}
+	if w := e.request(listCall); w.Code != 200 {
+		t.Errorf("owner afterwards: %d", w.Code)
+	}
+}
+
+func TestBan_FiveFailuresFromOneAddress(t *testing.T) {
+	e := newEndpoint(t, true)
+	for i := range 5 {
+		if w := e.request(listCall, header("Authorization", "Bearer wrong")); w.Code != 401 {
+			t.Fatalf("attempt %d: %d", i, w.Code)
+		}
+	}
+	for _, p := range []string{"/mcp", "/"} { // with every credential right
+		if w := e.request(listCall, func(r *http.Request) { r.URL.Path = p }); w.Code != 403 {
+			t.Errorf("%s while banned: %d", p, w.Code)
+		}
+	}
+	if w := e.request(listCall, header("Cf-Connecting-Ip", "203.0.113.10")); w.Code != 200 {
+		t.Errorf("another address: %d, one address locked everyone out", w.Code)
+	}
+	e.now = e.now.Add(48 * time.Hour)
+	if w := e.request(listCall); w.Code != 403 {
+		t.Errorf("two days later: %d", w.Code)
+	}
+	if len(e.alerted("ip_banned")) != 1 {
+		t.Errorf("alerts %v", e.posts)
+	}
+}
+
+func TestBan_OutsideTheUS(t *testing.T) {
+	e := newEndpoint(t, true)
+	if w := e.request(listCall, header("Cf-Ipcountry", "NL")); w.Code != 403 || strings.Contains(w.Body.String(), "Zed") {
+		t.Fatalf("valid credentials from NL: %d %s", w.Code, w.Body)
+	}
+	rows := e.auditRows()
+	if len(rows) != 1 || rows[0].Outcome != "banned_country" || rows[0].Country != "NL" || rows[0].SourceIP != "203.0.113.9" {
+		t.Errorf("audit %+v", rows)
+	}
+	if w := e.request(listCall); w.Code != 403 {
+		t.Errorf("same address from the US: %d", w.Code)
+	}
+	if n := len(e.auditRows()); n != 1 {
+		t.Errorf("%d rows: a banned address can fill the audit log", n)
+	}
+}
+
+func TestBan_StoreFailureRefuses(t *testing.T) {
+	e := newEndpoint(t, true)
+	_ = e.st.Close()
+	if w := e.request(listCall); w.Code != 500 {
+		t.Errorf("status %d", w.Code)
+	}
+}
+
+// The Access token was right, so this caller holds the service token: that
+// is worth an alert the first time.
+func TestAlert_WrongBearerBehindAccess(t *testing.T) {
+	e := newEndpoint(t, true)
+	e.request(listCall, header("Cf-Access-Jwt-Assertion", ""), header("Authorization", "Bearer wrong"))
+	if got := e.alerted("wrong_bearer"); len(got) != 0 {
+		t.Errorf("alert without Access: %v", got)
+	}
+	e.request(listCall, header("Authorization", "Bearer wrong"))
+	if got := e.alerted("wrong_bearer"); len(got) != 1 || !strings.Contains(got[0], "203.0.113.9") {
+		t.Errorf("alerts %v", got)
 	}
 }
 
@@ -352,6 +446,8 @@ func TestHandler_RealClientThroughProxyHost(t *testing.T) {
 		r = r.Clone(r.Context())
 		r.Header.Set("Authorization", "Bearer "+e.token)
 		r.Header.Set("Cf-Access-Jwt-Assertion", e.jwt())
+		r.Header.Set("Cf-Connecting-Ip", "203.0.113.9")
+		r.Header.Set("Cf-Ipcountry", "US")
 		return http.DefaultTransport.RoundTrip(r)
 	})}
 	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil).Connect(ctx, &mcp.StreamableClientTransport{Endpoint: srv.URL + "/mcp", HTTPClient: hc}, nil)
@@ -457,13 +553,16 @@ func TestHandler_ListenerDecidesToolSet(t *testing.T) {
 // other's half.
 func TestHandler_RefusesMixedUpListener(t *testing.T) {
 	pub := newEndpoint(t, true)
-	full := Security{Access: security.NewAccessVerifier("team.cloudflareaccess.com", "aud", "abc.access", nil, nil), Lockout: pub.lockout, Audit: pub.audit, Now: time.Now}
+	full := Security{Access: security.NewAccessVerifier("team.cloudflareaccess.com", "aud", "abc.access", nil, nil), Lockout: pub.lockout, Bans: security.NewBans(pub.st, nil, time.Now), Audit: pub.audit, Now: time.Now}
+	noBans := full
+	noBans.Bans = nil
 	for name, build := range map[string]func(){
 		"public checks as panel": func() { Handler(pub.st, &fakeFresher{}, full, security.ListenerPanel) },
 		"public without checks": func() {
 			Handler(pub.st, &fakeFresher{}, Security{Audit: pub.audit, Now: time.Now}, security.ListenerPublic)
 		},
-		"unknown listener": func() { Handler(pub.st, &fakeFresher{}, Security{Audit: pub.audit, Now: time.Now}, "other") },
+		"public without bans": func() { Handler(pub.st, &fakeFresher{}, noBans, security.ListenerPublic) },
+		"unknown listener":    func() { Handler(pub.st, &fakeFresher{}, Security{Audit: pub.audit, Now: time.Now}, "other") },
 	} {
 		func() {
 			defer func() {

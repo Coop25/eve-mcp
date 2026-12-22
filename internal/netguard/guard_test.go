@@ -123,3 +123,32 @@ func TestGuard_LogsEachDeniedAddressOncePerMinute(t *testing.T) {
 		t.Fatal("not logged again after a minute")
 	}
 }
+
+// Behind a Unix socket the peer has no address: only the proxy can open it,
+// so its X-Forwarded-For is all there is.
+func TestGuard_UnixPeer(t *testing.T) {
+	for _, remote := range []string{"@", "", "127.0.0.1:1"} {
+		for _, c := range []struct {
+			xff  []string
+			want int
+		}{{[]string{"192.168.1.20"}, 200}, {[]string{"192.168.1.20, 6.6.6.6"}, 403}, {[]string{"junk"}, 403}, {nil, 403}} {
+			f := newFixture()
+			f.g.UnixPeer = true
+			if w := f.get(remote, c.xff...); w.Code != c.want {
+				t.Errorf("%q %v: status %d, want %d", remote, c.xff, w.Code, c.want)
+			}
+		}
+	}
+}
+
+func TestGuard_ReportsDeniedClients(t *testing.T) {
+	f := newFixture()
+	var got []string
+	f.g.OnDenied = func(ip netip.Addr) { got = append(got, ip.String()) }
+	f.get("192.168.1.20:1")
+	f.get("192.168.1.30:1")
+	f.get("192.168.1.30:1")
+	if len(got) != 1 || got[0] != "192.168.1.30" {
+		t.Errorf("reported %v", got)
+	}
+}

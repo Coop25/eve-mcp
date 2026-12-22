@@ -24,6 +24,12 @@ type Guard struct {
 	logf    func(format string, args ...any)
 	now     func() time.Time
 
+	// UnixPeer says requests arrive over a Unix socket only the proxy can
+	// open: peers have no address and X-Forwarded-For is required.
+	UnixPeer bool
+	// OnDenied, when set, is told of a denied client as often as it is logged.
+	OnDenied func(netip.Addr)
+
 	mu     sync.Mutex
 	logged map[netip.Addr]time.Time
 }
@@ -41,6 +47,9 @@ func New(allowed []netip.Addr, trusted []netip.Prefix, logf func(format string, 
 // trusted proxy, the rightmost entry of the last X-Forwarded-For header (the
 // one that proxy appended). ok is false when that address is unusable.
 func (g *Guard) ClientIP(r *http.Request) (addr netip.Addr, ok bool) {
+	if g.UnixPeer {
+		return lastForwarded(r)
+	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		return netip.Addr{}, false
@@ -50,17 +59,24 @@ func (g *Guard) ClientIP(r *http.Request) (addr netip.Addr, ok bool) {
 		return netip.Addr{}, false
 	}
 	peer = peer.Unmap()
-	xff := r.Header.Values("X-Forwarded-For")
-	if len(xff) == 0 || !g.isTrusted(peer) {
+	if len(r.Header.Values("X-Forwarded-For")) == 0 || !g.isTrusted(peer) {
 		return peer, true
 	}
-	last := xff[len(xff)-1]
-	last = strings.TrimSpace(last[strings.LastIndexByte(last, ',')+1:])
-	client, err := netip.ParseAddr(last)
-	if err != nil {
+	if addr, ok = lastForwarded(r); !ok {
 		return peer, false
 	}
-	return client.Unmap(), true
+	return addr, true
+}
+
+// lastForwarded is the address the nearest proxy appended.
+func lastForwarded(r *http.Request) (netip.Addr, bool) {
+	xff := r.Header.Values("X-Forwarded-For")
+	if len(xff) == 0 {
+		return netip.Addr{}, false
+	}
+	last := xff[len(xff)-1]
+	client, err := netip.ParseAddr(strings.TrimSpace(last[strings.LastIndexByte(last, ',')+1:]))
+	return client.Unmap(), err == nil
 }
 
 func (g *Guard) isTrusted(a netip.Addr) bool {
@@ -107,4 +123,7 @@ func (g *Guard) logDenied(ip netip.Addr) {
 	g.logged[ip] = now
 	g.mu.Unlock()
 	g.logf("denied client %s", ip)
+	if g.OnDenied != nil {
+		g.OnDenied(ip)
+	}
 }

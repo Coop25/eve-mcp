@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -52,11 +53,14 @@ func (f *fakeSSO) Revoke(_ context.Context, rt string) error {
 type fixture struct {
 	t       *testing.T
 	st      *store.Store
+	dbPath  string
 	box     *secret.Box
 	sso     *fakeSSO
 	h       http.Handler
 	lockout *security.Lockout
 	audit   *security.Audit
+	bans    *security.Bans
+	alerter *security.Alerter
 	alerts  *[]string
 	synced  chan int64
 	forgot  []int64
@@ -64,7 +68,8 @@ type fixture struct {
 }
 
 func setup(t *testing.T) *fixture {
-	st, err := store.Open(filepath.Join(t.TempDir(), "t.db"))
+	path := filepath.Join(t.TempDir(), "t.db")
+	st, err := store.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +77,7 @@ func setup(t *testing.T) *fixture {
 	var key [32]byte
 	_, _ = rand.Read(key[:])
 	box, _ := secret.New(key)
-	f := &fixture{t: t, st: st, box: box, synced: make(chan int64, 10), logs: &bytes.Buffer{}, alerts: &[]string{}}
+	f := &fixture{t: t, st: st, dbPath: path, box: box, synced: make(chan int64, 10), logs: &bytes.Buffer{}, alerts: &[]string{}}
 	f.sso = &fakeSSO{id: sso.Identity{CharacterID: 7, Name: "Test Pilot", Scopes: sso.Scopes}}
 	hook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var b bytes.Buffer
@@ -82,10 +87,12 @@ func setup(t *testing.T) *fixture {
 	t.Cleanup(hook.Close)
 	log := security.NewLogger(f.logs, 0)
 	alerts := security.NewAlerter(hook.URL, nil, log)
-	f.audit = security.NewAudit(st, alerts)
+	f.audit = security.NewAudit(st)
+	f.bans = security.NewBans(st, alerts, time.Now)
+	f.alerter = alerts
 	f.lockout = security.NewLockout(time.Now, nil)
 	f.h = NewServer(Deps{
-		Store: st, Box: box, SSO: f.sso, Log: log, Alerts: alerts, Audit: f.audit, Lockout: f.lockout, Now: time.Now,
+		Store: st, Box: box, SSO: f.sso, Log: log, Alerts: alerts, Audit: f.audit, Lockout: f.lockout, Bans: f.bans, Now: time.Now,
 		Guard:     netguard.New([]netip.Addr{netip.MustParseAddr("192.0.2.1")}, nil, func(string, ...any) {}),
 		Forget:    func(id int64) { f.forgot = append(f.forgot, id) },
 		SyncNow:   func(_ context.Context, id int64) error { f.synced <- id; return nil },
@@ -280,7 +287,7 @@ func TestPost_CrossOriginRejected(t *testing.T) {
 	f := setup(t)
 	f.addCharacter(7, "Zed")
 	for _, bad := range []string{"https://evil.example", "null", "", "http://" + panelHost, origin + ".evil.example"} {
-		for _, path := range []string{"/characters/add", "/characters/7/remove", "/connect/rotate", "/connect/reveal", "/lockout/clear"} {
+		for _, path := range []string{"/characters/add", "/characters/7/remove", "/connect/rotate", "/connect/reveal", "/lockout/clear", "/bans/remove"} {
 			r := newRequest("POST", path, nil)
 			r.Header.Del("Origin")
 			if bad != "" {
@@ -461,5 +468,89 @@ func TestPanel_SecurityHeaders(t *testing.T) {
 				t.Errorf("%d: %s = %q", w.Code, k, got)
 			}
 		}
+	}
+}
+
+// Whoever is in the panel, the owner hears about it (SEC-14, SEC-16).
+func TestPanelActions_AlertedAndAudited(t *testing.T) {
+	f := setup(t)
+	f.addCharacter(8, "Old Pilot")
+	token, _ := EnsureMCPToken(ctx, f.st)
+	state, cookie := f.signIn()
+	for _, c := range []struct {
+		kind, detail string
+		do           func() *httptest.ResponseRecorder
+	}{
+		{"token_revealed", "", func() *httptest.ResponseRecorder { return f.post("/connect/reveal") }},
+		{"token_rotated", "", func() *httptest.ResponseRecorder { return f.post("/connect/rotate") }},
+		{"character_added", "Test Pilot", func() *httptest.ResponseRecorder {
+			r := newRequest("GET", "/callback?code=c&state="+state, nil)
+			r.AddCookie(cookie)
+			return f.do(r)
+		}},
+		{"character_removed", "Old Pilot", func() *httptest.ResponseRecorder { return f.post("/characters/8/remove") }},
+		{"lockout_cleared", "", func() *httptest.ResponseRecorder { return f.post("/lockout/clear") }},
+		{"ip_unbanned", "203.0.113.9", func() *httptest.ResponseRecorder { return f.post("/bans/remove", "addr", "203.0.113.9") }},
+	} {
+		before := len(*f.alerts)
+		if w := c.do(); w.Code != 200 && w.Code != 303 {
+			t.Errorf("%s: status %d", c.kind, w.Code)
+		}
+		got := (*f.alerts)[before:]
+		if len(got) != 1 || !strings.Contains(got[0], c.kind) || !strings.Contains(got[0], "192.0.2.1") || !strings.Contains(got[0], c.detail) || strings.Contains(got[0], token) {
+			t.Errorf("%s: alerts %v", c.kind, got)
+		}
+		rows, _ := f.audit.Recent(ctx, 1)
+		if len(rows) != 1 || rows[0].Tool != "("+c.kind+")" || rows[0].Listener != "panel" || rows[0].SourceIP != "192.0.2.1" || rows[0].Args != c.detail {
+			t.Errorf("%s: audit %+v", c.kind, rows)
+		}
+	}
+}
+
+func TestReveal_WithheldWithoutAuditRow(t *testing.T) {
+	f := setup(t)
+	token, _ := EnsureMCPToken(ctx, f.st)
+	db, err := sql.Open("sqlite", f.dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("DROP TABLE audit_log"); err != nil {
+		t.Fatal(err)
+	}
+	if w := f.post("/connect/reveal"); w.Code != 500 || strings.Contains(w.Body.String(), token) {
+		t.Errorf("status %d", w.Code)
+	}
+}
+
+func TestPanel_CloudflareRequestAlerts(t *testing.T) {
+	f := setup(t)
+	r := newRequest("GET", "/", nil)
+	r.Header.Set("Cf-Ray", "x")
+	r.Header.Set("Cf-Connecting-Ip", "203.0.113.9")
+	f.do(r)
+	f.alerter.Wait()
+	if got := *f.alerts; len(got) != 1 || !strings.Contains(got[0], "panel_via_cloudflare") || !strings.Contains(got[0], "203.0.113.9") {
+		t.Errorf("alerts %v", got)
+	}
+}
+
+func TestAuditPage_BansCanBeLifted(t *testing.T) {
+	f := setup(t)
+	ip := netip.MustParseAddr("198.51.100.7")
+	if v, err := f.bans.Admit(ctx, ip, "NL"); v != security.NewlyBanned || err != nil {
+		t.Fatal(v, err)
+	}
+	body := f.get("/audit").Body.String()
+	for _, want := range []string{"198.51.100.7", "country NL", "/bans/remove"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("page lacks %q", want)
+		}
+	}
+	if w := f.post("/bans/remove", "addr", "198.51.100.7"); w.Code != http.StatusSeeOther {
+		t.Errorf("status %d", w.Code)
+	}
+	if v, _ := f.bans.Admit(ctx, ip, "US"); v != security.Admitted {
+		t.Errorf("still banned: %v", v)
 	}
 }

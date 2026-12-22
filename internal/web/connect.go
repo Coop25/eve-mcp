@@ -31,6 +31,9 @@ func (s *server) renderConnect(w http.ResponseWriter, token string) {
 }
 
 func (s *server) reveal(w http.ResponseWriter, r *http.Request) {
+	if !s.sensitive(w, r, "token_revealed", "") {
+		return
+	}
 	token, err := EnsureMCPToken(r.Context(), s.Store)
 	if err != nil {
 		s.fail(w, "read MCP token", err)
@@ -40,11 +43,12 @@ func (s *server) reveal(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) rotate(w http.ResponseWriter, r *http.Request) {
+	if !s.sensitive(w, r, "token_rotated", "") {
+		return
+	}
 	if err := s.Store.SetSetting(r.Context(), MCPTokenKey, randomToken()); err != nil {
 		s.fail(w, "rotate MCP token", err)
 		return
 	}
-	s.Log.Info("MCP bearer rotated")
-	s.Alerts.Send(r.Context(), "token_rotated", nil)
 	http.Redirect(w, r, "/connect", http.StatusSeeOther)
 }

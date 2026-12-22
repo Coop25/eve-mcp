@@ -107,6 +107,9 @@ func Load(getenv func(string) string) (Config, error) {
 	if c.PanelListenAddr == c.MCPListenAddr && !strings.HasSuffix(c.PanelListenAddr, ":0") {
 		fail("PANEL_LISTEN_ADDR and MCP_LISTEN_ADDR must differ")
 	}
+	if c.PanelListenAddr == unixPrefix {
+		fail("PANEL_LISTEN_ADDR names no socket path")
+	}
 	if strings.ContainsAny(c.CFAccessTeamDomain, "/:") {
 		fail("CF_ACCESS_TEAM_DOMAIN must be a bare hostname such as myteam.cloudflareaccess.com")
 	}
@@ -131,6 +134,18 @@ func (c Config) PanelOrigin() string {
 		return ""
 	}
 	return u.Scheme + "://" + browserHost(u.Scheme, u.Host)
+}
+
+const unixPrefix = "unix:"
+
+// PanelSocket is the path of the panel's Unix socket, "" when it listens on
+// a TCP address.
+func (c Config) PanelSocket() string {
+	path, ok := strings.CutPrefix(c.PanelListenAddr, unixPrefix)
+	if !ok {
+		return ""
+	}
+	return path
 }
 
 // browserHost lowers a host's case and drops the scheme's default port.

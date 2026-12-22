@@ -6,10 +6,13 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -35,6 +38,9 @@ func env(t *testing.T) map[string]string {
 		"PUBLIC_MCP_URL": "https://eve-mcp.test/mcp", "DATA_DIR": t.TempDir(), "REFDATA_URL": down.URL,
 	}
 }
+
+// fromUS are the headers Cloudflare adds to a request from the US.
+func fromUS(ip string) []string { return []string{"Cf-Connecting-Ip", ip, "Cf-Ipcountry", "US"} }
 
 // do sends one request to addr under another Host name.
 func do(t *testing.T, method, addr, path, host, body string, headers ...string) (*http.Response, string) {
@@ -82,11 +88,11 @@ func TestRun_TwoListeners(t *testing.T) {
 		t.Errorf("panel under another host: %d", r.StatusCode)
 	}
 	for _, p := range []string{"/", "/connect", "/callback", "/audit"} {
-		if r, body := do(t, "GET", public, p, "eve.test", ""); r.StatusCode != 404 || body != "" {
+		if r, body := do(t, "GET", public, p, "eve.test", "", fromUS("203.0.113.9")...); r.StatusCode != 404 || body != "" {
 			t.Errorf("public %s: %d %q", p, r.StatusCode, body)
 		}
 	}
-	if r, _ := do(t, "POST", public, "/mcp", "eve-mcp.test", "{}"); r.StatusCode != 403 {
+	if r, _ := do(t, "POST", public, "/mcp", "eve-mcp.test", "{}", fromUS("203.0.113.9")...); r.StatusCode != 403 {
 		t.Errorf("public /mcp without an Access JWT: %d", r.StatusCode)
 	}
 	if r, _ := do(t, "POST", panel, "/mcp", "eve.test", "{}"); r.StatusCode != 401 {
@@ -219,7 +225,7 @@ func TestLog_Redaction(t *testing.T) {
 	if r, body := do(t, "POST", panel, "/mcp", "eve.test", list, mcpHeaders...); r.StatusCode != 200 || !strings.Contains(body, "Zed") {
 		t.Errorf("panel MCP call: %d %s", r.StatusCode, body)
 	}
-	do(t, "POST", public, "/mcp", "eve-mcp.test", list, append(mcpHeaders, "Cf-Access-Jwt-Assertion", access)...)
+	do(t, "POST", public, "/mcp", "eve-mcp.test", list, append(append(mcpHeaders, "Cf-Access-Jwt-Assertion", access), fromUS("203.0.113.9")...)...)
 	do(t, "GET", panel, "/callback?code=auth-code-seed&state=wrong", "eve.test", "", "Cookie", cookie.Name+"="+cookie.Value)
 	cancel()
 	if err := <-done; err != nil {
@@ -269,10 +275,11 @@ func TestServe_LockoutAlertAndPrune(t *testing.T) {
 	case err := <-done:
 		t.Fatal(err)
 	}
-	for range 5 {
-		do(t, "POST", public, "/mcp", "eve-mcp.test", "{}")
+	for i := range 5 {
+		do(t, "POST", public, "/mcp", "eve-mcp.test", "{}", fromUS(fmt.Sprintf("198.51.100.%d", i))...)
 	}
-	if r, _ := do(t, "POST", public, "/mcp", "eve-mcp.test", "{}"); r.StatusCode != 503 {
+	do(t, "POST", public, "/mcp", "eve-mcp.test", "{}", "Cf-Connecting-Ip", "198.51.100.9", "Cf-Ipcountry", "NL")
+	if r, _ := do(t, "POST", public, "/mcp", "eve-mcp.test", "{}", fromUS("203.0.113.9")...); r.StatusCode != 503 {
 		t.Errorf("sixth call: %d", r.StatusCode)
 	}
 	pruned := func() bool {
@@ -287,7 +294,7 @@ func TestServe_LockoutAlertAndPrune(t *testing.T) {
 		return strings.Contains(tools, "recent") && !strings.Contains(tools, "old")
 	}
 	deadline := time.Now().Add(5 * time.Second)
-	for !strings.Contains(alerts.String(), "lockout_started") || !pruned() {
+	for !strings.Contains(alerts.String(), "lockout_started") || !strings.Contains(alerts.String(), "ip_banned") || !pruned() {
 		if time.Now().After(deadline) {
 			t.Fatalf("alerts %q, pruned %v", alerts, pruned())
 		}
@@ -296,5 +303,78 @@ func TestServe_LockoutAlertAndPrune(t *testing.T) {
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The panel behind a Unix socket: X-Forwarded-For decides, a stale socket
+// file is replaced, a stranger is reported.
+func TestRun_PanelOnUnixSocket(t *testing.T) {
+	dir, err := os.MkdirTemp("", "eve") // t.TempDir is too long a path for a socket
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	path := filepath.Join(dir, "p.sock")
+	stale, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale.(*net.UnixListener).SetUnlinkOnClose(false)
+	_ = stale.Close()
+
+	alerts := &syncBuffer{}
+	hook := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { _, _ = io.Copy(alerts, r.Body) }))
+	defer hook.Close()
+	e := env(t)
+	e["ALERT_DISCORD_WEBHOOK"], e["PANEL_LISTEN_ADDR"], e["ALLOWED_IPS"] = hook.URL, "unix:"+path, "192.168.1.20"
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ready, done := make(chan struct{}), make(chan error, 1)
+	go func() {
+		done <- run(ctx, func(k string) string { return e[k] }, func(string, string) { close(ready) })
+	}()
+	select {
+	case <-ready:
+	case err := <-done:
+		t.Fatal(err)
+	}
+	hc := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", path)
+	}}}
+	defer hc.CloseIdleConnections()
+	for xff, want := range map[string]int{"192.168.1.20": 200, "192.168.1.66": 403, "": 403} {
+		r, _ := http.NewRequest("GET", "http://eve.test/", nil)
+		if xff != "" {
+			r.Header.Set("X-Forwarded-For", xff)
+		}
+		resp, err := hc.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Errorf("client %q: %d, want %d", xff, resp.StatusCode, want)
+		}
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(alerts.String(), "panel_denied") {
+		t.Errorf("alerts %q", alerts)
+	}
+}
+
+func TestListen_KeepsAnOrdinaryFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "f")
+	if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ln, err := listenPanel("unix:" + path); err == nil {
+		_ = ln.Close()
+		t.Error("listened over a file")
+	}
+	if b, _ := os.ReadFile(path); string(b) != "x" {
+		t.Error("file replaced")
 	}
 }

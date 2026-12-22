@@ -112,3 +112,11 @@ CREATE TABLE audit_log (
     response_bytes INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX audit_log_at ON audit_log (at);
+
+-- Addresses the public listener refuses until they are removed on the panel.
+CREATE TABLE bans (
+    addr    TEXT    PRIMARY KEY, -- an IPv4 address or an IPv6 /64
+    reason  TEXT    NOT NULL,
+    country TEXT    NOT NULL,
+    at      INTEGER NOT NULL
+) WITHOUT ROWID;

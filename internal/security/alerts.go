@@ -11,13 +11,18 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Coop25/eve-mcp/internal/config"
 )
 
-const alertTimeout = 5 * time.Second
+const (
+	alertTimeout = 5 * time.Second
+	notifyEvery  = 10 * time.Minute
+)
 
 // Alerter posts security events to a Discord webhook (SEC-14).
 type Alerter struct {
@@ -25,6 +30,16 @@ type Alerter struct {
 	http    *http.Client
 	log     *slog.Logger
 	timeout time.Duration
+	now     func() time.Time
+
+	wg       sync.WaitGroup
+	mu       sync.Mutex
+	notified map[string]*notified // by kind
+}
+
+type notified struct {
+	at      time.Time
+	leftOut int
 }
 
 // NewAlerter builds an Alerter; an empty URL turns alerts off.
@@ -32,7 +47,7 @@ func NewAlerter(webhookURL string, hc *http.Client, log *slog.Logger) *Alerter {
 	if hc == nil {
 		hc = &http.Client{}
 	}
-	return &Alerter{url: webhookURL, http: hc, log: log, timeout: alertTimeout}
+	return &Alerter{url: webhookURL, http: hc, log: log, timeout: alertTimeout, now: time.Now, notified: map[string]*notified{}}
 }
 
 // Send posts one alert and waits at most 5 s for it. Failures are logged, not
@@ -45,6 +60,39 @@ func (a *Alerter) Send(ctx context.Context, kind string, fields map[string]strin
 	defer cancel()
 	if err := a.post(ctx, kind, fields); err != nil {
 		a.log.Error("alert not delivered", "kind", kind, "err", err)
+	}
+}
+
+// Notify sends in the background, one alert per kind in 10 minutes, so whoever
+// causes these events can neither flood the channel nor slow requests down.
+// The next alert says how many were left out.
+func (a *Alerter) Notify(kind string, fields map[string]string) {
+	if a == nil || a.url == "" {
+		return
+	}
+	now := a.now()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	last := a.notified[kind]
+	if last != nil && now.Sub(last.at) < notifyEvery {
+		last.leftOut++
+		return
+	}
+	fields = maps.Clone(fields)
+	if last != nil && last.leftOut > 0 {
+		if fields == nil {
+			fields = map[string]string{}
+		}
+		fields["left_out"] = strconv.Itoa(last.leftOut)
+	}
+	a.notified[kind] = &notified{at: now}
+	a.wg.Go(func() { a.Send(context.Background(), kind, fields) })
+}
+
+// Wait returns once every Notify is delivered or given up on.
+func (a *Alerter) Wait() {
+	if a != nil {
+		a.wg.Wait()
 	}
 }
 

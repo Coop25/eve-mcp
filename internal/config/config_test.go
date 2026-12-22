@@ -161,3 +161,16 @@ func TestPanelOrigin(t *testing.T) {
 		}
 	}
 }
+
+func TestPanelSocket(t *testing.T) {
+	c, err := load("PANEL_LISTEN_ADDR", "unix:/run/eve-mcp/panel.sock")
+	if err != nil || c.PanelSocket() != "/run/eve-mcp/panel.sock" {
+		t.Errorf("%q %v", c.PanelSocket(), err)
+	}
+	if c, _ := load(); c.PanelSocket() != "" {
+		t.Errorf("TCP address taken for a socket: %q", c.PanelSocket())
+	}
+	if _, err := load("PANEL_LISTEN_ADDR", "unix:"); err == nil {
+		t.Error("empty socket path accepted")
+	}
+}

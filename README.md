@@ -16,12 +16,21 @@ Read these before changing anything; they win over every other document:
 
 | Listener | Bind | Reached through | Serves |
 | --- | --- | --- | --- |
-| Panel | `127.0.0.1:8090` | Caddy, `https://eve.<domain>`, LAN only | panel and `/mcp` with every tool |
+| Panel | Unix socket (`127.0.0.1:8090` outside Docker) | Caddy, `https://eve.<domain>`, LAN only | panel and `/mcp` with every tool |
 | Public MCP | `127.0.0.1:8091` | cloudflared, `https://eve-mcp.<domain>` | `/mcp` with public tools only |
 
 A public call needs the Cloudflare Access service token, an Access JWT the app checks
-itself, and the app's bearer token. Five failures in 10 minutes lock the public
-listener for 15 minutes.
+itself, and the app's bearer token. It must also come from the US: any other country
+bans the address on sight. Five failed sign-ins from one address in a day ban it too.
+Bans last until you lift them on the panel's Audit page. Five failures in 10 minutes
+spread over several addresses lock the public listener for 15 minutes.
+
+After rotating the bearer token, update `EVE_MCP_TOKEN` and restart the clients before
+using them, or their old token gets your own address banned.
+
+Security alerts go to Discord; the
+[architecture](docs/security/security-architecture.md#3-lockout-rate-limits-alerts)
+lists them. An alert for something you didn't do on the panel means someone else is in.
 
 ## Deploy
 
@@ -64,6 +73,10 @@ Never create a record for `eve.<domain>` in Cloudflare, and never forward ports 
    The catch-all stays `http_status:404`. Copy the tunnel token.
 5. **WAF rate limit** on `eve-mcp.<domain>/mcp`: block above 120 requests per minute
    per IP. Plans that only offer 10-second periods: 20 per 10 seconds.
+6. **WAF custom rule**, action Block:
+   `(http.host eq "eve-mcp.<domain>" and ip.src.country ne "US")`. The app bans those
+   addresses itself; this stops them before they reach the house. Keep **Network > IP
+   Geolocation** on: without the country header the app refuses everyone.
 
 ### 4. Start it
 
@@ -83,11 +96,14 @@ Put an offline copy of `EVE_MCP_SECRET_KEY` in the password manager. Then open
       Wi-Fi, `eve.<domain>` does not resolve; Cloudflare DNS has no record for it.
 - [ ] SEC-31: the Access application has one Service Auth policy with one token.
       `curl -i https://eve-mcp.<domain>/mcp` without headers is refused by
-      Cloudflare. The WAF rule is on.
+      Cloudflare. Both WAF rules are on.
 - [ ] SEC-32: `docker inspect -f '{{.Config.User}} {{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}} {{.HostConfig.PidsLimit}} {{.HostConfig.Memory}}' eve-mcp-app-1`
       prints `65532:65532 true [ALL] [no-new-privileges:true] 128 536870912`.
-- [ ] `sudo ss -ltnp` on the home server shows 8090, 8091 and 20241 (cloudflared metrics)
-      on 127.0.0.1 only. Of these containers only Caddy listens beyond loopback.
+- [ ] `sudo ss -ltnp` on the home server shows 8091 and 20241 (cloudflared metrics) on
+      127.0.0.1 only, and no 8090. Of these containers only Caddy listens beyond loopback.
+- [ ] SEC-07: `sudo ls -lan $(docker volume inspect -f '{{.Mountpoint}}' eve-mcp_panel-socket)`
+      shows `panel.sock` as `srw-rw----`, owned by 65532.
+- [ ] Reveal the token on the panel: a `token_revealed` alert arrives in Discord.
 
 ### Accounts (SEC-60, SEC-61)
 

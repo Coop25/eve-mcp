@@ -102,3 +102,26 @@ func TestAlerts_DisabledIsNoop(t *testing.T) {
 	NewAlerter("", nil, NewLogger(io.Discard, 0)).Send(ctx, "x", nil)
 	(*Alerter)(nil).Send(ctx, "x", nil)
 }
+
+func TestAlerts_NotifyIsThrottledPerKind(t *testing.T) {
+	h := newWebhook(t)
+	a := NewAlerter(h.URL, nil, NewLogger(io.Discard, 0))
+	now := t0
+	a.now = func() time.Time { return now }
+	for range 3 {
+		a.Notify("wrong_bearer", map[string]string{"source_ip": "203.0.113.9"})
+	}
+	a.Notify("ip_banned", nil)
+	a.Wait()
+	if len(h.got()) != 2 {
+		t.Fatalf("alerts %v", h.got())
+	}
+	now = now.Add(notifyEvery)
+	a.Notify("wrong_bearer", nil)
+	a.Wait()
+	if got := h.got(); len(got) != 3 || !strings.Contains(got[2], "left_out: 2") {
+		t.Errorf("alerts %v", got)
+	}
+	(*Alerter)(nil).Notify("x", nil)
+	(*Alerter)(nil).Wait()
+}

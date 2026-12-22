@@ -19,43 +19,27 @@ const AuditRetention = 90 * 24 * time.Hour
 
 const maxAuditArgs = 8 << 10
 
-// AuditEntry is one MCP call.
+// AuditEntry is one MCP call or sensitive panel action.
 type AuditEntry = store.AuditEntry
 
-// Audit records every MCP call (SEC-16).
+// Audit records every MCP call and sensitive panel action (SEC-16).
 type Audit struct {
-	st     *store.Store
-	alerts *Alerter
-	now    func() time.Time
+	st  *store.Store
+	now func() time.Time
 }
 
-// NewAudit builds an Audit that sends new-country alerts through alerts.
-func NewAudit(st *store.Store, alerts *Alerter) *Audit {
-	return &Audit{st: st, alerts: alerts, now: time.Now}
+// NewAudit builds an Audit.
+func NewAudit(st *store.Store) *Audit {
+	return &Audit{st: st, now: time.Now}
 }
 
-// Record stores one entry. The first call that passed Cloudflare Access from
-// a country not seen before raises an alert; without that check the country
-// header could be forged.
+// Record stores one entry.
 func (a *Audit) Record(ctx context.Context, e AuditEntry) error {
 	e.Args = Redact(e.Args)
 	if len(e.Args) > maxAuditArgs {
 		e.Args = strings.ToValidUTF8(e.Args[:maxAuditArgs], "")
 	}
-	if err := a.st.AddAudit(ctx, e); err != nil {
-		return err
-	}
-	if e.Listener != ListenerPublic || e.AccessName == "" || e.Country == "" {
-		return nil
-	}
-	added, err := a.st.AddSetting(ctx, "seen_country:"+e.Country, e.At.UTC().Format(time.RFC3339))
-	if err != nil {
-		return err
-	}
-	if added {
-		a.alerts.Send(ctx, "new_country", map[string]string{"country": e.Country, "source_ip": e.SourceIP})
-	}
-	return nil
+	return a.st.AddAudit(ctx, e)
 }
 
 // Recent returns the newest entries, newest first.
