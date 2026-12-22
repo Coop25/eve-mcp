@@ -35,7 +35,7 @@ func TestAdmin_AddEditSuspendRemove(t *testing.T) {
 		t.Errorf("%+v", u)
 	}
 	ok(path + "/suspend")
-	if !f.User("1005").Suspended || !strings.Contains(f.get("/admin").Body.String(), "suspended") {
+	if !f.User("1005").Suspended || !strings.Contains(f.get("/admin").Body.String(), "</span>Suspended</span>") {
 		t.Error("not suspended")
 	}
 	ok(path + "/restore")
@@ -100,7 +100,7 @@ func TestAudit_HidesMembersArguments(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	body := f.get("/audit").Body.String()
+	body := f.get("/admin/security").Body.String()
 	for text, want := range map[string]bool{"admin args": true, "stranger args": true, "anna args": false, "gone args": false, "Anna": true, "removed user": true, "not shown</i>": true} {
 		if strings.Contains(body, text) != want {
 			t.Errorf("%q on the page: %v", text, !want)
@@ -121,7 +121,7 @@ func TestAlerts_MembersWithoutCharacterNames(t *testing.T) {
 		}
 	}
 	f.as(f.Admin)
-	if strings.Contains(f.get("/audit").Body.String()+f.get("/admin").Body.String(), "Pilot") {
+	if strings.Contains(f.get("/admin/security").Body.String()+f.get("/admin").Body.String(), "Pilot") {
 		t.Error("the admin sees a member's character")
 	}
 }
@@ -202,7 +202,7 @@ func TestAdmin_WorksWithoutTheirOwnFile(t *testing.T) {
 	if w := f.get("/"); w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/admin" {
 		t.Errorf("/: %d", w.Code)
 	}
-	for _, p := range []string{"/admin", "/audit"} {
+	for _, p := range []string{"/admin", "/admin/security", "/admin/server"} {
 		if w := f.get(p); w.Code != 200 {
 			t.Errorf("%s: %d", p, w.Code)
 		}

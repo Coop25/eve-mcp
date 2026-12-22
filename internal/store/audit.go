@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"time"
 )
 
@@ -29,8 +31,71 @@ func (s *Shared) RecentAudit(ctx context.Context, limit int) ([]AuditEntry, erro
 }
 
 // RecentAuditOf returns one user's newest MCP calls, newest first.
-func (s *Shared) RecentAuditOf(ctx context.Context, userID string, limit int) ([]AuditEntry, error) {
-	return s.auditRows(ctx, "WHERE user_id = ? AND listener = 'public' ORDER BY id DESC LIMIT ?", userID, limit)
+func (s *Shared) RecentAuditOf(ctx context.Context, userID string, limit, skip int) ([]AuditEntry, error) {
+	return s.auditRows(ctx, "WHERE user_id = ? AND listener = 'public' ORDER BY id DESC LIMIT ? OFFSET ?", userID, limit, skip)
+}
+
+// What AuditFilter.Who and Kind can be, "" for all.
+const (
+	AuditNobody  = "nobody"  // nobody was identified
+	AuditRemoved = "removed" // users who are gone
+
+	AuditCalls   = "calls"   // over MCP
+	AuditActions = "actions" // on the panel
+	AuditRefused = "refused"
+	AuditFailed  = "failed"
+)
+
+// AuditFilter picks entries for the admin. What was asked is not among the
+// fields, and must not be: whether something is found would give away what
+// the admin is not shown.
+type AuditFilter struct {
+	UserID, Who, Kind string
+	Source            string // an address, the start of one, or a banned network
+	Since             time.Time
+}
+
+var auditKinds = map[string]string{
+	AuditCalls:   "listener = 'public'",
+	AuditActions: "listener IN ('panel', 'local') AND tool <> ''",
+	AuditRefused: "(outcome GLOB 'denied_*' OR outcome GLOB 'banned_*')",
+	AuditFailed:  "(outcome IN ('error', 'tool_error', 'timeout', 'rejected', 'unfinished') OR outcome GLOB 'http_*')",
+}
+
+// FindAudit returns the newest entries f picks, newest first, after skip others.
+func (s *Shared) FindAudit(ctx context.Context, f AuditFilter, limit, skip int) ([]AuditEntry, error) {
+	where, args := []string{"1"}, []any{}
+	add := func(cond string, a ...any) { where, args = append(where, cond), append(args, a...) }
+	if f.UserID != "" {
+		add("user_id = ?", f.UserID)
+	}
+	switch f.Who {
+	case "":
+	case AuditNobody:
+		add("user_id = ''")
+	case AuditRemoved:
+		add("user_id <> '' AND user_id NOT IN (SELECT id FROM users)")
+	default:
+		return nil, errors.New("store: no such group of users")
+	}
+	if f.Kind != "" {
+		cond, ok := auditKinds[f.Kind]
+		if !ok {
+			return nil, errors.New("store: no such kind of entry")
+		}
+		add(cond)
+	}
+	if f.Source != "" {
+		start := f.Source
+		if network, ok := strings.CutSuffix(start, "::/64"); ok {
+			start = network + ":"
+		}
+		add("substr(source_ip, 1, length(?)) = ?", start, start)
+	}
+	if !f.Since.IsZero() {
+		add("at >= ?", toMillis(f.Since))
+	}
+	return s.auditRows(ctx, "WHERE "+strings.Join(where, " AND ")+" ORDER BY id DESC LIMIT ? OFFSET ?", append(args, limit, skip)...)
 }
 
 func (s *Shared) auditRows(ctx context.Context, where string, args ...any) ([]AuditEntry, error) {

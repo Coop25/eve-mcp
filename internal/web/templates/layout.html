@@ -7,19 +7,34 @@
      the server requires the real one. same-origin sends it to this panel only;
      other sites still get no referrer. */}}
 <meta name="referrer" content="same-origin">
+<meta name="color-scheme" content="light dark">
 <title>{{.Title}} · eve-mcp</title>
 <link rel="stylesheet" href="/static/style.css">
+<script src="/static/app.js" defer></script>
 </head>
 <body>
+<a class="skip" href="#main">Skip to content</a>
 <header>
-<strong>eve-mcp</strong>
-{{if .SignedIn}}<nav><a href="/">Characters</a> <a href="/connect">Connect</a> <a href="/activity">Activity</a>{{if .Admin}} <a href="/admin">Admin</a> <a href="/audit">Audit</a>{{end}}</nav>
-<form method="post" action="/logout"><button>Sign out {{.User}}</button></form>{{end}}
+<div class="bar">
+<span class="brand">eve-mcp</span>
+{{if .Menu}}<nav aria-label="Pages">
+{{template "link" (link .Path "/" "Overview")}}
+{{template "link" (link .Path "/connect" "Connect")}}
+{{template "link" (link .Path "/activity" "Activity")}}
+{{if .Admin}}<span class="group">Admin</span>
+{{template "link" (link .Path "/admin" "People")}}
+{{template "link" (link .Path "/admin/security" "Security")}}
+{{template "link" (link .Path "/admin/server" "Server")}}{{end}}
+</nav>{{end}}
+{{if .SignedIn}}<form class="me" method="post" action="/logout"><span class="who">{{.User}}</span><button class="quiet">Sign out</button></form>{{end}}
+</div>
 </header>
-{{if .Local}}<p class="banner">Local door: this connection is not encrypted. It closes by itself after 30 minutes.</p>{{end}}
-<main>
-<h1>{{.Title}}</h1>
+{{if .Local}}<p class="strip">Local door: this connection is not encrypted. It closes by itself after 30 minutes.</p>{{end}}
+<main id="main">
+{{with .Note}}<p class="note" role="status">{{.}}</p>{{end}}
 {{template "content" .Data}}
 </main>
 </body>
 </html>
+{{define "link"}}<a href="{{.To}}"{{if .Here}} aria-current="page"{{end}}>{{.Text}}</a>{{end}}
+{{define "mark"}}<span class="mark {{.}}" aria-hidden="true"></span>{{end}}

@@ -48,6 +48,11 @@ func (a *Audit) Recent(ctx context.Context, limit int) ([]AuditEntry, error) {
 	return a.st.RecentAudit(ctx, limit)
 }
 
+// Find returns the newest entries f picks, newest first, after skip others.
+func (a *Audit) Find(ctx context.Context, f store.AuditFilter, limit, skip int) ([]AuditEntry, error) {
+	return a.st.FindAudit(ctx, f, limit, skip)
+}
+
 // Prune deletes entries older than olderThan.
 func (a *Audit) Prune(ctx context.Context, olderThan time.Duration) error {
 	return a.st.PruneAudit(ctx, a.now().Add(-olderThan))

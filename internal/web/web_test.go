@@ -86,6 +86,7 @@ type fixture struct {
 	audit   *security.Audit
 	bans    *security.Bans
 	alerter *security.Alerter
+	ref     *store.Ref
 	synced  chan string // user ID/character ID
 	forgot  []string
 	logs    *bytes.Buffer
@@ -112,6 +113,11 @@ func setupPanel(t *testing.T, local bool) *fixture {
 	f.log = security.NewLogger(f.logs, 0)
 	f.alerter = security.NewAlerter(hook.URL, nil, f.log)
 	t.Cleanup(f.alerter.Wait)
+	var err error
+	if f.ref, err = accounts.OpenRef(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = f.ref.Close() })
 	f.build()
 	f.as(f.Admin)
 	return f
@@ -129,6 +135,7 @@ func (f *fixture) build() {
 			f.synced <- fmt.Sprint(sp.UserID(), "/", id)
 			return nil
 		},
+		Ref: f.ref, Version: "1.2.3", AlertsOn: true,
 		PanelHost: panelHost, PublicURL: origin, PublicMCPURL: "https://eve-mcp.example.com/mcp",
 	})
 	f.h = f.srv.handler()
@@ -392,10 +399,15 @@ func TestCharactersPage_Renders(t *testing.T) {
 	if w.Code != 200 || strings.Contains(body, "<script>") {
 		t.Fatalf("%d, name escaped: %v", w.Code, !strings.Contains(body, "<script>"))
 	}
-	for _, want := range []string{"Zed &lt;script&gt;", "Add character", "12,345,678", "Some Corp", "Some Alliance", "Re-authorize", "skillqueue", "esi: HTTP 503",
-		"https://images.evetech.net/characters/7/portrait?size=64", finish.UTC().Format("2006-01-02 15:04"), "Log in with a different account"} {
+	for _, want := range []string{"Zed &lt;script&gt;", "Add character", "12,345,678", "Some Corp", "Some Alliance", "has to be authorized again", "Authorize again", "Skill queue", "1 skill, done",
+		"https://images.evetech.net/characters/7/portrait?size=128", finish.UTC().Format("2006-01-02 15:04"), "Log in with a different account"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("page lacks %q", want)
+		}
+	}
+	for _, not := range []string{"skillqueue", "HTTP 503"} {
+		if strings.Contains(body, not) {
+			t.Errorf("page has %q", not)
 		}
 	}
 	if w := f.get("/nope"); w.Code != 404 {
@@ -408,15 +420,15 @@ func TestAuditPage(t *testing.T) {
 	if err := f.audit.Record(ctx, security.AuditEntry{At: time.Now(), Listener: "public", SourceIP: "203.0.113.9", Country: "NL", Tool: "can_fly", Outcome: "ok", Args: `{"target":"<b>"}`, ResponseBytes: 4321}); err != nil {
 		t.Fatal(err)
 	}
-	body := f.get("/audit").Body.String()
-	for _, want := range []string{"203.0.113.9", "NL", "can_fly", "4321", "&lt;b&gt;"} {
+	body := f.get("/admin/security").Body.String()
+	for _, want := range []string{"203.0.113.9", "NL", "Checked who can fly", "4321 bytes", "target: &lt;b&gt;"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("audit page lacks %q", want)
 		}
 	}
 }
 
-var everyPath = []string{"/", "/connect", "/activity", "/admin", "/audit", "/login", "/callback", "/static/style.css", "/nope"}
+var everyPath = []string{"/", "/connect", "/activity", "/admin", "/admin/security", "/admin/server", "/login", "/callback", "/static/style.css", "/static/app.js", "/nope"}
 
 func TestPanel_OnlyFromTheUS(t *testing.T) {
 	f := setup(t)
@@ -518,8 +530,8 @@ func TestAuditPage_BansCanBeLifted(t *testing.T) {
 	if v, err := f.bans.Admit(ctx, ip, "NL"); v != security.NewlyBanned || err != nil {
 		t.Fatal(v, err)
 	}
-	body := f.get("/audit").Body.String()
-	for _, want := range []string{"198.51.100.7", "country NL", "/bans/remove"} {
+	body := f.get("/admin/security").Body.String()
+	for _, want := range []string{"198.51.100.7", "Outside the US", "/bans/remove"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("page lacks %q", want)
 		}

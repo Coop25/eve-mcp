@@ -23,6 +23,7 @@ const (
 	stateLifetime = 10 * time.Minute
 	revokeTimeout = 10 * time.Second
 	syncTimeout   = 2 * time.Minute
+	syncWait      = 3 * time.Second
 )
 
 // eveState ties a sign-in at EVE to the panel session that started it: the
@@ -34,43 +35,65 @@ func eveState(random, session string) string {
 }
 
 type characterCard struct {
-	ID                                              int64
-	Name, Corporation, Alliance, Label, TokenStatus string
-	TotalSP                                         int64
-	Synced                                          bool
-	QueueEnds                                       time.Time // zero when nothing is training
-	Endpoints                                       []store.SyncState
+	characterHealth
+	Corporation, Alliance, Label string
+	TotalSP                      int64
+	HasSkills, HasQueue          bool
+	Queued                       int       // skills still to finish
+	QueueEnds                    time.Time // zero when nothing is training
 }
 
-func (s *userPages) characters(w http.ResponseWriter, r *http.Request, sp *accounts.Space) {
+type overviewData struct {
+	Local    bool
+	Now      time.Time
+	Verdict  verdict
+	Updated  time.Time // the newest data there is
+	Todos    []todo
+	Cards    []characterCard
+	Client   store.Connection // the one used last
+	Programs int
+}
+
+func (s *userPages) overview(w http.ResponseWriter, r *http.Request, sp *accounts.Space) {
 	chars, err := sp.Store.ListCharacters(r.Context())
 	if err != nil {
 		s.fail(w, "list characters", err)
 		return
 	}
-	var cards []characterCard
+	conns, err := sp.Connections(r.Context())
+	if err != nil {
+		s.fail(w, "list MCP connections", err)
+		return
+	}
+	d := overviewData{Local: s.local, Now: s.now(), Programs: len(conns)}
+	for i, c := range conns {
+		if i == 0 || c.LastUsed.After(d.Client.LastUsed) {
+			d.Client = c
+		}
+	}
+	var health []characterHealth
 	for _, c := range chars {
-		card, err := s.card(r.Context(), sp, c)
+		card, err := s.card(r.Context(), sp, c, d.Now)
 		if err != nil {
 			s.fail(w, "read character", err)
 			return
 		}
-		cards = append(cards, card)
+		d.Cards, health = append(d.Cards, card), append(health, card.characterHealth)
+		for _, it := range card.Items {
+			if it.LastOK.After(d.Updated) {
+				d.Updated = it.LastOK
+			}
+		}
 	}
-	s.render(w, r, "characters", "Characters", charactersData{Local: s.local, Cards: cards})
+	d.Verdict, d.Todos = verdictOf(health), todosOf(health, len(conns) > 0)
+	s.render(w, r, "overview", "Overview", d)
 }
 
-type charactersData struct {
-	Local bool
-	Cards []characterCard
-}
-
-func (s *userPages) card(ctx context.Context, sp *accounts.Space, c store.Character) (characterCard, error) {
-	card := characterCard{ID: c.ID, Name: security.Sanitize(c.Name), Corporation: security.Sanitize(c.CorporationName),
-		Alliance: security.Sanitize(c.AllianceName), Label: c.AccountLabel, TokenStatus: c.TokenStatus}
+func (s *userPages) card(ctx context.Context, sp *accounts.Space, c store.Character, now time.Time) (characterCard, error) {
+	card := characterCard{Corporation: security.Sanitize(c.CorporationName), Alliance: security.Sanitize(c.AllianceName), Label: c.AccountLabel}
 	set, err := sp.Store.Skills(ctx, c.ID)
 	if err == nil {
-		card.TotalSP, card.Synced = set.TotalSP, true
+		card.TotalSP, card.HasSkills = set.TotalSP, true
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return card, err
 	}
@@ -78,12 +101,18 @@ func (s *userPages) card(ctx context.Context, sp *accounts.Space, c store.Charac
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return card, err
 	}
+	card.HasQueue = err == nil
 	for _, e := range queue {
+		if e.FinishDate != nil && !e.FinishDate.After(now) {
+			continue // finished since the last update
+		}
+		card.Queued++
 		if e.FinishDate != nil && e.FinishDate.After(card.QueueEnds) {
 			card.QueueEnds = *e.FinishDate
 		}
 	}
-	card.Endpoints, err = sp.Store.ListSyncState(ctx, c.ID)
+	states, err := sp.Store.ListSyncState(ctx, c.ID)
+	card.characterHealth = healthOf(c, security.Sanitize(c.Name), states, now)
 	return card, err
 }
 
@@ -98,16 +127,16 @@ func (s *userPages) callback(w http.ResponseWriter, r *http.Request, sp *account
 	q := r.URL.Query()
 	random, _, _ := strings.Cut(q.Get("state"), ".")
 	if !stateMatches(r, stateCookie, q) || !hmac.Equal([]byte(q.Get("state")), []byte(eveState(random, sessionOf(r)))) {
-		http.Error(w, "This sign-in link is not valid or has expired. Start again from the panel.", http.StatusBadRequest)
+		s.message(w, r, http.StatusBadRequest, "That didn't work", "This sign-in link is not valid or has expired. Add the character again from the overview.")
 		return
 	}
 	if q.Get("code") == "" {
-		http.Error(w, "EVE did not authorize the character. Start again from the panel.", http.StatusBadRequest)
+		s.message(w, r, http.StatusBadRequest, "No character was added", "EVE did not authorize the character. If you didn't cancel this yourself, try again.")
 		return
 	}
 	signInFailed := func(what string, err error) {
 		s.log.Error("panel: sign-in failed", "step", what, "err", err)
-		http.Error(w, "EVE sign-in failed. Start again from the panel.", http.StatusBadGateway)
+		s.message(w, r, http.StatusBadGateway, "No character was added", "EVE's sign-in failed. Try again in a few minutes.")
 	}
 	tok, err := s.sso.Exchange(r.Context(), q.Get("code"))
 	if err != nil {
@@ -138,10 +167,10 @@ func (s *userPages) callback(w http.ResponseWriter, r *http.Request, sp *account
 	switch {
 	case errors.Is(err, store.ErrClaimed):
 		s.alerts.Notify("character_claimed", map[string]string{"user": who(r).Name, "source_ip": callerOf(r).ip})
-		http.Error(w, "This character can't be added. Ask the admin.", http.StatusConflict)
+		s.message(w, r, http.StatusConflict, "No character was added", "This character can't be added. Ask the admin.")
 		return
 	case errors.Is(err, store.ErrStopped):
-		http.Error(w, suspendedText, http.StatusForbidden)
+		s.message(w, r, http.StatusForbidden, "No access", suspendedText)
 		return
 	case err != nil:
 		s.fail(w, "store character", err)
@@ -149,18 +178,32 @@ func (s *userPages) callback(w http.ResponseWriter, r *http.Request, sp *account
 	}
 	s.forget(sp.UserID(), id.CharacterID)
 	s.log.Info("character signed in", "character", id.CharacterID, "status", status)
-	s.syncInBackground(r.Context(), sp, id.CharacterID)
+	s.syncFor(r.Context(), sp, id.CharacterID)
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
-func (s *userPages) syncInBackground(ctx context.Context, sp *accounts.Space, id int64) {
+// syncFor syncs a character, and returns what to say about it. It waits only a
+// moment, so that the next page usually has the new data; the sync goes on.
+func (s *userPages) syncFor(ctx context.Context, sp *accounts.Space, id int64) (note string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), syncTimeout)
+	done := make(chan error, 1)
 	go func() {
 		defer cancel()
-		if err := s.syncNow(ctx, sp, id); err != nil {
+		err := s.syncNow(ctx, sp, id)
+		if err != nil {
 			s.log.Warn("sync after panel action failed", "character", id, "err", err)
 		}
+		done <- err
 	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			return "sync_failed"
+		}
+		return "synced"
+	case <-time.After(syncWait):
+		return "syncing"
+	}
 }
 
 // character loads the user's {id} character, answering 404 or 500 itself.
@@ -205,7 +248,7 @@ func (s *userPages) removeCharacter(w http.ResponseWriter, r *http.Request, sp *
 		return
 	}
 	s.forget(sp.UserID(), c.ID)
-	http.Redirect(w, r, "/", http.StatusSeeOther)
+	s.back(w, r, "/", "removed_char")
 }
 
 func (s *userPages) syncCharacter(w http.ResponseWriter, r *http.Request, sp *accounts.Space) {
@@ -213,8 +256,7 @@ func (s *userPages) syncCharacter(w http.ResponseWriter, r *http.Request, sp *ac
 	if !ok {
 		return
 	}
-	s.syncInBackground(r.Context(), sp, c.ID)
-	http.Redirect(w, r, "/", http.StatusSeeOther)
+	s.back(w, r, "/", s.syncFor(r.Context(), sp, c.ID))
 }
 
 func (s *userPages) labelCharacter(w http.ResponseWriter, r *http.Request, sp *accounts.Space) {
@@ -226,5 +268,5 @@ func (s *userPages) labelCharacter(w http.ResponseWriter, r *http.Request, sp *a
 		s.fail(w, "label character", err)
 		return
 	}
-	http.Redirect(w, r, "/", http.StatusSeeOther)
+	s.back(w, r, "/", "labeled")
 }

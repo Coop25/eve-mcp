@@ -1,0 +1,7 @@
+{{define "content"}}
+<div class="gate">
+<h1>{{.Title}}</h1>
+<p>{{.Text}}</p>
+{{if .SignedIn}}<a class="button main" href="/">Back to the overview</a>{{else}}<a class="button main" href="/login">Back to sign in</a>{{end}}
+</div>
+{{end}}

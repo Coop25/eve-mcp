@@ -92,7 +92,7 @@ func (s *Space) RemoveCharacter(ctx context.Context, id int64) error {
 	return s.shared.Release(context.WithoutCancel(ctx), id, s.id)
 }
 
-// Activity returns the user's newest MCP calls, newest first.
-func (s *Space) Activity(ctx context.Context, limit int) ([]store.AuditEntry, error) {
-	return s.shared.RecentAuditOf(ctx, s.id, limit)
+// Activity returns the user's newest MCP calls, newest first, after skip others.
+func (s *Space) Activity(ctx context.Context, limit, skip int) ([]store.AuditEntry, error) {
+	return s.shared.RecentAuditOf(ctx, s.id, limit, skip)
 }

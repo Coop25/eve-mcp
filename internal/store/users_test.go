@@ -163,7 +163,7 @@ func TestAudit_PerUser(t *testing.T) {
 	for _, e := range []AuditEntry{{UserID: "a", Listener: "public", Tool: "mine"}, {UserID: "a", Listener: "panel", Tool: "(x)"}, {UserID: "b", Listener: "public", Tool: "theirs"}, {Listener: "public"}} {
 		must(t, s.AddAudit(ctx, e))
 	}
-	l, err := s.RecentAuditOf(ctx, "a", 10)
+	l, err := s.RecentAuditOf(ctx, "a", 10, 0)
 	if err != nil || len(l) != 1 || l[0].Tool != "mine" || l[0].UserID != "a" {
 		t.Errorf("%+v %v", l, err)
 	}

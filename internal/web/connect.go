@@ -10,7 +10,6 @@ import (
 )
 
 type connectData struct {
-	Local               bool
 	PublicURL, ClientID string
 	Connections         []store.Connection
 }
@@ -21,7 +20,7 @@ func (s *userPages) connect(w http.ResponseWriter, r *http.Request, sp *accounts
 		s.fail(w, "list MCP connections", err)
 		return
 	}
-	s.render(w, r, "connect", "Connect", connectData{Local: s.local, PublicURL: s.mcpURL, ClientID: oauth.ClientID, Connections: l})
+	s.render(w, r, "connect", "Connect", connectData{PublicURL: s.mcpURL, ClientID: oauth.ClientID, Connections: l})
 }
 
 // disconnect ends one of the user's own connections.
@@ -35,7 +34,7 @@ func (s *userPages) disconnect(w http.ResponseWriter, r *http.Request, sp *accou
 		s.fail(w, "disconnect", err)
 		return
 	}
-	http.Redirect(w, r, "/connect", http.StatusSeeOther)
+	s.back(w, r, "/connect", "disconnected")
 }
 
 type consentData struct {
@@ -78,10 +77,14 @@ func (s *userPages) decide(w http.ResponseWriter, r *http.Request, _ *accounts.S
 
 // activity lists the user's own MCP calls.
 func (s *userPages) activity(w http.ResponseWriter, r *http.Request, sp *accounts.Space) {
-	rows, err := sp.Activity(r.Context(), auditRows)
+	p := pageOf(r)
+	rows, err := sp.Activity(r.Context(), pageRows+1, p.skip())
 	if err != nil {
 		s.fail(w, "read activity", err)
 		return
 	}
-	s.render(w, r, "activity", "Activity", struct{ Rows []store.AuditEntry }{rows})
+	s.render(w, r, "activity", "Activity", struct {
+		Rows []store.AuditEntry
+		pager
+	}{p.cut(&rows), p})
 }

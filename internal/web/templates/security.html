@@ -1,0 +1,34 @@
+{{define "ban"}}<tr><td data-label="Address" class="num">{{.Addr}}</td><td data-label="Country">{{.Country}}</td><td data-label="Why">{{ban .Reason}}</td><td data-label="Since">{{ago .At}}</td><td class="act"><form method="post" action="/bans/remove"><input type="hidden" name="addr" value="{{.Addr}}"><button aria-label="Unban {{.Addr}}">Unban</button></form></td></tr>
+{{end}}
+{{define "options"}}{{range .}}<option value="{{.Value}}"{{if .Chosen}} selected{{end}}>{{.Text}}</option>{{end}}{{end}}
+{{define "content"}}
+<h1>Security</h1>
+<section>
+<h2>Banned addresses</h2>
+<p class="hint">An address is refused for good after 5 failed sign-ins in a day, or after any request from outside the US. You can still use this website from a banned address while you are signed in, but not sign in from it.</p>
+{{if .Bans}}<table class="stack">
+<thead><tr><th>Address</th><th>Country</th><th>Why</th><th>Since</th><th><span class="unseen">Action</span></th></tr></thead>
+<tbody>{{range .Bans}}{{template "ban" .}}{{end}}</tbody></table>
+{{with .MoreBans}}<details class="more"><summary class="button">Show {{len .}} more</summary><table class="stack"><tbody>{{range .}}{{template "ban" .}}{{end}}</tbody></table></details>{{end}}
+{{else}}<p class="empty">No address is banned.</p>{{end}}
+</section>
+
+<section>
+<h2>Log</h2>
+<p class="hint">MCP calls and sensitive actions of the last 90 days. What members asked for is not shown, and the filters don't search in it.</p>
+<form class="filters" method="get" action="/admin/security">
+<label>Person <select name="person">{{template "options" .People}}</select></label>
+<label>What <select name="kind">{{template "options" .Kinds}}</select></label>
+<label>Address starts with <input name="address" value="{{.Source}}" maxlength="50" autocomplete="off" spellcheck="false"></label>
+<label>When <select name="period">{{template "options" .Periods}}</select></label>
+<button>Filter</button>{{if .Filtered}}<a href="/admin/security">Show all</a>{{end}}
+</form>
+{{if .Rows}}<table class="stack log">
+<thead><tr><th>Time</th><th>Person</th><th>What</th><th>Details</th><th>Result</th><th>From</th></tr></thead>
+<tbody>
+{{range .Rows}}{{$o := outcome .Outcome}}<tr><td data-label="Time" class="nowrap">{{at .At}}</td><td data-label="Person">{{or .User "–"}}</td><td data-label="What">{{deed .Tool}}{{if eq .Listener "local"}} <span class="dim">(local door)</span>{{end}}</td><td data-label="Details" class="args">{{if .Hidden}}<i>not shown</i>{{else}}{{template "asked" (asked .Args)}}{{end}}</td><td data-label="Result"><span class="state">{{template "mark" $o.Tone}}{{$o.Text}}</span>{{with .ResponseBytes}} <span class="dim nowrap">{{.}} bytes</span>{{end}}</td><td data-label="From" class="from">{{or .SourceIP "–"}} <span class="dim">{{.Country}}</span></td></tr>
+{{end}}</tbody></table>
+{{else}}<p class="empty">{{if gt .Page 1}}Nothing older.{{else if .Filtered}}Nothing matches.{{else}}Nothing yet.{{end}}</p>{{end}}
+{{template "pages" .}}
+</section>
+{{end}}
