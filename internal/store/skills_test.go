@@ -10,7 +10,7 @@ import (
 var t0 = time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
 
 func TestReplaceSkills_ReplacesNotAppends(t *testing.T) {
-	s := newStore(t)
+	s := newUser(t)
 	addChar(t, s, 7, "Zed")
 	addChar(t, s, 8, "Other")
 	must(t, s.ReplaceSkills(ctx, 8, SkillSet{TotalSP: 5, Rows: []SkillRow{{SkillID: 1, TrainedLevel: 1, ActiveLevel: 1, SP: 5}}, UpdatedAt: t0}))
@@ -29,7 +29,7 @@ func TestReplaceSkills_ReplacesNotAppends(t *testing.T) {
 }
 
 func TestSkills_NeverSynced(t *testing.T) {
-	s := newStore(t)
+	s := newUser(t)
 	addChar(t, s, 7, "Zed")
 	if _, err := s.Skills(ctx, 7); !errors.Is(err, ErrNotFound) {
 		t.Errorf("Skills: %v", err)
@@ -43,7 +43,7 @@ func TestSkills_NeverSynced(t *testing.T) {
 }
 
 func TestAttributes_RoundTrip(t *testing.T) {
-	s := newStore(t)
+	s := newUser(t)
 	addChar(t, s, 7, "Zed")
 	must(t, s.SetAttributes(ctx, 7, Attributes{1, 1, 1, 1, 1, t0}))
 	want := Attributes{Charisma: 17, Intelligence: 18, Memory: 19, Perception: 27, Willpower: 21, UpdatedAt: t0}
@@ -54,7 +54,7 @@ func TestAttributes_RoundTrip(t *testing.T) {
 }
 
 func TestQueue_PausedEntriesHaveNilDates(t *testing.T) {
-	s := newStore(t)
+	s := newUser(t)
 	addChar(t, s, 7, "Zed")
 	start, end := t0, t0.Add(time.Hour)
 	must(t, s.ReplaceQueue(ctx, 7, []QueueEntry{

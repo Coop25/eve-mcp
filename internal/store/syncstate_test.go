@@ -6,7 +6,7 @@ import (
 )
 
 func TestSyncState_UpsertAndList(t *testing.T) {
-	s := newStore(t)
+	s := newUser(t)
 	addChar(t, s, 7, "Zed")
 	if _, ok, err := s.GetSyncState(ctx, 7, "skills"); ok || err != nil {
 		t.Fatalf("missing: %v %v", ok, err)

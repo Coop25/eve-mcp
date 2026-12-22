@@ -4,7 +4,9 @@ package secret
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hkdf"
 	"crypto/rand"
+	"crypto/sha256"
 	"errors"
 )
 
@@ -40,4 +42,17 @@ func (b *Box) Open(sealed []byte) ([]byte, error) {
 		return nil, errors.New("secret: sealed value too short")
 	}
 	return b.aead.Open(nil, sealed[:n], sealed[n:], nil)
+}
+
+// ForUser builds the Box of one user, whose key is derived from the server's
+// master key: what is sealed for one user opens for no other.
+func ForUser(master [32]byte, userID string) (*Box, error) {
+	if userID == "" {
+		return nil, errors.New("secret: no user")
+	}
+	b, err := hkdf.Key(sha256.New, master[:], nil, "eve-mcp user "+userID, len(master))
+	if err != nil {
+		return nil, err
+	}
+	return New([32]byte(b))
 }

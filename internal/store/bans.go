@@ -12,20 +12,20 @@ type Ban struct {
 }
 
 // AddBan stores a ban; added is false when the address was already banned.
-func (s *Store) AddBan(ctx context.Context, b Ban) (added bool, err error) {
+func (s *Shared) AddBan(ctx context.Context, b Ban) (added bool, err error) {
 	n, err := s.exec(ctx, "INSERT INTO bans (addr, reason, country, at) VALUES (?, ?, ?, ?) ON CONFLICT (addr) DO NOTHING",
 		b.Addr, b.Reason, b.Country, toMillis(b.At))
 	return n > 0, err
 }
 
 // IsBanned reports whether addr is banned.
-func (s *Store) IsBanned(ctx context.Context, addr string) (banned bool, err error) {
+func (s *Shared) IsBanned(ctx context.Context, addr string) (banned bool, err error) {
 	err = s.db.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM bans WHERE addr = ?)", addr).Scan(&banned)
 	return banned, err
 }
 
 // ListBans returns the newest bans, newest first.
-func (s *Store) ListBans(ctx context.Context, limit int) ([]Ban, error) {
+func (s *Shared) ListBans(ctx context.Context, limit int) ([]Ban, error) {
 	rows, err := s.db.QueryContext(ctx, "SELECT addr, reason, country, at FROM bans ORDER BY at DESC, addr LIMIT ?", limit)
 	if err != nil {
 		return nil, err
@@ -45,7 +45,7 @@ func (s *Store) ListBans(ctx context.Context, limit int) ([]Ban, error) {
 }
 
 // RemoveBan lifts a ban; an address that is not banned is no error.
-func (s *Store) RemoveBan(ctx context.Context, addr string) error {
+func (s *Shared) RemoveBan(ctx context.Context, addr string) error {
 	_, err := s.exec(ctx, "DELETE FROM bans WHERE addr = ?", addr)
 	return err
 }

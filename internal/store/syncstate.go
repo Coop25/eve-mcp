@@ -28,7 +28,7 @@ func scanSyncState(row interface{ Scan(...any) error }) (SyncState, error) {
 }
 
 // GetSyncState returns one pair's state; ok is false when it never synced.
-func (s *Store) GetSyncState(ctx context.Context, charID int64, endpoint string) (st SyncState, ok bool, err error) {
+func (s *User) GetSyncState(ctx context.Context, charID int64, endpoint string) (st SyncState, ok bool, err error) {
 	st, err = scanSyncState(s.db.QueryRowContext(ctx, "SELECT "+syncStateCols+" FROM sync_state WHERE character_id = ? AND endpoint = ?", charID, endpoint))
 	if errors.Is(err, sql.ErrNoRows) {
 		return SyncState{}, false, nil
@@ -37,14 +37,14 @@ func (s *Store) GetSyncState(ctx context.Context, charID int64, endpoint string)
 }
 
 // PutSyncState creates or replaces one pair's state.
-func (s *Store) PutSyncState(ctx context.Context, st SyncState) error {
+func (s *User) PutSyncState(ctx context.Context, st SyncState) error {
 	_, err := s.exec(ctx, "INSERT OR REPLACE INTO sync_state ("+syncStateCols+") VALUES (?, ?, ?, ?, ?, ?, ?)",
 		st.CharacterID, st.Endpoint, st.ETag, toMillis(st.ExpiresAt), toMillis(st.LastOK), st.LastError, st.Failures)
 	return err
 }
 
 // ListSyncState returns every state of a character, by endpoint name.
-func (s *Store) ListSyncState(ctx context.Context, charID int64) ([]SyncState, error) {
+func (s *User) ListSyncState(ctx context.Context, charID int64) ([]SyncState, error) {
 	rows, err := s.db.QueryContext(ctx, "SELECT "+syncStateCols+" FROM sync_state WHERE character_id = ? ORDER BY endpoint", charID)
 	if err != nil {
 		return nil, err

@@ -30,12 +30,17 @@ type Character struct {
 
 // UpsertCharacter adds a character, or on re-authorization replaces its name,
 // scopes, token and status while keeping its label, affiliation and data.
-func (s *Store) UpsertCharacter(ctx context.Context, c Character) error {
+func (s *User) UpsertCharacter(ctx context.Context, c Character) error {
 	_, err := s.exec(ctx, `INSERT INTO characters (id, name, scopes, token_status, refresh_token, added_at)
 		VALUES (?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET name = excluded.name, scopes = excluded.scopes,
 			token_status = excluded.token_status, refresh_token = excluded.refresh_token`,
 		c.ID, c.Name, strings.Join(c.Scopes, " "), c.TokenStatus, c.RefreshTokenEnc, toMillis(c.AddedAt))
+	if err == nil {
+		s.mu.Lock()
+		delete(s.hidden, c.ID)
+		s.mu.Unlock()
+	}
 	return err
 }
 
@@ -54,7 +59,10 @@ func scanCharacter(row interface{ Scan(...any) error }) (Character, error) {
 }
 
 // GetCharacter returns one character or ErrNotFound.
-func (s *Store) GetCharacter(ctx context.Context, id int64) (Character, error) {
+func (s *User) GetCharacter(ctx context.Context, id int64) (Character, error) {
+	if s.isHidden(id) {
+		return Character{}, ErrNotFound
+	}
 	c, err := scanCharacter(s.db.QueryRowContext(ctx, "SELECT "+characterCols+" FROM characters WHERE id = ?", id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Character{}, ErrNotFound
@@ -63,7 +71,7 @@ func (s *Store) GetCharacter(ctx context.Context, id int64) (Character, error) {
 }
 
 // ListCharacters returns every character ordered by name.
-func (s *Store) ListCharacters(ctx context.Context) ([]Character, error) {
+func (s *User) ListCharacters(ctx context.Context) ([]Character, error) {
 	rows, err := s.db.QueryContext(ctx, "SELECT "+characterCols+" FROM characters ORDER BY name COLLATE NOCASE, id")
 	if err != nil {
 		return nil, err
@@ -75,13 +83,15 @@ func (s *Store) ListCharacters(ctx context.Context) ([]Character, error) {
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, c)
+		if !s.isHidden(c.ID) {
+			out = append(out, c)
+		}
 	}
 	return out, rows.Err()
 }
 
 // one runs a statement that must change exactly one character.
-func (s *Store) one(ctx context.Context, query string, args ...any) error {
+func (s *User) one(ctx context.Context, query string, args ...any) error {
 	n, err := s.exec(ctx, query, args...)
 	if err == nil && n == 0 {
 		return ErrNotFound
@@ -90,40 +100,41 @@ func (s *Store) one(ctx context.Context, query string, args ...any) error {
 }
 
 // DeleteCharacter removes a character and everything synced for it.
-func (s *Store) DeleteCharacter(ctx context.Context, id int64) error {
+func (s *User) DeleteCharacter(ctx context.Context, id int64) error {
 	return s.one(ctx, "DELETE FROM characters WHERE id = ?", id)
 }
 
 // ChangeTokenStatus moves the status from one value to another, only while enc
 // is still the stored sealed token: what was learned about an old grant says
 // nothing about a new one.
-func (s *Store) ChangeTokenStatus(ctx context.Context, id int64, enc []byte, from, to string) error {
+func (s *User) ChangeTokenStatus(ctx context.Context, id int64, enc []byte, from, to string) error {
 	_, err := s.exec(ctx, "UPDATE characters SET token_status = ? WHERE id = ? AND token_status = ? AND refresh_token = ?", to, id, from, enc)
 	return err
 }
 
 // ReplaceRefreshToken stores the sealed token next only while prev is still
 // the stored one, so a refresh that was in flight during a re-authorization
-// cannot overwrite the new grant. ok reports whether it was stored.
-func (s *Store) ReplaceRefreshToken(ctx context.Context, id int64, prev, next []byte) (ok bool, err error) {
-	n, err := s.exec(ctx, "UPDATE characters SET refresh_token = ? WHERE id = ? AND refresh_token = ?", next, id, prev)
+// cannot overwrite the new grant. ok reports whether it was stored. It is the
+// one write a stopped user's file still takes: the old token may be dead.
+func (s *User) ReplaceRefreshToken(ctx context.Context, id int64, prev, next []byte) (ok bool, err error) {
+	n, err := s.execIf(ctx, WriteTokens, "UPDATE characters SET refresh_token = ? WHERE id = ? AND refresh_token = ?", next, id, prev)
 	return n > 0, err
 }
 
 // MarkRevoked sets the status to revoked only while enc is still the stored
 // sealed token. ok reports whether it did.
-func (s *Store) MarkRevoked(ctx context.Context, id int64, enc []byte) (ok bool, err error) {
+func (s *User) MarkRevoked(ctx context.Context, id int64, enc []byte) (ok bool, err error) {
 	n, err := s.exec(ctx, "UPDATE characters SET token_status = ? WHERE id = ? AND refresh_token = ?", TokenRevoked, id, enc)
 	return n > 0, err
 }
 
 // SetAccountLabel sets the owner's label for a character.
-func (s *Store) SetAccountLabel(ctx context.Context, id int64, label string) error {
+func (s *User) SetAccountLabel(ctx context.Context, id int64, label string) error {
 	return s.one(ctx, "UPDATE characters SET account_label = ? WHERE id = ?", label, id)
 }
 
 // SetAffiliation stores the corporation and alliance (allianceID 0 = none).
-func (s *Store) SetAffiliation(ctx context.Context, id, corpID, allianceID int64, corpName, allianceName string) error {
+func (s *User) SetAffiliation(ctx context.Context, id, corpID, allianceID int64, corpName, allianceName string) error {
 	return s.one(ctx, `UPDATE characters SET corporation_id = ?, alliance_id = ?, corporation_name = ?, alliance_name = ?
 		WHERE id = ?`, corpID, allianceID, corpName, allianceName, id)
 }

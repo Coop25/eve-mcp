@@ -28,7 +28,7 @@ type RefSkill struct {
 }
 
 // ReplaceRefData replaces all reference data in one transaction.
-func (s *Store) ReplaceRefData(ctx context.Context, build string, types []RefType, skills []RefSkill) error {
+func (s *Shared) ReplaceRefData(ctx context.Context, build string, types []RefType, skills []RefSkill) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
 		for _, q := range []string{"DELETE FROM ref_types", "DELETE FROM ref_skills"} {
 			if _, err := tx.ExecContext(ctx, q); err != nil {
@@ -64,7 +64,7 @@ func (s *Store) ReplaceRefData(ctx context.Context, build string, types []RefTyp
 }
 
 // RefBuild is the loaded reference data's build, "" when none is loaded.
-func (s *Store) RefBuild(ctx context.Context) (string, error) {
+func (s *Shared) RefBuild(ctx context.Context) (string, error) {
 	var b string
 	err := s.db.QueryRowContext(ctx, "SELECT build FROM ref_meta WHERE id = 1").Scan(&b)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -75,7 +75,7 @@ func (s *Store) RefBuild(ctx context.Context) (string, error) {
 
 const refTypeQuery = "SELECT id, name, group_id, group_name, category_id, published, required_skills FROM ref_types "
 
-func (s *Store) refType(ctx context.Context, where string, arg any) (RefType, bool, error) {
+func (s *Shared) refType(ctx context.Context, where string, arg any) (RefType, bool, error) {
 	var t RefType
 	var req string
 	err := s.db.QueryRowContext(ctx, refTypeQuery+where, arg).
@@ -92,17 +92,17 @@ func (s *Store) refType(ctx context.Context, where string, arg any) (RefType, bo
 
 // TypeByName finds a type by name, ignoring case and surrounding space, and
 // prefers a published one when several share the name.
-func (s *Store) TypeByName(ctx context.Context, name string) (RefType, bool, error) {
+func (s *Shared) TypeByName(ctx context.Context, name string) (RefType, bool, error) {
 	return s.refType(ctx, "WHERE lower(name) = lower(?) ORDER BY published DESC, id LIMIT 1", strings.TrimSpace(name))
 }
 
 // TypeByID finds a type by ID.
-func (s *Store) TypeByID(ctx context.Context, id int32) (RefType, bool, error) {
+func (s *Shared) TypeByID(ctx context.Context, id int32) (RefType, bool, error) {
 	return s.refType(ctx, "WHERE id = ?", id)
 }
 
 // TypeNames maps type IDs to names; unknown IDs are absent.
-func (s *Store) TypeNames(ctx context.Context, ids []int32) (map[int32]string, error) {
+func (s *Shared) TypeNames(ctx context.Context, ids []int32) (map[int32]string, error) {
 	list, err := json.Marshal(ids)
 	if err != nil {
 		return nil, err
@@ -111,11 +111,11 @@ func (s *Store) TypeNames(ctx context.Context, ids []int32) (map[int32]string, e
 }
 
 // GroupNameOfSkills maps every skill's type ID to its group name.
-func (s *Store) GroupNameOfSkills(ctx context.Context) (map[int32]string, error) {
+func (s *Shared) GroupNameOfSkills(ctx context.Context) (map[int32]string, error) {
 	return s.idText(ctx, "SELECT t.id, t.group_name FROM ref_types t JOIN ref_skills k ON k.id = t.id")
 }
 
-func (s *Store) idText(ctx context.Context, query string, args ...any) (map[int32]string, error) {
+func (s *Shared) idText(ctx context.Context, query string, args ...any) (map[int32]string, error) {
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -134,7 +134,7 @@ func (s *Store) idText(ctx context.Context, query string, args ...any) (map[int3
 }
 
 // RefSkills returns every skill's training data by skill ID.
-func (s *Store) RefSkills(ctx context.Context) (map[int32]RefSkill, error) {
+func (s *Shared) RefSkills(ctx context.Context) (map[int32]RefSkill, error) {
 	rows, err := s.db.QueryContext(ctx, "SELECT id, primary_attr, secondary_attr, rank FROM ref_skills")
 	if err != nil {
 		return nil, err

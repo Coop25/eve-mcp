@@ -22,7 +22,7 @@ type SkillSet struct {
 }
 
 // ReplaceSkills replaces a character's skills and totals in one transaction.
-func (s *Store) ReplaceSkills(ctx context.Context, charID int64, set SkillSet) error {
+func (s *User) ReplaceSkills(ctx context.Context, charID int64, set SkillSet) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, "DELETE FROM skills WHERE character_id = ?", charID); err != nil {
 			return err
@@ -41,7 +41,7 @@ func (s *Store) ReplaceSkills(ctx context.Context, charID int64, set SkillSet) e
 
 // Skills returns a character's skills ordered by skill ID, or ErrNotFound
 // when they were never synced.
-func (s *Store) Skills(ctx context.Context, charID int64) (SkillSet, error) {
+func (s *User) Skills(ctx context.Context, charID int64) (SkillSet, error) {
 	var set SkillSet
 	tx, err := s.read(ctx)
 	if err != nil {
@@ -77,14 +77,14 @@ type Attributes struct {
 }
 
 // SetAttributes stores a character's attributes.
-func (s *Store) SetAttributes(ctx context.Context, charID int64, a Attributes) error {
+func (s *User) SetAttributes(ctx context.Context, charID int64, a Attributes) error {
 	_, err := s.exec(ctx, `INSERT OR REPLACE INTO attributes (character_id, charisma, intelligence, memory, perception, willpower, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?)`, charID, a.Charisma, a.Intelligence, a.Memory, a.Perception, a.Willpower, toMillis(a.UpdatedAt))
 	return err
 }
 
 // Attributes returns a character's attributes, or ErrNotFound.
-func (s *Store) Attributes(ctx context.Context, charID int64) (Attributes, error) {
+func (s *User) Attributes(ctx context.Context, charID int64) (Attributes, error) {
 	var a Attributes
 	var at int64
 	err := s.db.QueryRowContext(ctx, "SELECT charisma, intelligence, memory, perception, willpower, updated_at FROM attributes WHERE character_id = ?", charID).
@@ -104,7 +104,7 @@ type QueueEntry struct {
 }
 
 // ReplaceQueue replaces a character's skill queue in one transaction.
-func (s *Store) ReplaceQueue(ctx context.Context, charID int64, q []QueueEntry, at time.Time) error {
+func (s *User) ReplaceQueue(ctx context.Context, charID int64, q []QueueEntry, at time.Time) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, "DELETE FROM skill_queue WHERE character_id = ?", charID); err != nil {
 			return err
@@ -124,7 +124,7 @@ func (s *Store) ReplaceQueue(ctx context.Context, charID int64, q []QueueEntry, 
 
 // Queue returns the skill queue by position and when it was synced, or
 // ErrNotFound when it never was.
-func (s *Store) Queue(ctx context.Context, charID int64) ([]QueueEntry, time.Time, error) {
+func (s *User) Queue(ctx context.Context, charID int64) ([]QueueEntry, time.Time, error) {
 	tx, err := s.read(ctx)
 	if err != nil {
 		return nil, time.Time{}, err
@@ -154,7 +154,7 @@ func (s *Store) Queue(ctx context.Context, charID int64) ([]QueueEntry, time.Tim
 }
 
 // read starts a transaction that sees one consistent snapshot.
-func (s *Store) read(ctx context.Context) (*sql.Tx, error) {
+func (s *User) read(ctx context.Context) (*sql.Tx, error) {
 	return s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 }
 

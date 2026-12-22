@@ -6,7 +6,7 @@ import (
 )
 
 func TestBans(t *testing.T) {
-	s := newStore(t)
+	s := newShared(t)
 	b := Ban{Addr: "203.0.113.9", Reason: "5 failed sign-ins", Country: "US", At: time.Unix(1000, 0).UTC()}
 	if added, err := s.AddBan(ctx, b); !added || err != nil {
 		t.Fatalf("%v %v", added, err)

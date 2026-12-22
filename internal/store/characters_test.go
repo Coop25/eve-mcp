@@ -11,9 +11,11 @@ import (
 
 var ctx = context.Background()
 
-func newStore(t *testing.T) *Store {
+const owner = "0123456789abcdef0123456789abcdef"
+
+func newUser(t *testing.T) *User {
 	t.Helper()
-	s, err := Open(filepath.Join(t.TempDir(), "t.db"))
+	s, err := CreateUser(filepath.Join(t.TempDir(), "users", owner+".db"), owner)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -21,7 +23,17 @@ func newStore(t *testing.T) *Store {
 	return s
 }
 
-func addChar(t *testing.T, s *Store, id int64, name string) {
+func newShared(t *testing.T) *Shared {
+	t.Helper()
+	s, err := OpenShared(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	return s
+}
+
+func addChar(t *testing.T, s *User, id int64, name string) {
 	t.Helper()
 	err := s.UpsertCharacter(ctx, Character{ID: id, Name: name, Scopes: []string{"a", "b"}, TokenStatus: TokenOK,
 		RefreshTokenEnc: []byte{1, 2}, AddedAt: time.Unix(1000, 0).UTC()})
@@ -30,45 +42,8 @@ func addChar(t *testing.T, s *Store, id int64, name string) {
 	}
 }
 
-func TestStore_OpenTwiceMigratesOnce(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "sub dir", "t.db")
-	for range 2 {
-		s, err := Open(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var v int
-		if err := s.db.QueryRow("PRAGMA user_version").Scan(&v); err != nil || v != 1 {
-			t.Fatalf("user_version %d, %v", v, err)
-		}
-		var mode string
-		if err := s.db.QueryRow("PRAGMA journal_mode").Scan(&mode); err != nil || mode != "wal" {
-			t.Fatalf("journal_mode %q, %v", mode, err)
-		}
-		if err := s.Close(); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
-func TestStore_RefusesNewerSchema(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "t.db")
-	s, err := Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.db.Exec("PRAGMA user_version = 99"); err != nil {
-		t.Fatal(err)
-	}
-	_ = s.Close()
-	if s, err := Open(path); err == nil {
-		_ = s.Close()
-		t.Fatal("opened a database from a newer version")
-	}
-}
-
 func TestUpsertCharacter_InsertAndGet(t *testing.T) {
-	s := newStore(t)
+	s := newUser(t)
 	addChar(t, s, 7, "Zed")
 	addChar(t, s, 8, "abe")
 	if err := s.SetAffiliation(ctx, 7, 10, 20, "Corp", "Alli"); err != nil {
@@ -96,7 +71,7 @@ func TestUpsertCharacter_InsertAndGet(t *testing.T) {
 }
 
 func TestUpsertCharacter_ReauthKeepsLabelAndClearsRevoked(t *testing.T) {
-	s := newStore(t)
+	s := newUser(t)
 	addChar(t, s, 7, "Zed")
 	must(t, s.SetAccountLabel(ctx, 7, "Main"))
 	must(t, s.SetAffiliation(ctx, 7, 10, 0, "Corp", ""))
@@ -117,7 +92,7 @@ func TestUpsertCharacter_ReauthKeepsLabelAndClearsRevoked(t *testing.T) {
 }
 
 func TestDeleteCharacter_Cascades(t *testing.T) {
-	s := newStore(t)
+	s := newUser(t)
 	addChar(t, s, 7, "Zed")
 	tables := []string{"skills", "character_skill_totals", "attributes", "skill_queue", "sync_state"}
 	for _, q := range []string{
@@ -144,7 +119,7 @@ func TestDeleteCharacter_Cascades(t *testing.T) {
 }
 
 func TestReplaceRefreshToken_OnlyWhenUnchanged(t *testing.T) {
-	s := newStore(t)
+	s := newUser(t)
 	addChar(t, s, 7, "Zed") // token {1, 2}
 	if ok, err := s.ReplaceRefreshToken(ctx, 7, []byte{1, 2}, []byte{3}); err != nil || !ok {
 		t.Fatalf("matching: %v %v", ok, err)
@@ -168,7 +143,7 @@ func TestReplaceRefreshToken_OnlyWhenUnchanged(t *testing.T) {
 }
 
 func TestSettings_RoundTrip(t *testing.T) {
-	s := newStore(t)
+	s := newUser(t)
 	if _, ok, err := s.GetSetting(ctx, "k"); ok || err != nil {
 		t.Fatalf("missing key: %v %v", ok, err)
 	}

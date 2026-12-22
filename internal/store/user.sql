@@ -1,5 +1,10 @@
--- eve-mcp schema, version 1. Times are Unix milliseconds, 0 = never.
--- EVE_MCP_SECRET_KEY is never stored here (SEC-41).
+-- One user's own file. Times are Unix milliseconds, 0 = never.
+
+-- Whose file this is; opening it as anybody else fails.
+CREATE TABLE owner (
+    id      INTEGER PRIMARY KEY CHECK (id = 1),
+    user_id TEXT NOT NULL
+);
 
 CREATE TABLE characters (
     id               INTEGER PRIMARY KEY,
@@ -11,7 +16,7 @@ CREATE TABLE characters (
     account_label    TEXT    NOT NULL DEFAULT '',
     scopes           TEXT    NOT NULL DEFAULT '', -- space-joined
     token_status     TEXT    NOT NULL,
-    refresh_token    BLOB    NOT NULL,            -- AES-256-GCM: nonce || ciphertext
+    refresh_token    BLOB    NOT NULL,            -- AES-256-GCM under the user's own key: nonce || ciphertext
     added_at         INTEGER NOT NULL
 );
 
@@ -74,49 +79,4 @@ CREATE TABLE sync_state (
 CREATE TABLE settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
-) WITHOUT ROWID;
-
-CREATE TABLE ref_types (
-    id              INTEGER PRIMARY KEY,
-    name            TEXT    NOT NULL,
-    group_id        INTEGER NOT NULL,
-    group_name      TEXT    NOT NULL DEFAULT '',
-    category_id     INTEGER NOT NULL,
-    published       INTEGER NOT NULL,
-    required_skills TEXT    NOT NULL DEFAULT '{}' -- JSON: skill ID -> level, direct only
-);
-CREATE INDEX ref_types_name ON ref_types (lower(name));
-
-CREATE TABLE ref_skills (
-    id             INTEGER PRIMARY KEY,
-    primary_attr   INTEGER NOT NULL,
-    secondary_attr INTEGER NOT NULL,
-    rank           INTEGER NOT NULL
-);
-
-CREATE TABLE ref_meta (
-    id    INTEGER PRIMARY KEY CHECK (id = 1),
-    build TEXT NOT NULL
-);
-
-CREATE TABLE audit_log (
-    id             INTEGER PRIMARY KEY AUTOINCREMENT,
-    at             INTEGER NOT NULL,
-    listener       TEXT    NOT NULL,
-    access_name    TEXT    NOT NULL DEFAULT '',
-    source_ip      TEXT    NOT NULL DEFAULT '',
-    country        TEXT    NOT NULL DEFAULT '',
-    tool           TEXT    NOT NULL DEFAULT '',
-    outcome        TEXT    NOT NULL,
-    args           TEXT    NOT NULL DEFAULT '',
-    response_bytes INTEGER NOT NULL DEFAULT 0
-);
-CREATE INDEX audit_log_at ON audit_log (at);
-
--- Addresses refused until they are removed on the panel.
-CREATE TABLE bans (
-    addr    TEXT    PRIMARY KEY, -- an IPv4 address or an IPv6 /64
-    reason  TEXT    NOT NULL,
-    country TEXT    NOT NULL,
-    at      INTEGER NOT NULL
 ) WITHOUT ROWID;
