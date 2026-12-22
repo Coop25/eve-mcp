@@ -335,18 +335,17 @@ func TestCorpMining_AmountsGrow(t *testing.T) {
 	}
 }
 
-func TestCorpExtractions_MoonsAskedOnce(t *testing.T) {
+func TestCorpExtractions(t *testing.T) {
 	f := setup(t)
 	const path = "/corporation/98000009/mining/extractions"
 	asked := f.corp(map[string]string{
-		path:                       `[{"structure_id":1,"moon_id":40000001,"extraction_start_time":"2026-12-20T00:00:00Z","chunk_arrival_time":"2026-12-25T00:00:00Z","natural_decay_time":"2026-12-25T03:00:00Z"}]`,
-		"/universe/moons/40000001": `{"moon_id":40000001,"name":"Somewhere III - Moon 1","position":{"x":0,"y":0,"z":0},"system_id":30000001}`,
+		path: `[{"structure_id":1,"moon_id":40000001,"extraction_start_time":"2026-12-20T00:00:00Z","chunk_arrival_time":"2026-12-25T00:00:00Z","natural_decay_time":"2026-12-25T03:00:00Z"}]`,
 	})
 	for range 2 {
 		f.fetchOK("corp_extractions")
 		f.advance(2 * time.Hour)
 	}
-	if v := document[[]esidata.CorpExtraction](f, "corp_extractions"); len(v) != 1 || v[0].Moon != "Somewhere III - Moon 1" || len(*asked) != 3 {
+	if v := document[[]esidata.CorpExtraction](f, "corp_extractions"); len(v) != 1 || v[0].MoonID != 40000001 || len(*asked) != 2 {
 		t.Errorf("%+v, asked %v", v, *asked)
 	}
 }
@@ -358,20 +357,18 @@ func TestCorpStructures_Details(t *testing.T) {
 		path + "starbases":                      `[{"starbase_id":1,"system_id":30000001,"type_id":16213,"state":"online","moon_id":40000001},{"starbase_id":2,"system_id":30000001,"type_id":16213}]`,
 		path + "starbases/1?system_id=30000001": `{"fuels":[{"type_id":4051,"quantity":900}],"allow_alliance_members":false}`,
 		path + "starbases/2?system_id=30000001": `404`,
-		"/universe/moons/40000001":              `404`,
 		path + "structures/skyhooks":            `{"skyhooks":[{"id":5,"planet_id":40000002}]}`,
 		path + "structures/skyhooks/5":          `{"id":5,"planet_id":40000002,"is_active":true,"state":"ShieldVulnerable","reagents":[{"type_id":81143,"secured_stock":5,"unsecured_stock":6,"last_cycle":"2026-12-20T00:00:00Z"}]}`,
-		"/universe/planets/40000002":            `{"name":"Somewhere III","planet_id":40000002,"system_id":30000001,"type_id":11}`,
 		path + "structures/sovereignty-hubs":    `{"sovereignty_hubs":[{"id":6,"solar_system_id":30000001}]}`,
 		path + "structures/sovereignty-hubs/6":  `{"id":6,"solar_system_id":30000001,"reagent_bay":{"last_updated":"2026-12-22T00:00:00Z","reagents":[{"type_id":81143,"amount":480,"burning_per_hour":10}]},"upgrades":[]}`,
 	})
 	f.fetchOK("corp_starbases")
 	f.fetchOK("corp_skyhooks")
 	f.fetchOK("corp_sov_hubs")
-	if v := document[[]esidata.CorpStarbase](f, "corp_starbases"); len(v) != 2 || len(v[0].Fuels) != 1 || v[1].Fuels != nil || v[0].Moon != "" {
+	if v := document[[]esidata.CorpStarbase](f, "corp_starbases"); len(v) != 2 || len(v[0].Fuels) != 1 || v[1].Fuels != nil || v[0].MoonID != 40000001 {
 		t.Errorf("%+v", v)
 	}
-	if v := document[[]esidata.CorpSkyhook](f, "corp_skyhooks"); len(v) != 1 || !v[0].Active || v[0].Planet != "Somewhere III" || v[0].Reagents[0].Unsecured != 6 {
+	if v := document[[]esidata.CorpSkyhook](f, "corp_skyhooks"); len(v) != 1 || !v[0].Active || v[0].PlanetID != 40000002 || v[0].Reagents[0].Unsecured != 6 {
 		t.Errorf("%+v", v)
 	}
 	if v := document[[]esidata.CorpSovHub](f, "corp_sov_hubs"); len(v) != 1 || v[0].ReagentBay.Reagents[0].PerHour != 10 {

@@ -43,11 +43,12 @@ const (
 // rich is a caller whose character 1 owns something of everything.
 func rich(t *testing.T) *caller {
 	c := setup(t)
-	must(t, c.ref.ReplaceRefData(ctx, "b1", []store.RefType{
+	must(t, c.ref.ReplaceRef(ctx, "b1", store.RefData{Types: []store.RefType{
 		{ID: tritanium, Name: "Tritanium", GroupName: "Mineral", Published: true}, {ID: raven, Name: "Raven", GroupName: "Battleship", CategoryID: 6, Published: true},
 		{ID: vault, Name: "Large Secure Container", GroupName: "Secure Cargo Container", Published: true}, {ID: ravenBP, Name: "Raven Blueprint", GroupName: "Battleship Blueprint", Published: true},
 		{ID: capCharge, Name: "Cap Booster 800", GroupName: "Capacitor Booster Charge", Published: true},
-	}, nil))
+	}, Systems: []store.RefSystem{{ID: jitaID, Name: "Jita"}}, Planets: []store.RefPlanet{{ID: 40009080, SystemID: jitaID, Number: 3}},
+		Moons: []store.RefMoon{{ID: 40009081, PlanetID: 40009080, Number: 1}}}))
 	c.m.averages = map[int32]float64{tritanium: 5, raven: 2e8, vault: 1e4, ravenBP: 1e9, capCharge: 100}
 	c.m.jita = map[int32]market.Quote{tritanium: {Buy: 4, Sell: 6, BuyVolume: 100, SellVolume: 200}, capCharge: {Buy: 90}}
 	c.f.names = map[int64]store.Name{stationID: {Name: "Jita IV - Moon 4", Category: "station"}, citadel: {Name: "Tranquility\u202e Trading", Category: "structure", SystemID: perimeter},

@@ -220,6 +220,21 @@ func (d *deps) corpStructures(ctx context.Context, in corpStructuresIn) (corpStr
 		return out, err
 	}
 	name := v.names(ids)
+	var moonIDs, planetIDs []int64
+	for _, b := range bases {
+		moonIDs = append(moonIDs, b.MoonID)
+	}
+	for _, h := range hooks {
+		planetIDs = append(planetIDs, h.PlanetID)
+	}
+	moon, err := celestial(ctx, d.ref.MoonNames, "moon", moonIDs)
+	if err != nil {
+		return out, err
+	}
+	planet, err := celestial(ctx, d.ref.PlanetNames, "planet", planetIDs)
+	if err != nil {
+		return out, err
+	}
 
 	for _, s := range structures {
 		if corpMatches(in.Filter, s.Name, s.Type, s.System) {
@@ -228,7 +243,7 @@ func (d *deps) corpStructures(ctx context.Context, in corpStructuresIn) (corpStr
 	}
 	slices.SortStableFunc(bases, func(a, b esidata.CorpStarbase) int { return corpFirst(a.State != "online", b.State != "online") })
 	for _, b := range bases {
-		row := corpStarbaseOut{Type: typeName(b.TypeID), System: name(b.SystemID), Moon: security.Sanitize(b.Moon), State: security.Sanitize(cmp.Or(b.State, "unanchored")),
+		row := corpStarbaseOut{Type: typeName(b.TypeID), System: name(b.SystemID), Moon: moon(b.MoonID), State: security.Sanitize(cmp.Or(b.State, "unanchored")),
 			ReinforcedUntil: corpTime(b.ReinforcedUntil), Unanchors: corpTime(b.Unanchors), Fuel: []corpFuelOut{}}
 		for _, f := range b.Fuels {
 			row.Fuel = append(row.Fuel, corpFuelOut{Item: typeName(f.TypeID), Quantity: f.Quantity})
@@ -246,7 +261,7 @@ func (d *deps) corpStructures(ctx context.Context, in corpStructuresIn) (corpStr
 	slices.SortStableFunc(out.Customs, func(a, b corpCustomsOut) int { return cmp.Compare(a.System, b.System) })
 	slices.SortStableFunc(hooks, func(a, b esidata.CorpSkyhook) int { return corpFirst(a.Reinforced != nil, b.Reinforced != nil) })
 	for _, h := range hooks {
-		row := corpSkyhookOut{Planet: security.Sanitize(h.Planet), State: security.Sanitize(h.State), Active: h.Active, Reagents: []corpFuelOut{}}
+		row := corpSkyhookOut{Planet: planet(h.PlanetID), State: security.Sanitize(h.State), Active: h.Active, Reagents: []corpFuelOut{}}
 		if h.Reinforced != nil {
 			row.ReinforcedUntil = rfc3339(h.Reinforced.End)
 		}
@@ -530,12 +545,20 @@ func (d *deps) corpMining(ctx context.Context, in corpMiningIn) (corpMiningOut, 
 		return out, err
 	}
 	name := v.names(ids)
+	var moonIDs []int64
+	for _, e := range extractions {
+		moonIDs = append(moonIDs, e.MoonID)
+	}
+	moon, err := celestial(ctx, d.ref.MoonNames, "moon", moonIDs)
+	if err != nil {
+		return out, err
+	}
 	extractions, more := capped(extractions, corpDefaultRows)
 	if more > 0 {
 		v.note("%d more extractions are left out", more)
 	}
 	for _, e := range extractions {
-		out.Extractions = append(out.Extractions, corpExtractionOut{name(e.StructureID), security.Sanitize(cmp.Or(e.Moon, "unknown moon")), rfc3339(e.Started), rfc3339(e.Arrives), rfc3339(e.Decays), !e.Arrives.After(now)})
+		out.Extractions = append(out.Extractions, corpExtractionOut{name(e.StructureID), moon(e.MoonID), rfc3339(e.Started), rfc3339(e.Arrives), rfc3339(e.Decays), !e.Arrives.After(now)})
 	}
 
 	prices := v.prices()

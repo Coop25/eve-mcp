@@ -315,7 +315,8 @@ func TestCorpStructures_UrgentFirst(t *testing.T) {
 		s("Low", "shield_vulnerable", in(36*time.Hour), nil),
 		s("Hit", "armor_reinforce", in(30*day), in(5*time.Hour)),
 	}, t0)
-	c.corpDoc(1, "corp_starbases", []esidata.CorpStarbase{{TypeID: vault, SystemID: jitaID, State: "online"}, {TypeID: vault, SystemID: jitaID, State: "reinforced", Moon: "Jita V - Moon 1", ReinforcedUntil: in(day), Fuels: []esidata.CorpQuantity{{TypeID: tritanium, Quantity: 9}}}}, t0)
+	c.corpDoc(1, "corp_starbases", []esidata.CorpStarbase{{TypeID: vault, SystemID: jitaID, State: "online"}, {TypeID: vault, SystemID: jitaID, State: "reinforced", MoonID: 40009081, ReinforcedUntil: in(day), Fuels: []esidata.CorpQuantity{{TypeID: tritanium, Quantity: 9}}}}, t0)
+	c.corpDoc(1, "corp_skyhooks", []esidata.CorpSkyhook{{ID: 1, PlanetID: 40009080, State: "ShieldVulnerable"}}, t0)
 	hub := esidata.CorpSovHub{SystemID: perimeter}
 	must(t, json.Unmarshal([]byte(`{"last_updated":"2026-12-22T12:00:00Z","reagents":[{"type_id":34,"amount":480,"burning_per_hour":10}]}`), &hub.ReagentBay))
 	c.corpDoc(1, "corp_sov_hubs", []esidata.CorpSovHub{hub}, t0)
@@ -332,8 +333,11 @@ func TestCorpStructures_UrgentFirst(t *testing.T) {
 	if l[1]["fuel_days_left"] != 1.5 || fmt.Sprint(l[2]["attention"]) != "[no fuel services offline]" || l[2]["fuel_days_left"] != nil || len(l[3]["attention"].([]any)) != 0 || l[0]["state_ends"] != "2026-12-22T17:00:00Z" {
 		t.Errorf("%v", l)
 	}
-	if b := list(out["starbases"]); len(b) != 2 || b[0]["moon"] != "Jita V - Moon 1" || len(list(b[0]["fuel"])) != 1 {
+	if b := list(out["starbases"]); len(b) != 2 || b[0]["moon"] != "Jita III - Moon 1" || b[1]["moon"] != nil || len(list(b[0]["fuel"])) != 1 {
 		t.Errorf("starbases %v", b)
+	}
+	if h := list(out["skyhooks"]); len(h) != 1 || h[0]["planet"] != "Jita III" {
+		t.Errorf("skyhooks %v", h)
 	}
 	if h := list(out["sovereignty_hubs"]); len(h) != 1 || list(h[0]["reagents"])[0]["days_left"] != 2.0 {
 		t.Errorf("hubs %v", h)
@@ -450,7 +454,7 @@ func TestCorpMining(t *testing.T) {
 	must(t, c.ref.ReplaceRefData(ctx, "b2", []store.RefType{{ID: corpOre, Name: "Zeolites"}, {ID: tritanium, Name: "Tritanium"}}, nil))
 	c.m.averages = map[int32]float64{corpOre: 10, tritanium: 1}
 	x := func(hours int) esidata.CorpExtraction {
-		return esidata.CorpExtraction{StructureID: corpDrill, Moon: fmt.Sprintf("Moon\u200b %d", hours), Arrives: t0.Add(time.Duration(hours) * time.Hour), Decays: t0.Add(time.Duration(hours+3) * time.Hour)}
+		return esidata.CorpExtraction{StructureID: corpDrill, MoonID: int64(100 + hours), Arrives: t0.Add(time.Duration(hours) * time.Hour), Decays: t0.Add(time.Duration(hours+3) * time.Hour)}
 	}
 	c.corpDoc(1, "corp_extractions", []esidata.CorpExtraction{x(50), x(-1), x(-9)}, t0)
 	m := func(id int64, age int, who, corp int64, typeID int32, n int64) store.Record {
@@ -461,7 +465,7 @@ func TestCorpMining(t *testing.T) {
 	c.f.names[otherCorp] = store.Name{Name: "Guests"}
 	out := c.ok("get_corp_mining", nil)
 	clean(t, out)
-	if e := list(out["extractions"]); len(e) != 2 || e[0]["moon"] != "Moon -1" || e[0]["ready"] != true || e[1]["ready"] != false || e[1]["structure"] != "Perimeter - Drill" {
+	if e := list(out["extractions"]); len(e) != 2 || e[0]["moon"] != "moon 99" || e[0]["ready"] != true || e[1]["ready"] != false || e[1]["structure"] != "Perimeter - Drill" {
 		t.Errorf("extractions %v", e)
 	}
 	l := list(out["miners"])

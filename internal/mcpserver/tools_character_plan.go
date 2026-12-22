@@ -279,30 +279,20 @@ func (d *deps) implantBonus(ctx context.Context, c store.Character) (a store.Att
 	if err != nil {
 		return a, false, err
 	}
-	ids := make([]int64, len(implants))
-	for i, id := range implants {
-		ids[i] = int64(id)
+	bonuses, err := d.ref.ImplantBonuses(ctx, implants)
+	if err != nil {
+		return a, false, err
 	}
-	types := itemTypes.get(ctx, d, ids)
-	for _, id := range ids {
-		t, ok := types[id]
+	for _, id := range implants {
+		b, ok := bonuses[id]
 		if !ok {
 			return a, false, nil
 		}
-		for _, v := range t.Dogma {
-			switch n := int(v.Value); v.ID {
-			case 175:
-				a.Charisma += n
-			case 176:
-				a.Intelligence += n
-			case 177:
-				a.Memory += n
-			case 178:
-				a.Perception += n
-			case 179:
-				a.Willpower += n
-			}
-		}
+		a.Charisma += b.Charisma
+		a.Intelligence += b.Intelligence
+		a.Memory += b.Memory
+		a.Perception += b.Perception
+		a.Willpower += b.Willpower
 	}
 	return a, true, nil
 }

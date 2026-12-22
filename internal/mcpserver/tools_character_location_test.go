@@ -46,7 +46,6 @@ type live struct {
 }
 
 func newLive(t *testing.T) *live {
-	resetStatic(t)
 	l := &live{users: accountstest.New(t), status: 404, bodies: map[string]string{
 		"/characters/1/location":             `{"solar_system_id":30000142,"structure_id":1030000000001}`,
 		"/characters/1/ship":                 `{"ship_item_id":1040000000009,"ship_name":"Secret\u202e Ship","ship_type_id":11987}`,
@@ -56,8 +55,6 @@ func newLive(t *testing.T) *live {
 		"/characters/3/online":               `{"online":false}`,
 		"/characters/2/location":             `{"solar_system_id":30000144}`,
 		"/universe/structures/1030000000001": `{"name":"Hidden Keep","owner_id":98000001,"solar_system_id":30000142}`,
-		"/universe/systems/30000142":         `{"name":"Jita","security_status":0.9459}`,
-		"/universe/systems/30002187":         `{"name":"Amarr","security_status":1.0}`,
 		"/universe/names":                    `[{"id":60003760,"name":"Moon 4","category":"station"},{"id":1,"name":"Zed","category":"character"},{"id":900,"name":"Mate","category":"character"}]`,
 		"/universe/ids":                      `{"systems":[{"id":30002187,"name":"Amarr"}]}`,
 		"/route/30000142/30002187":           `{"route":[30000142,30002187]}`,
@@ -149,7 +146,7 @@ func TestWhereIsEveryone(t *testing.T) {
 	if len(got) != 2 || got[0]["character"] != "Kim" || got[1]["character"] != "Zed" {
 		t.Fatalf("%v", out)
 	}
-	if k := got[0]; k["system"] != "Amarr" || k["security"] != 1.0 || k["docked"] != "Moon 4" || k["online"] != false || k["last_login"] != nil {
+	if k := got[0]; k["system"] != "Amarr" || k["security"] != -0.3 || k["docked"] != "Moon 4" || k["online"] != false || k["last_login"] != nil {
 		t.Errorf("Kim %v", k)
 	}
 	if z := got[1]; z["system"] != "Jita" || z["security"] != 0.9 || z["docked"] != "Hidden Keep" || z["ship"] != "Guardian" || z["ship_name"] != "Secret Ship" || z["online"] != true || z["last_login"] != "2026-12-22T10:00:00Z" {
@@ -169,6 +166,16 @@ func TestWhereIsEveryone_PartOfItFails(t *testing.T) {
 	z := list(out["characters"])[0]
 	if z["system"] != "Jita" || z["ship"] != nil || z["docked"] != "a structure EVE does not name" || !strings.Contains(notes(out), "Zed has to be authorized again") {
 		t.Errorf("%v", out)
+	}
+}
+
+func TestWhereIsEveryone_NoReferenceData(t *testing.T) {
+	l := newLive(t)
+	must(t, l.ref.ReplaceRefData(ctx, "", nil, nil))
+	l.bodies["/universe/names"] = `[{"id":60003760,"name":"Moon 4"},{"id":30000142,"name":"Jita"},{"id":30002187,"name":"Amarr"}]`
+	k := list(l.ok("where_is_everyone", nil)["characters"])[0]
+	if k["system"] != "Amarr" || k["security"] != nil || k["docked"] != "Moon 4" {
+		t.Errorf("%v", k)
 	}
 }
 
@@ -212,7 +219,7 @@ func TestLocation_NeverStored(t *testing.T) {
 		"all is well": func(*live) {},
 		"names fail": func(l *live) {
 			l.status = 500
-			for _, p := range []string{"/universe/structures/1030000000001", "/universe/systems/30000142", "/universe/names"} {
+			for _, p := range []string{"/universe/structures/1030000000001", "/universe/names"} {
 				delete(l.bodies, p)
 			}
 		},

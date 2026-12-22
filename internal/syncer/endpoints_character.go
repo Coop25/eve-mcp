@@ -307,30 +307,13 @@ func fetchDens(ctx context.Context, f *Fetch) (esi.Meta, error) {
 		return meta, err
 	}
 	meta.ETag = ""
-	old, err := before[[]esidata.MercenaryDen](ctx, f)
-	if err != nil {
-		return meta, err
-	}
-	planets := map[int64]string{}
-	for _, d := range old {
-		planets[d.PlanetID] = d.Planet
-	}
 	out := []esidata.MercenaryDen{}
 	for _, d := range l.Dens[:min(len(l.Dens), 10)] {
 		den := esidata.MercenaryDen{ID: d.ID, State: "Unspecified"}
 		if _, err := detail(ctx, f, fmt.Sprintf("%s/%d", path, d.ID), &den); err != nil {
 			return meta, err
 		}
-		den.PlanetID, den.Planet = d.PlanetID, planets[d.PlanetID]
-		if den.Planet == "" {
-			var p struct {
-				Name string `json:"name"`
-			}
-			if _, err := detail(ctx, f, fmt.Sprintf("/universe/planets/%d", d.PlanetID), &p); err != nil {
-				return meta, err
-			}
-			den.Planet = p.Name
-		}
+		den.PlanetID = d.PlanetID
 		out = append(out, den)
 	}
 	return meta, f.Put(ctx, out)

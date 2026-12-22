@@ -43,7 +43,6 @@ func TestIsolation_Tools(t *testing.T) {
 	}
 	maps.Copy(valid, moneyCalls)
 	maps.Copy(valid, characterToolCases)
-	resetStatic(t)
 	e.serve(&fakeESI{answer: staticAnswers}, func(*accounts.Space) []tool { return nil })
 	maps.Copy(valid, industryCalls)
 	var listed struct {

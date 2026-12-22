@@ -47,12 +47,54 @@ type refType struct {
 	Packaged       float64       `json:"packaged_volume"`
 	Capacity       float64       `json:"capacity"`
 	RequiredSkills map[int32]int `json:"required_skills"`
-	// Only one of hundreds, so that reading them all stays cheap.
+	// Only a few of hundreds, so that reading them all stays cheap.
 	Dogma struct {
-		JobTimePerLevel struct {
-			Value float64 `json:"value"`
-		} `json:"1982"` // manufactureTimePerLevel
+		JobTimePerLevel dogmaValue `json:"1982"` // manufactureTimePerLevel
+		Charisma        dogmaValue `json:"175"`
+		Intelligence    dogmaValue `json:"176"`
+		Memory          dogmaValue `json:"177"`
+		Perception      dogmaValue `json:"178"`
+		Willpower       dogmaValue `json:"179"`
 	} `json:"dogma_attributes"`
+	Effects struct {
+		Low       *struct{} `json:"11"`
+		High      *struct{} `json:"12"`
+		Medium    *struct{} `json:"13"`
+		Rig       *struct{} `json:"2663"`
+		Subsystem *struct{} `json:"3772"`
+		Service   *struct{} `json:"6306"`
+	} `json:"dogma_effects"`
+}
+
+type dogmaValue struct {
+	Value float64 `json:"value"`
+}
+
+const categoryImplant = 20
+
+func (t refType) bonus() store.Attributes {
+	d := t.Dogma
+	return store.Attributes{Charisma: int(d.Charisma.Value), Intelligence: int(d.Intelligence.Value), Memory: int(d.Memory.Value),
+		Perception: int(d.Perception.Value), Willpower: int(d.Willpower.Value)}
+}
+
+// slot is the effect that says where a module goes. None has two of them.
+func (t refType) slot() int {
+	switch e := t.Effects; {
+	case e.Low != nil:
+		return 11
+	case e.High != nil:
+		return 12
+	case e.Medium != nil:
+		return 13
+	case e.Rig != nil:
+		return 2663
+	case e.Subsystem != nil:
+		return 3772
+	case e.Service != nil:
+		return 6306
+	}
+	return 0
 }
 
 type refGroup struct {
@@ -105,8 +147,14 @@ type refPlanet struct {
 	Number   int   `json:"celestial_index"`
 }
 
-// wanted are the files read. The archive has far bigger ones after them.
-var wanted = []string{"meta.json", "types.json", "groups.json", "skills.json", "blueprints.json", "schematics.json", "solar_systems.json", "planets.json"}
+type refMoon struct {
+	PlanetID int64 `json:"orbit_id"`
+	Number   int   `json:"orbit_index"`
+}
+
+// wanted are the files read. What the archive has after them is not even
+// downloaded.
+var wanted = []string{"meta.json", "types.json", "groups.json", "skills.json", "blueprints.json", "schematics.json", "solar_systems.json", "planets.json", "moons.json"}
 
 // Load downloads the reference-data tar.xz from url and replaces the store's
 // reference data in one transaction. loaded is false when the archive's build
@@ -166,10 +214,13 @@ func Load(ctx context.Context, hc *http.Client, url, userAgent string, st *store
 			err = streamEntries(tr, func(id int32, t refType) {
 				if t.Name.EN != "" {
 					d.Types = append(d.Types, store.RefType{ID: id, Name: t.Name.EN, GroupID: t.GroupID, CategoryID: t.CategoryID,
-						Published: t.Published, Volume: t.Volume, PackagedVolume: t.Packaged, Capacity: t.Capacity, RequiredSkills: t.RequiredSkills})
+						Published: t.Published, Volume: t.Volume, PackagedVolume: t.Packaged, Capacity: t.Capacity, RequiredSkills: t.RequiredSkills, Slot: t.slot()})
 				}
 				if v := t.Dogma.JobTimePerLevel.Value; v != 0 {
 					jobTime[id] = v
+				}
+				if b := t.bonus(); t.CategoryID == categoryImplant && b != (store.Attributes{}) {
+					d.Implants = append(d.Implants, store.RefImplant{ID: id, Bonus: b})
 				}
 			})
 		case "groups.json":
@@ -204,6 +255,10 @@ func Load(ctx context.Context, hc *http.Client, url, userAgent string, st *store
 			err = streamEntries(tr, func(id int32, p refPlanet) {
 				d.Planets = append(d.Planets, store.RefPlanet{ID: int64(id), SystemID: p.SystemID, Number: p.Number})
 			})
+		case "moons.json":
+			err = streamEntries(tr, func(id int32, m refMoon) {
+				d.Moons = append(d.Moons, store.RefMoon{ID: int64(id), PlanetID: m.PlanetID, Number: m.Number})
+			})
 		default:
 			continue
 		}
@@ -212,7 +267,7 @@ func Load(ctx context.Context, hc *http.Client, url, userAgent string, st *store
 		}
 		seen[file] = true
 	}
-	if len(seen) < len(wanted) || min(len(d.Types), len(groups), len(d.Skills), len(d.Blueprints), len(d.Schematics), len(d.Systems), len(d.Planets)) == 0 {
+	if len(seen) < len(wanted) || min(len(d.Types), len(groups), len(d.Skills), len(d.Blueprints), len(d.Schematics), len(d.Systems), len(d.Planets), len(d.Moons)) == 0 {
 		return false, fmt.Errorf("reference data archive lacks one of %v, or it is empty", wanted)
 	}
 	for i := range d.Types {

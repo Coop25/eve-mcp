@@ -11,7 +11,8 @@ CREATE TABLE ref_types (
     volume          REAL    NOT NULL DEFAULT 0,
     packaged_volume REAL    NOT NULL DEFAULT 0,
     capacity        REAL    NOT NULL DEFAULT 0,
-    required_skills TEXT    NOT NULL DEFAULT '{}' -- JSON: skill ID -> level, direct only
+    required_skills TEXT    NOT NULL DEFAULT '{}', -- JSON: skill ID -> level, direct only
+    slot            INTEGER NOT NULL DEFAULT 0     -- dogma effect of the slot a module goes into
 );
 CREATE INDEX ref_types_name ON ref_types (lower(name));
 
@@ -21,6 +22,16 @@ CREATE TABLE ref_skills (
     secondary_attr INTEGER NOT NULL,
     rank           INTEGER NOT NULL,
     job_time_bonus REAL    NOT NULL DEFAULT 0
+);
+
+-- What implants add to attributes; those that add nothing are left out.
+CREATE TABLE ref_implants (
+    id           INTEGER PRIMARY KEY,
+    charisma     INTEGER NOT NULL,
+    intelligence INTEGER NOT NULL,
+    memory       INTEGER NOT NULL,
+    perception   INTEGER NOT NULL,
+    willpower    INTEGER NOT NULL
 );
 
 CREATE TABLE ref_blueprints (
@@ -61,6 +72,12 @@ CREATE INDEX ref_systems_name ON ref_systems (lower(name));
 CREATE TABLE ref_planets (
     id        INTEGER PRIMARY KEY,
     system_id INTEGER NOT NULL,
+    number    INTEGER NOT NULL
+);
+
+CREATE TABLE ref_moons (
+    id        INTEGER PRIMARY KEY,
+    planet_id INTEGER NOT NULL,
     number    INTEGER NOT NULL
 );
 

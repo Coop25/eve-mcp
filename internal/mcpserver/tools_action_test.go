@@ -59,10 +59,6 @@ func eveKnows(method, path string, body any) (string, error) {
 		return `[{"character_id":1},{"character_id":11}]`, nil
 	case "/characters/1/search":
 		return `{"structure":[1000000000001,1000000000002]}`, nil
-	case "/universe/types/26914":
-		return `{"dogma_effects":[{"effect_id":16},{"effect_id":12}]}`, nil
-	case "/universe/types/3300":
-		return `{"dogma_effects":[{"effect_id":132}]}`, nil
 	}
 	if strings.HasPrefix(path, "/ui/") || method == "POST" && path == "/characters/1/fittings" {
 		return "", nil

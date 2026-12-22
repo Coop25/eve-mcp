@@ -23,9 +23,6 @@ const (
 	DefaultBase = "https://esi.evetech.net"
 	// CompatibilityDate tells ESI which version of its routes this was written for.
 	CompatibilityDate = "2026-12-01"
-	// staticDate is from before ESI dropped the routes of staticRoutes, on
-	// 2026-11-19. They still answer to who asks for that version.
-	staticDate = "2026-11-18"
 
 	idsChunk          = 1000
 	errorLimitFloor   = 10
@@ -34,15 +31,6 @@ const (
 	defaultHTTPTimout = 30 * time.Second
 	defaultExpires    = 5 * time.Minute
 )
-
-var staticRoutes = []string{"/universe/systems/", "/universe/planets/", "/universe/moons/", "/universe/types/"}
-
-func dateOf(path string) string {
-	if slices.ContainsFunc(staticRoutes, func(p string) bool { return strings.HasPrefix(path, p) }) {
-		return staticDate
-	}
-	return CompatibilityDate
-}
 
 // StatusError is an ESI error response. Error leaves the body out so response
 // text never reaches the log.
@@ -149,7 +137,7 @@ func (c *Client) Do(ctx context.Context, r Request) (Meta, error) {
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", c.userAgent)
-	req.Header.Set("X-Compatibility-Date", dateOf(r.Path))
+	req.Header.Set("X-Compatibility-Date", CompatibilityDate)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		c.observe("error")

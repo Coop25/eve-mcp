@@ -90,8 +90,8 @@ type CorpStructureService struct {
 	State string `json:"state"`
 }
 
-// CorpStarbase is a control tower. Moon and Fuels are from other routes; Fuels
-// is nil when EVE did not tell.
+// CorpStarbase is a control tower. Fuels is from another route, and nil when
+// EVE did not tell.
 type CorpStarbase struct {
 	ID              int64          `json:"starbase_id"`
 	TypeID          int32          `json:"type_id"`
@@ -100,7 +100,6 @@ type CorpStarbase struct {
 	State           string         `json:"state,omitempty"`
 	ReinforcedUntil *time.Time     `json:"reinforced_until,omitempty"`
 	Unanchors       *time.Time     `json:"unanchor_at,omitempty"`
-	Moon            string         `json:"moon,omitempty"`
 	Fuels           []CorpQuantity `json:"fuels,omitempty"`
 }
 
@@ -129,11 +128,10 @@ type CorpFacility struct {
 	SystemID int64 `json:"system_id"`
 }
 
-// CorpSkyhook is an orbital skyhook. Planet is from another route.
+// CorpSkyhook is an orbital skyhook.
 type CorpSkyhook struct {
 	ID         int64  `json:"id"`
 	PlanetID   int64  `json:"planet_id"`
-	Planet     string `json:"planet,omitempty"`
 	Active     bool   `json:"is_active"`
 	State      string `json:"state"`
 	Reinforced *struct {
@@ -168,11 +166,10 @@ type CorpSovHub struct {
 	Vulnerable *CorpWindow `json:"vulnerability_window,omitempty"`
 }
 
-// CorpExtraction is a moon chunk on its way. Moon is from another route.
+// CorpExtraction is a moon chunk on its way.
 type CorpExtraction struct {
 	StructureID int64     `json:"structure_id"`
 	MoonID      int64     `json:"moon_id"`
-	Moon        string    `json:"moon,omitempty"`
 	Started     time.Time `json:"extraction_start_time"`
 	Arrives     time.Time `json:"chunk_arrival_time"`
 	Decays      time.Time `json:"natural_decay_time"`

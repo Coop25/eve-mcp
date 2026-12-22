@@ -195,56 +195,14 @@ func corpOrderHistory(ctx context.Context, f *Fetch) (esi.Meta, error) {
 	})(ctx, f)
 }
 
-// corpCelestials are the names of moons or planets. EVE's list of names does
-// not have them, so each is asked for once.
-func corpCelestials(ctx context.Context, f *Fetch, kind string, ids []int64) (map[int64]string, error) {
-	slices.Sort(ids)
-	ids = slices.DeleteFunc(slices.Compact(ids), func(id int64) bool { return id == 0 })
-	have, err := f.Store.Names(ctx, ids)
-	if err != nil {
-		return nil, err
-	}
-	out := map[int64]string{}
-	asked := 0
-	for _, id := range ids {
-		if out[id] = have[id].Name; out[id] != "" || asked == corpDetails {
-			continue
-		}
-		asked++
-		var v struct {
-			Name     string `json:"name"`
-			SystemID int64  `json:"system_id"`
-		}
-		if _, err := f.w.Public(ctx, "", fmt.Sprintf("/universe/%ss/%d", kind, id), nil, &v); corpSkips(err) {
-			continue
-		} else if err != nil {
-			return nil, err
-		}
-		if err := f.Store.PutNames(ctx, []store.Name{{ID: id, Name: v.Name, Category: kind, SystemID: v.SystemID, UpdatedAt: f.Now}}); err != nil {
-			return nil, err
-		}
-		out[id] = v.Name
-	}
-	return out, nil
-}
-
+// The names of moons and planets come from the reference data when somebody
+// asks.
 func corpExtractions(ctx context.Context, f *Fetch) (esi.Meta, error) {
 	list, meta, err := Pages[esidata.CorpExtraction](ctx, f, fmt.Sprintf("/corporation/%d/mining/extractions", f.Owner()))
 	if err != nil {
 		return meta, err
 	}
 	meta.ETag = ""
-	var ids []int64
-	for _, e := range list {
-		ids = append(ids, e.MoonID)
-	}
-	moons, err := corpCelestials(ctx, f, "moon", ids)
-	if err != nil {
-		return meta, err
-	}
-	for i := range list {
-		list[i].Moon = moons[list[i].MoonID]
-	}
 	return meta, f.Put(ctx, list)
 }
 
@@ -254,20 +212,8 @@ func corpStarbases(ctx context.Context, f *Fetch) (esi.Meta, error) {
 		return meta, err
 	}
 	meta.ETag = ""
-	var ids []int64
-	for _, s := range list {
-		ids = append(ids, s.MoonID)
-	}
-	moons, err := corpCelestials(ctx, f, "moon", ids)
-	if err != nil {
-		return meta, err
-	}
-	for i := range list {
+	for i := range min(len(list), corpDetails) {
 		s := &list[i]
-		s.Moon = moons[s.MoonID]
-		if i >= corpDetails {
-			continue
-		}
 		var d struct {
 			Fuels []esidata.CorpQuantity `json:"fuels"`
 		}
@@ -289,22 +235,11 @@ func corpSkyhooks(ctx context.Context, f *Fetch) (esi.Meta, error) {
 		return meta, err
 	}
 	meta.ETag = ""
-	var ids []int64
-	for _, s := range l.Skyhooks {
-		ids = append(ids, s.PlanetID)
-	}
-	planets, err := corpCelestials(ctx, f, "planet", ids)
-	if err != nil {
-		return meta, err
-	}
-	for i := range l.Skyhooks {
+	for i := range min(len(l.Skyhooks), corpDetails) {
 		s := &l.Skyhooks[i]
-		if i < corpDetails {
-			if _, err := f.Get(ctx, fmt.Sprintf("%s/%d", path, s.ID), s); err != nil && !corpSkips(err) {
-				return meta, err
-			}
+		if _, err := f.Get(ctx, fmt.Sprintf("%s/%d", path, s.ID), s); err != nil && !corpSkips(err) {
+			return meta, err
 		}
-		s.Planet = planets[s.PlanetID]
 	}
 	return meta, f.Put(ctx, l.Skyhooks)
 }
