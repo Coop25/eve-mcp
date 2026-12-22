@@ -7,14 +7,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/Coop25/eve-mcp/internal/accounts"
+	"github.com/Coop25/eve-mcp/internal/perms"
 	"github.com/Coop25/eve-mcp/internal/security"
-	"github.com/Coop25/eve-mcp/internal/sso"
 	"github.com/Coop25/eve-mcp/internal/store"
 )
 
@@ -112,14 +111,14 @@ func (s *userPages) card(ctx context.Context, sp *accounts.Space, c store.Charac
 		}
 	}
 	states, err := sp.Store.ListSyncState(ctx, c.ID)
-	card.characterHealth = healthOf(c, security.Sanitize(c.Name), states, now)
+	card.characterHealth = healthOf(ctx, sp.Store, c, security.Sanitize(c.Name), states, now)
 	return card, err
 }
 
 func (s *userPages) addCharacter(w http.ResponseWriter, r *http.Request, sp *accounts.Space) {
 	state := eveState(randomState(), sessionOf(r))
 	s.setCookie(w, stateCookie, state, "/callback", int(stateLifetime/time.Second))
-	http.Redirect(w, r, s.sso.AuthorizeURL(state), http.StatusSeeOther)
+	http.Redirect(w, r, s.sso.AuthorizeURL(state, perms.Scopes(nil)), http.StatusSeeOther)
 }
 
 func (s *userPages) callback(w http.ResponseWriter, r *http.Request, sp *accounts.Space) {
@@ -153,11 +152,14 @@ func (s *userPages) callback(w http.ResponseWriter, r *http.Request, sp *account
 		s.fail(w, "seal refresh token", err)
 		return
 	}
+	had, err := sp.Store.GetCharacter(r.Context(), id.CharacterID) // for its options
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		s.fail(w, "read character", err)
+		return
+	}
 	status := store.TokenOK
-	for _, want := range sso.Scopes {
-		if !slices.Contains(id.Scopes, want) {
-			status = store.TokenMissingScopes
-		}
+	if len(perms.Missing(store.Character{Scopes: id.Scopes, Options: had.Options})) > 0 {
+		status = store.TokenMissingScopes
 	}
 	if !s.sensitive(w, r, "character_added", security.Sanitize(id.Name)) {
 		return

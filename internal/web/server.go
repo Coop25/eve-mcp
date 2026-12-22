@@ -30,7 +30,7 @@ var files embed.FS
 
 // SSO is the part of sso.Client the panel uses.
 type SSO interface {
-	AuthorizeURL(state string) string
+	AuthorizeURL(state string, scopes []string) string
 	Exchange(ctx context.Context, code string) (sso.Tokens, error)
 	Verify(ctx context.Context, accessToken string) (sso.Identity, error)
 	Revoke(ctx context.Context, refreshToken string) error

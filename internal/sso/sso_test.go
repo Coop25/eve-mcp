@@ -15,7 +15,7 @@ import (
 
 func TestAuthorizeURL_HasScopesAndState(t *testing.T) {
 	c := New(Options{ClientID: "cid", ClientSecret: "sec", CallbackURL: "https://eve.test/callback"})
-	u, err := url.Parse(c.AuthorizeURL("st&ate"))
+	u, err := url.Parse(c.AuthorizeURL("st&ate", []string{"esi-skills.read_skills.v1", "esi-wallet.read_character_wallet.v1"}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -23,14 +23,8 @@ func TestAuthorizeURL_HasScopesAndState(t *testing.T) {
 		t.Errorf("endpoint %s", got)
 	}
 	q := u.Query()
-	want := "esi-skills.read_skills.v1 esi-skills.read_skillqueue.v1 esi-clones.read_clones.v1 " +
-		"esi-clones.read_implants.v1 esi-assets.read_assets.v1 esi-universe.read_structures.v1 " +
-		"esi-wallet.read_character_wallet.v1 esi-markets.read_character_orders.v1 " +
-		"esi-industry.read_character_jobs.v1 esi-characters.read_blueprints.v1 " +
-		"esi-planets.manage_planets.v1 esi-location.read_location.v1 " +
-		"esi-location.read_ship_type.v1 esi-location.read_online.v1 " +
-		"esi-fittings.read_fittings.v1 esi-characters.read_loyalty.v1"
-	if q.Get("scope") != want || len(Scopes) != 16 {
+	const want = "esi-skills.read_skills.v1 esi-wallet.read_character_wallet.v1"
+	if q.Get("scope") != want {
 		t.Errorf("scope %q", q.Get("scope"))
 	}
 	if q.Get("state") != "st&ate" || q.Get("response_type") != "code" || q.Get("client_id") != "cid" || q.Get("redirect_uri") != "https://eve.test/callback" {

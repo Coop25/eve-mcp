@@ -26,6 +26,7 @@ type Character struct {
 	TokenStatus                   string
 	RefreshTokenEnc               []byte
 	AddedAt                       time.Time
+	Options                       []string // see package perms; kept on re-authorization
 }
 
 // UpsertCharacter adds a character, or on re-authorization replaces its name,
@@ -53,15 +54,15 @@ func (s *User) UpsertCharacter(ctx context.Context, c Character) error {
 }
 
 const characterCols = `id, name, corporation_id, alliance_id, corporation_name, alliance_name,
-	account_label, scopes, token_status, refresh_token, added_at`
+	account_label, scopes, token_status, refresh_token, added_at, options`
 
 func scanCharacter(row interface{ Scan(...any) error }) (Character, error) {
 	var c Character
-	var scopes string
+	var scopes, options string
 	var added int64
 	err := row.Scan(&c.ID, &c.Name, &c.CorporationID, &c.AllianceID, &c.CorporationName, &c.AllianceName,
-		&c.AccountLabel, &scopes, &c.TokenStatus, &c.RefreshTokenEnc, &added)
-	c.Scopes = strings.Fields(scopes)
+		&c.AccountLabel, &scopes, &c.TokenStatus, &c.RefreshTokenEnc, &added, &options)
+	c.Scopes, c.Options = strings.Fields(scopes), strings.Fields(options)
 	c.AddedAt = fromMillis(added)
 	return c, err
 }

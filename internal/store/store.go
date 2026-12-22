@@ -36,7 +36,7 @@ var (
 const (
 	sharedVersion = 3
 	refVersion    = 1
-	userVersion   = 1
+	userVersion   = 2
 )
 
 var (
@@ -44,6 +44,8 @@ var (
 	sharedSchema string
 	//go:embed user.sql
 	userSchema string
+	//go:embed user_v2.sql
+	userV2 string
 	//go:embed ref.sql
 	refSchema string
 )
@@ -162,6 +164,12 @@ func OpenUser(path, userID string, key []byte) (*User, error) {
 		v, err := version(tx)
 		if err != nil {
 			return err
+		}
+		if v == 1 { // together with the checks below, or not at all
+			if err := create(tx, userV2, 2); err != nil {
+				return fmt.Errorf("upgrade to version 2: %w", err)
+			}
+			v = 2
 		}
 		if v != userVersion {
 			return fmt.Errorf("schema version %d, want %d", v, userVersion)

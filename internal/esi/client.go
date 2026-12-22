@@ -1,14 +1,17 @@
-// Package esi is a read-only client for the EVE ESI API. Copied from
-// eve-threat-server and extended with authorized, ETag-aware GETs.
+// Package esi is a client for the EVE ESI API, begun as a copy of the one in
+// eve-threat-server.
 package esi
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -16,8 +19,10 @@ import (
 )
 
 const (
-	// DefaultBase is the ESI base URL including the path prefix.
-	DefaultBase = "https://esi.evetech.net/latest"
+	// DefaultBase is the ESI base URL.
+	DefaultBase = "https://esi.evetech.net"
+	// CompatibilityDate tells ESI which version of its routes this was written for.
+	CompatibilityDate = "2026-12-01"
 
 	idsChunk          = 1000
 	errorLimitFloor   = 10
@@ -42,12 +47,13 @@ type Client struct {
 	userAgent string
 	http      *http.Client
 
-	// Now and Sleep default to real time; tests replace them.
-	Now   func() time.Time
-	Sleep func(ctx context.Context, d time.Duration) error
+	// Now defaults to real time; tests replace it.
+	Now func() time.Time
 
 	mu         sync.Mutex
-	pauseUntil time.Time
+	pauseUntil time.Time // for everything
+	pauses     map[bucket]time.Time
+	groups     map[string]string // route -> ESI's rate limit group
 	remain     int
 	remainOK   bool
 	// remainUntil is when ESI's error window that remain belongs to resets.
@@ -69,120 +75,120 @@ func NewClient(base, userAgent string, httpClient *http.Client) *Client {
 		userAgent: userAgent,
 		http:      httpClient,
 		Now:       time.Now,
-		Sleep:     sleepCtx,
+		pauses:    map[bucket]time.Time{},
+		groups:    map[string]string{},
 	}
 }
 
-func sleepCtx(ctx context.Context, d time.Duration) error {
-	if d <= 0 {
-		return nil
-	}
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-t.C:
-		return nil
-	}
-}
-
-// post sends body as JSON and decodes a 2xx response into out.
-func (c *Client) post(ctx context.Context, path string, body, out any) error {
-	payload, err := json.Marshal(body)
-	if err != nil {
-		return err
-	}
-	_, err = c.do(ctx, http.MethodPost, path, payload, nil, out)
-	return err
-}
-
-// Meta is what a response said about caching.
+// Meta is what a response said about caching and paging.
 type Meta struct {
 	ETag        string
 	Expires     time.Time
 	NotModified bool
+	Pages       int // at least 1
 }
 
-// GetAuthed decodes GET path into out. It sends token as a bearer token and
-// etag as If-None-Match, each only when not empty. On 304 out is untouched and
-// Meta.NotModified is set. A missing or unusable Expires counts as 5 minutes.
-func (c *Client) GetAuthed(ctx context.Context, path, token, etag string, out any) (Meta, error) {
-	h := http.Header{}
-	if token != "" {
-		h.Set("Authorization", "Bearer "+token)
-	}
-	if etag != "" {
-		h.Set("If-None-Match", etag)
-	}
-	resp, err := c.do(ctx, http.MethodGet, path, nil, h, out)
-	if err != nil {
-		return Meta{}, err
-	}
-	m := Meta{ETag: resp.Header.Get("ETag"), NotModified: resp.StatusCode == http.StatusNotModified}
-	if m.Expires, err = http.ParseTime(resp.Header.Get("Expires")); err != nil {
-		m.Expires = c.Now().Add(defaultExpires)
-	}
-	return m, nil
+// Request is one call. Token is sent when not empty, and is Character's.
+type Request struct {
+	Method    string // "" is GET
+	Path      string
+	Character int64
+	Token     string
+	ETag      string // sent as If-None-Match when not empty
+	Body, Out any    // JSON; either may be nil
 }
 
-// do sends one request (payload, when not nil, as JSON), waiting out a
-// pause first, and decodes a 2xx response into out. The returned response is
-// for its status and headers; its body is already consumed.
-func (c *Client) do(ctx context.Context, method, path string, payload []byte, header http.Header, out any) (*http.Response, error) {
-	c.mu.Lock()
-	wait := c.pauseUntil.Sub(c.Now())
-	c.mu.Unlock()
-	if wait > 0 {
-		if err := c.Sleep(ctx, wait); err != nil {
-			return nil, err
-		}
+// Do makes a call and decodes a 2xx answer into Out. On 304 Out is untouched
+// and Meta.NotModified is set. A missing or unusable Expires counts as 5
+// minutes. While ESI limits the caller it fails with a *PausedError.
+func (c *Client) Do(ctx context.Context, r Request) (Meta, error) {
+	method := r.Method
+	if method == "" {
+		method = http.MethodGet
+	}
+	who := bucket{route: method + " " + routeOf(r.Path)}
+	if r.Token != "" {
+		who.character = r.Character
+	}
+	if until := c.pausedUntil(who); !until.IsZero() {
+		return Meta{}, &PausedError{Until: until}
 	}
 
 	var body io.Reader
-	if payload != nil {
+	if r.Body != nil {
+		payload, err := json.Marshal(r.Body)
+		if err != nil {
+			return Meta{}, err
+		}
 		body = bytes.NewReader(payload)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.base+path, body)
+	req, err := http.NewRequestWithContext(ctx, method, c.base+r.Path, body)
 	if err != nil {
-		return nil, err
+		return Meta{}, err
 	}
-	if payload != nil {
+	if r.Body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	for k, v := range header {
-		req.Header[k] = v
+	if r.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+r.Token)
+	}
+	if r.ETag != "" {
+		req.Header.Set("If-None-Match", r.ETag)
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", c.userAgent)
+	req.Header.Set("X-Compatibility-Date", CompatibilityDate)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		c.observe("error")
-		return nil, fmt.Errorf("esi %s: %w", path, err)
+		return Meta{}, fmt.Errorf("esi %s: %w", routeOf(r.Path), err)
 	}
 	defer resp.Body.Close()
 	c.observe(statusClass(resp.StatusCode))
 	c.noteErrorLimit(resp.Header)
-	c.noteRateLimit(resp.StatusCode, resp.Header)
+	c.noteRateLimit(who, resp.StatusCode, resp.Header)
 
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	if err != nil {
-		return nil, fmt.Errorf("esi %s: read body: %w", path, err)
+		return Meta{}, fmt.Errorf("esi %s: read body: %w", routeOf(r.Path), err)
 	}
-	if resp.StatusCode == http.StatusNotModified {
-		return resp, nil
+	m := Meta{ETag: resp.Header.Get("ETag"), NotModified: resp.StatusCode == http.StatusNotModified, Pages: 1}
+	if n, err := strconv.Atoi(resp.Header.Get("X-Pages")); err == nil && n > 1 {
+		m.Pages = n
+	}
+	if m.Expires, err = http.ParseTime(resp.Header.Get("Expires")); err != nil {
+		m.Expires = c.Now().Add(defaultExpires)
+	}
+	if m.NotModified {
+		return m, nil
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		snippet := string(data)
 		if len(snippet) > 200 {
 			snippet = snippet[:200]
 		}
-		return nil, &StatusError{Status: resp.StatusCode, Body: snippet}
+		return Meta{}, &StatusError{Status: resp.StatusCode, Body: snippet}
 	}
-	if err := json.Unmarshal(data, out); err != nil {
-		return nil, fmt.Errorf("esi %s: decode: %w", path, err)
+	if r.Out == nil || len(data) == 0 {
+		return m, nil
 	}
-	return resp, nil
+	if err := json.Unmarshal(data, r.Out); err != nil {
+		return Meta{}, fmt.Errorf("esi %s: decode: %w", routeOf(r.Path), err)
+	}
+	return m, nil
+}
+
+// routeOf is a path without its query and with {} for its IDs, which are
+// nobody's business in a log.
+func routeOf(path string) string {
+	path, _, _ = strings.Cut(path, "?")
+	parts := strings.Split(path, "/")
+	for i, p := range parts {
+		if strings.ContainsAny(p, "0123456789") {
+			parts[i] = "{}"
+		}
+	}
+	return strings.Join(parts, "/")
 }
 
 // noteErrorLimit schedules a pause until the error window resets when the
@@ -212,28 +218,89 @@ func (c *Client) noteErrorLimit(h http.Header) {
 	c.mu.Unlock()
 }
 
-// rateLimitPause is how long the client stops when ESI limits it and says
-// nothing about when to come back, or when a route's token bucket is nearly
-// empty (its tokens come back over a floating window we cannot see).
-const rateLimitPause = time.Minute
+const (
+	// rateLimitPause is how long a caller stops when ESI limits it and says
+	// nothing about when to come back, or when a token bucket is nearly empty
+	// (its tokens come back over a floating window we cannot see).
+	rateLimitPause = time.Minute
+	// bucketFloorFraction is the share of a token bucket below which its
+	// caller stops, at least bucketFloor tokens: an error costs 5.
+	bucketFloorFraction = 0.1
+	bucketFloor         = 5
+)
 
-// bucketFloorFraction is the share of a route's token bucket below which the
-// client stops: ESI asks clients not to run at the limit.
-const bucketFloorFraction = 0.1
+// bucket is what ESI limits together: a group of routes for one character, or
+// for this server where no character is involved (0). ESI names the group in
+// its answers; until then a route counts by itself.
+type bucket struct {
+	character int64
+	route     string
+}
 
-// noteRateLimit pauses the client when ESI says it is limiting: a 429 (token
-// bucket empty; Retry-After says for how long), a 420 (error limit reached;
-// until the error window resets), or X-Ratelimit-Remaining nearly at zero.
-func (c *Client) noteRateLimit(status int, h http.Header) {
-	var wait time.Duration
-	switch status {
-	case http.StatusTooManyRequests, 420:
-		wait = rateLimitPause
-		if s, err := strconv.Atoi(h.Get("Retry-After")); err == nil && s > 0 {
-			wait = time.Duration(s) * time.Second
-		} else if s, err := strconv.Atoi(h.Get("X-ESI-Error-Limit-Reset")); err == nil && s > 0 {
-			wait = time.Duration(s) * time.Second
+// PausedError means that nothing was requested, because ESI is limiting this
+// server or the character until then.
+type PausedError struct{ Until time.Time }
+
+func (e *PausedError) Error() string { return "esi: paused while ESI is limiting requests" }
+
+// key is the bucket with its group in place of the route. c.mu is held.
+func (c *Client) key(b bucket) bucket {
+	if g := c.groups[b.route]; g != "" {
+		b.route = g
+	}
+	return b
+}
+
+// pausedUntil is when a call may be made, or zero for now.
+func (c *Client) pausedUntil(b bucket) time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	until := c.pauseUntil
+	if t := c.pauses[c.key(b)]; t.After(until) {
+		until = t
+	}
+	if !c.Now().Before(until) {
+		return time.Time{}
+	}
+	return until
+}
+
+// noteRateLimit pauses when ESI says it is limiting: everything after a 420
+// (error limit reached; until the error window resets), and the caller's
+// bucket after a 429 (empty; Retry-After says for how long) or when
+// X-Ratelimit-Remaining is nearly at zero.
+func (c *Client) noteRateLimit(b bucket, status int, h http.Header) {
+	seconds := func(name string) time.Duration {
+		if s, err := strconv.Atoi(h.Get(name)); err == nil && s > 0 {
+			return time.Duration(s) * time.Second
 		}
+		return 0
+	}
+	now := c.Now()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if g := h.Get("X-Ratelimit-Group"); g != "" {
+		c.groups[b.route] = g
+	}
+	b = c.key(b)
+	pause := func(d time.Duration) {
+		for k, t := range c.pauses {
+			if !now.Before(t) {
+				delete(c.pauses, k)
+			}
+		}
+		if until := now.Add(d); until.After(c.pauses[b]) {
+			c.pauses[b] = until
+		}
+	}
+	switch status {
+	case 420:
+		wait := cmp.Or(seconds("Retry-After"), seconds("X-ESI-Error-Limit-Reset"), rateLimitPause)
+		if until := now.Add(wait); until.After(c.pauseUntil) {
+			c.pauseUntil = until
+		}
+	case http.StatusTooManyRequests:
+		pause(cmp.Or(seconds("Retry-After"), rateLimitPause))
 	default:
 		remain, err := strconv.Atoi(h.Get("X-Ratelimit-Remaining"))
 		if err != nil {
@@ -243,21 +310,10 @@ func (c *Client) noteRateLimit(status int, h http.Header) {
 		if l, _, ok := strings.Cut(h.Get("X-Ratelimit-Limit"), "/"); ok {
 			limit, _ = strconv.Atoi(l)
 		}
-		floor := int(float64(limit) * bucketFloorFraction)
-		if floor < errorLimitFloor {
-			floor = errorLimitFloor
+		if remain < max(int(float64(limit)*bucketFloorFraction), bucketFloor) {
+			pause(rateLimitPause)
 		}
-		if remain >= floor {
-			return
-		}
-		wait = rateLimitPause
 	}
-	until := c.Now().Add(wait)
-	c.mu.Lock()
-	if until.After(c.pauseUntil) {
-		c.pauseUntil = until
-	}
-	c.mu.Unlock()
 }
 
 // ClientStats is what the client has seen since startup, for the admin page.
@@ -290,8 +346,7 @@ func (c *Client) Stats() ClientStats {
 	return s
 }
 
-// Paused reports whether the client is holding requests back because ESI is
-// limiting it. A caller that must not wait can skip its call instead.
+// Paused reports whether ESI is limiting the whole server.
 func (c *Client) Paused() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -318,21 +373,37 @@ func statusClass(code int) string {
 	return "4xx"
 }
 
-// Names returns names for IDs of any category via POST /universe/names/.
-func (c *Client) Names(ctx context.Context, ids []int64) (map[int64]string, error) {
-	out := make(map[int64]string)
-	for start := 0; start < len(ids); start += idsChunk {
-		chunk := ids[start:min(start+idsChunk, len(ids))]
-		var res []struct {
-			ID   int64  `json:"id"`
-			Name string `json:"name"`
-		}
-		if err := c.post(ctx, "/universe/names/", chunk, &res); err != nil {
+// Named is what an ID stands for.
+type Named struct {
+	ID       int64  `json:"id"`
+	Name     string `json:"name"`
+	Category string `json:"category"`
+}
+
+// Names looks IDs of any category up. ESI refuses a whole list for one ID it
+// does not know, so such a list is halved until those are found; they are
+// missing in the result.
+func (c *Client) Names(ctx context.Context, ids []int64) ([]Named, error) {
+	var out []Named
+	for chunk := range slices.Chunk(ids, idsChunk) {
+		var res []Named
+		_, err := c.Do(ctx, Request{Method: http.MethodPost, Path: "/universe/names", Body: chunk, Out: &res})
+		var se *StatusError
+		if errors.As(err, &se) && se.Status == http.StatusNotFound {
+			if len(chunk) == 1 {
+				continue
+			}
+			for half := range slices.Chunk(chunk, (len(chunk)+1)/2) {
+				l, err := c.Names(ctx, half)
+				if err != nil {
+					return nil, err
+				}
+				res = append(res, l...)
+			}
+		} else if err != nil {
 			return nil, err
 		}
-		for _, r := range res {
-			out[r.ID] = r.Name
-		}
+		out = append(out, res...)
 	}
 	return out, nil
 }

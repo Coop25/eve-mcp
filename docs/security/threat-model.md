@@ -73,7 +73,7 @@ Each row names the requirement(s) in `security-requirements.md` that close it.
 | T4 | A website or another program gets itself a login | Logins go only to this computer, need PKCE, and the person is always asked by name (SEC-80, SEC-81, SEC-83, SEC-88) |
 | T5 | Stolen MCP login | A copied refresh token ends the connection once both sides have used it; the user or I can disconnect it at once (SEC-84, SEC-86) |
 | T6 | Brute force or flooding of `/mcp` and the login | Tokens too long to guess, Cloudflare rate-limit rule, address bans, US only (SEC-17, SEC-18, SEC-31, SEC-85) |
-| T7 | Location leak to a hunter | Live location tools are not served unless that user switches `public_location` on (SEC-20) |
+| T7 | Location leak to a hunter | Live location tools are not served unless that user turns `location` on for a character, and it is never stored (SEC-20) |
 | T8 | Prompt injection through player-chosen names | Strings sanitized and length-capped; tool descriptions mark results as data; no tool can send anything anywhere (SEC-21, SEC-22) |
 | T9 | Tokens or secrets in logs | Redacting logger; tests assert no token, code or `Authorization` value ever reaches a log line (SEC-40) |
 | T10 | Data folder, disk or backup stolen | Every private file is encrypted with a key kept outside the data and outside backups; backups encrypted again with `age` (SEC-41, SEC-42, SEC-44) |

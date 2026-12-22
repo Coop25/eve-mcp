@@ -19,36 +19,57 @@ import (
 
 	"github.com/Coop25/eve-mcp/internal/accounts"
 	"github.com/Coop25/eve-mcp/internal/config"
+	"github.com/Coop25/eve-mcp/internal/esi"
+	"github.com/Coop25/eve-mcp/internal/market"
 	"github.com/Coop25/eve-mcp/internal/oauth"
 	"github.com/Coop25/eve-mcp/internal/security"
 	"github.com/Coop25/eve-mcp/internal/store"
+	"github.com/Coop25/eve-mcp/internal/syncer"
 )
 
 const (
 	maxBodyBytes = 1 << 20
 	// callTimeout ends a call before the HTTP server's write timeout does.
 	callTimeout = 45 * time.Second
-	// publicLocationSetting, in a user's own settings, serves them Location tools.
-	publicLocationSetting = "public_location"
 )
 
-// Fresher brings one endpoint's data up to date when its cache has expired.
-type Fresher interface {
+// ESI is what tools ask EVE through: *syncer.Worker, see there.
+type ESI interface {
 	EnsureFresh(ctx context.Context, sp *accounts.Space, charID int64, endpoint string) error
+	Names(ctx context.Context, sp *accounts.Space, charID int64, ids []int64) (map[int64]store.Name, error)
+	Call(ctx context.Context, sp *accounts.Space, charID int64, r syncer.Call) (esi.Meta, error)
+	Public(ctx context.Context, method, path string, body, out any) (esi.Meta, error)
 }
 
-// refresher is a Fresher for one user.
-type refresher interface {
+// Market is public market data.
+type Market interface {
+	Averages(ctx context.Context) (map[int32]float64, error)
+	Jita(ctx context.Context, types []int32) (map[int32]market.Quote, error)
+}
+
+// userESI is ESI for one user.
+type userESI interface {
 	EnsureFresh(ctx context.Context, charID int64, endpoint string) error
+	Names(ctx context.Context, charID int64, ids []int64) (map[int64]store.Name, error)
+	Call(ctx context.Context, charID int64, r syncer.Call) (esi.Meta, error)
+	Public(ctx context.Context, method, path string, body, out any) (esi.Meta, error)
 }
 
-type userFresher struct {
-	f  Fresher
+type boundESI struct {
+	ESI
 	sp *accounts.Space
 }
 
-func (u userFresher) EnsureFresh(ctx context.Context, charID int64, endpoint string) error {
-	return u.f.EnsureFresh(ctx, u.sp, charID, endpoint)
+func (b boundESI) EnsureFresh(ctx context.Context, charID int64, endpoint string) error {
+	return b.ESI.EnsureFresh(ctx, b.sp, charID, endpoint)
+}
+
+func (b boundESI) Names(ctx context.Context, charID int64, ids []int64) (map[int64]store.Name, error) {
+	return b.ESI.Names(ctx, b.sp, charID, ids)
+}
+
+func (b boundESI) Call(ctx context.Context, charID int64, r syncer.Call) (esi.Meta, error) {
+	return b.ESI.Call(ctx, b.sp, charID, r)
 }
 
 // RefData is EVE's reference data, the same for everybody.
@@ -66,17 +87,17 @@ type Exposure int
 
 // The zero value is Private, so a tool nobody reviewed is never served.
 const (
-	Private  Exposure = iota
-	Public            // served
-	Location          // served only to a user with the public_location setting on
+	Private Exposure = iota
+	Public           // served, when it needs an option to a user with a character that has it
 )
 
-// buildServer offers the tools that may be served.
-func buildServer(tools []tool, location bool) *mcp.Server {
+// buildServer offers the tools that may be served to somebody whose characters
+// have these options.
+func buildServer(tools []tool, options []string) *mcp.Server {
 	srv := mcp.NewServer(&mcp.Implementation{Name: "eve-mcp", Version: config.Version}, nil)
 	srv.AddReceivingMiddleware(recordCalls)
 	for _, t := range tools {
-		if t.exposure == Public || (t.exposure == Location && location) {
+		if t.exposure == Public && (t.option == "" || slices.Contains(options, t.option)) {
 			t.add(srv)
 		}
 	}
@@ -105,9 +126,9 @@ type spaceKey struct{}
 // PublicMux. In order: request limits (SEC-15), the access token (SEC-11),
 // whose it is and whether they are stopped, the call itself, whether they are
 // stopped or disconnected by now, audit log (SEC-16).
-func Handler(ref RefData, f Fresher, sec Security) http.Handler {
+func Handler(ref RefData, e ESI, m Market, sec Security) http.Handler {
 	return newHandler(func(sp *accounts.Space) []tool {
-		return (&deps{st: sp.Store, ref: ref, fresh: userFresher{f, sp}, now: sec.Now, log: sec.Log}).tools()
+		return (&deps{st: sp.Store, ref: ref, esi: boundESI{e, sp}, market: m, now: sec.Now, log: sec.Log}).tools()
 	}, sec)
 }
 
@@ -121,8 +142,15 @@ func newHandler(tools func(*accounts.Space) []tool, sec Security) *handler {
 		if sp == nil {
 			return nil
 		}
-		v, _, err := sp.Store.GetSetting(r.Context(), publicLocationSetting)
-		return buildServer(tools(sp), err == nil && v == "true")
+		chars, err := sp.Store.ListCharacters(r.Context())
+		if err != nil {
+			sec.Log.Error("options not read", "err", err)
+		}
+		var options []string
+		for _, c := range chars {
+			options = append(options, c.Options...)
+		}
+		return buildServer(tools(sp), options)
 	}
 	return &handler{Security: sec, timeout: callTimeout,
 		mcp: mcp.NewStreamableHTTPHandler(forUser, &mcp.StreamableHTTPOptions{

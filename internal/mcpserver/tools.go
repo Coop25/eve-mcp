@@ -31,15 +31,17 @@ const (
 // deps are what one user's tools work with: that user's data, and reference
 // data, which is nobody's.
 type deps struct {
-	st    *store.User
-	ref   RefData
-	fresh refresher
-	now   func() time.Time
-	log   *slog.Logger
+	st     *store.User
+	ref    RefData
+	esi    userESI
+	market Market
+	now    func() time.Time
+	log    *slog.Logger
 }
 
 type tool struct {
 	exposure Exposure
+	option   string // of package perms, or ""
 	add      func(*mcp.Server)
 }
 
@@ -71,7 +73,18 @@ func guarded[In, Out any](d *deps, name string, fn func(context.Context, In) (Ou
 	}
 }
 
+// needs makes a tool one for users with a character that has the option. The
+// tool still checks the character it is asked about.
+func (t tool) needs(option string) tool {
+	t.option = option
+	return t
+}
+
 func (d *deps) tools() []tool {
+	return slices.Concat(d.basicTools(), d.moneyTools(), d.industryTools(), d.characterTools(), d.socialTools(), d.actionTools(), d.corporationTools())
+}
+
+func (d *deps) basicTools() []tool {
 	return []tool{
 		newTool("list_characters", "List my EVE Online characters with corporation, alliance, skill points, when each skill queue ends, and token status.",
 			Public, guarded(d, "list_characters", d.listCharacters)),
@@ -90,7 +103,7 @@ func (d *deps) tools() []tool {
 func (d *deps) refresh(ctx context.Context, charID int64, endpoints ...string) (string, error) {
 	for _, ep := range endpoints {
 		// On failure the stored data is served; data_as_of tells its age.
-		_ = d.fresh.EnsureFresh(ctx, charID, ep)
+		_ = d.esi.EnsureFresh(ctx, charID, ep)
 	}
 	states, err := d.st.ListSyncState(context.WithoutCancel(ctx), charID)
 	if err != nil {

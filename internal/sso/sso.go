@@ -27,17 +27,6 @@ const (
 	maxResponseBytes = 1 << 20
 )
 
-// Scopes are the read scopes every character is asked for.
-var Scopes = []string{
-	"esi-skills.read_skills.v1", "esi-skills.read_skillqueue.v1", "esi-clones.read_clones.v1",
-	"esi-clones.read_implants.v1", "esi-assets.read_assets.v1", "esi-universe.read_structures.v1",
-	"esi-wallet.read_character_wallet.v1", "esi-markets.read_character_orders.v1",
-	"esi-industry.read_character_jobs.v1", "esi-characters.read_blueprints.v1",
-	"esi-planets.manage_planets.v1", "esi-location.read_location.v1",
-	"esi-location.read_ship_type.v1", "esi-location.read_online.v1",
-	"esi-fittings.read_fittings.v1", "esi-characters.read_loyalty.v1",
-}
-
 // ErrInvalidGrant means EVE no longer accepts the refresh token.
 var ErrInvalidGrant = errors.New("sso: invalid_grant")
 
@@ -79,13 +68,14 @@ func New(o Options) *Client {
 	return &Client{o: o, keys: jwtverify.New(o.JWKSURL, o.HTTP, o.Now)}
 }
 
-// AuthorizeURL is where the browser signs a character in.
-func (c *Client) AuthorizeURL(state string) string {
+// AuthorizeURL is where the browser signs a character in and is asked for the
+// scopes.
+func (c *Client) AuthorizeURL(state string, scopes []string) string {
 	return c.o.AuthorizeURL + "?" + url.Values{
 		"response_type": {"code"},
 		"client_id":     {c.o.ClientID},
 		"redirect_uri":  {c.o.CallbackURL},
-		"scope":         {strings.Join(Scopes, " ")},
+		"scope":         {strings.Join(scopes, " ")},
 		"state":         {state},
 	}.Encode()
 }

@@ -22,6 +22,7 @@ import (
 	"github.com/Coop25/eve-mcp/internal/config"
 	"github.com/Coop25/eve-mcp/internal/discord"
 	"github.com/Coop25/eve-mcp/internal/esi"
+	"github.com/Coop25/eve-mcp/internal/market"
 	"github.com/Coop25/eve-mcp/internal/mcpserver"
 	"github.com/Coop25/eve-mcp/internal/oauth"
 	"github.com/Coop25/eve-mcp/internal/refdata"
@@ -140,7 +141,8 @@ func serve(ctx context.Context, cfg config.Config, o options) error {
 			alerts.Send(ctx, "character_revoked", fields)
 		})
 	}
-	worker := syncer.New(users, esi.NewClient(o.esiBase, config.UserAgent(), nil), source, time.Now, logf)
+	eveAPI := esi.NewClient(o.esiBase, config.UserAgent(), nil)
+	worker := syncer.New(users, eveAPI, source, time.Now, logf)
 
 	o.discord.ClientID, o.discord.ClientSecret = cfg.DiscordClientID, cfg.DiscordClientSecret
 	panelDeps := web.Deps{
@@ -155,7 +157,7 @@ func serve(ctx context.Context, cfg config.Config, o options) error {
 		return err
 	}
 	publicSec := mcpserver.Security{Users: users, Resource: resource, Bans: bans, Audit: audit, Log: log, Now: time.Now}
-	public := mcpserver.PublicMux(mcpserver.Handler(ref, worker, publicSec), publicSec)
+	public := mcpserver.PublicMux(mcpserver.Handler(ref, worker, market.New(eveAPI, time.Now), publicSec), publicSec)
 
 	panelLn, err := net.Listen("tcp", cfg.PanelListenAddr)
 	if err != nil {

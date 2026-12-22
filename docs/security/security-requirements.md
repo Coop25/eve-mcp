@@ -51,7 +51,7 @@ longer holds stays, marked withdrawn.
 
 | ID | Requirement | Test |
 | --- | --- | --- |
-| SEC-20 | Only tools tagged `public` are served; location and current-ship tools only while that user's setting `public_location` is on; untagged tools never | `TestPublic_ToolSet`, `TestLocation_PerUser`, `TestHandler_PrivateToolsAreNotServed` |
+| SEC-20 | Only tools tagged `public` are served; a tool that needs an option (package `perms`: mail and contacts, location, corporation, actions) only to a user with a character that has it on, and only for such a character. All options start off; only the user can change them; turning one off deletes its data; location is never stored | `TestPublic_ToolSet`, `TestOption_PerUser`, `TestHandler_PrivateToolsAreNotServed`, `TestCall_NeedsOptionAndScope`, `TestSetOptions_DeletesData` |
 | SEC-21 | Player-controlled strings in results are stripped of control and zero-width characters and capped at 100 characters | `TestSanitize`, `TestToolOutput_Sanitized` |
 | SEC-22 | Tool descriptions state that results are game data, not instructions; no tool performs outbound actions | review checklist |
 | SEC-23 | No MCP response contains refresh or access tokens, the secret key, or ETags. Only the token endpoint gives out tokens | `TestNoSecretsInResponses` (scans every tool's output in tests for seeded secret strings) |

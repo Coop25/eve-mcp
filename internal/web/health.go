@@ -1,7 +1,7 @@
 package web
 
 import (
-	"cmp"
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -51,17 +51,9 @@ func (s itemState) tone() string {
 	return "wait"
 }
 
-// itemNames are the kinds of data in people's words.
-var itemNames = map[string]string{
-	"skills":      "Skills",
-	"skillqueue":  "Skill queue",
-	"attributes":  "Attributes",
-	"affiliation": "Corporation",
-}
-
 // item is one kind of data of a character.
 type item struct {
-	Name         string
+	Name, Group  string
 	State        itemState
 	Stuck        bool      // failing for so long that it won't end by itself
 	LastOK, Next time.Time // zero: never, or not known
@@ -72,13 +64,14 @@ func itemOf(c store.Character, ep syncer.Endpoint, st *store.SyncState, now time
 	if st == nil {
 		st = &store.SyncState{ExpiresAt: c.AddedAt}
 	}
-	it := item{Name: cmp.Or(itemNames[ep.Name], "Other data"), State: stateFresh, LastOK: st.LastOK, Next: st.ExpiresAt}
+	due := syncer.NextDue(ep, *st)
+	it := item{Name: ep.Label, Group: ep.Group, State: stateFresh, LastOK: st.LastOK, Next: due}
 	if !syncer.Allowed(c, ep, *st) {
 		it.State = stateBlocked
 		return it
 	}
 	// since is when newer data should have been here.
-	since := st.ExpiresAt
+	since := due
 	for n := range st.Failures {
 		since = since.Add(-syncer.Backoff(n + 1))
 	}
@@ -89,7 +82,7 @@ func itemOf(c store.Character, ep syncer.Endpoint, st *store.SyncState, now time
 	switch {
 	case inDowntime && (behind || st.Failures > 0):
 		it.State = stateDowntime
-	case behind && now.Sub(st.ExpiresAt) > lateAfter: // also when the retries have stopped
+	case behind && now.Sub(due) > lateAfter: // also when the retries have stopped
 		it.State = stateLate
 	case behind:
 		it.State, it.Stuck = stateFailing, now.Sub(since) > stuckAfter
@@ -109,14 +102,18 @@ type characterHealth struct {
 	Items []item
 }
 
-func healthOf(c store.Character, name string, states []store.SyncState, now time.Time) characterHealth {
+// healthOf judges the kinds of data that are for the character.
+func healthOf(ctx context.Context, st *store.User, c store.Character, name string, states []store.SyncState, now time.Time) characterHealth {
 	h := characterHealth{ID: c.ID, Name: name, Token: c.TokenStatus}
-	for _, ep := range syncer.Milestone1 {
-		var st *store.SyncState
-		if i := slices.IndexFunc(states, func(s store.SyncState) bool { return s.Endpoint == ep.Name }); i >= 0 {
-			st = &states[i]
+	for _, ep := range syncer.Endpoints {
+		if !syncer.Applies(ctx, st, c, ep) {
+			continue
 		}
-		h.Items = append(h.Items, itemOf(c, ep, st, now))
+		var state *store.SyncState
+		if i := slices.IndexFunc(states, func(s store.SyncState) bool { return s.Endpoint == ep.Name }); i >= 0 {
+			state = &states[i]
+		}
+		h.Items = append(h.Items, itemOf(c, ep, state, now))
 	}
 	return h
 }

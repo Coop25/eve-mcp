@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Coop25/eve-mcp/internal/accounts"
+	"github.com/Coop25/eve-mcp/internal/perms"
 	"github.com/Coop25/eve-mcp/internal/store"
 )
 
@@ -217,7 +218,7 @@ func TestStopped_DuringCall(t *testing.T) {
 		},
 	} {
 		e := newEndpoint(t)
-		e.serve(&fakeFresher{}, func(*accounts.Space) []tool {
+		e.serve(&fakeESI{}, func(*accounts.Space) []tool {
 			return []tool{newTool("slow", "Test.", Public, func(_ context.Context, _ none) (map[string]string, error) {
 				return map[string]string{"name": "Zed"}, stop(e)
 			})}
@@ -232,10 +233,13 @@ func TestStopped_DuringCall(t *testing.T) {
 	}
 }
 
-func TestLocation_PerUser(t *testing.T) {
+func TestOption_PerUser(t *testing.T) {
 	type none struct{}
-	e := newEndpoint(t, newTool("where", "Test.", Location, func(context.Context, none) (none, error) { return none{}, nil }))
-	must(t, e.users.Of(e.users.B).Store.SetSetting(ctx, publicLocationSetting, "true"))
+	e := newEndpoint(t, newTool("where", "Test.", Public, func(context.Context, none) (none, error) { return none{}, nil }).needs(perms.Location))
+	b := e.users.Of(e.users.B)
+	seedChar(t, b.Store, 70, "Bertha")
+	seedChar(t, e.users.Of(e.users.A).Store, 71, "Annabel")
+	must(t, b.Store.SetOptions(ctx, 70, []string{perms.Location}, store.Synced{}))
 	list := rpc("tools/list", map[string]any{})
 	if w := e.request(list); strings.Contains(w.Body.String(), `"where"`) {
 		t.Error("one user's setting opened location tools for another")

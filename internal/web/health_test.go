@@ -12,8 +12,8 @@ import (
 
 var (
 	noon    = time.Date(2026, 12, 22, 15, 0, 0, 0, time.UTC)
-	skills  = syncer.Milestone1[0]
-	corp    = syncer.Milestone1[3]
+	skills  = syncer.Endpoints[0]
+	corp    = syncer.Endpoints[3]
 	granted = []string{"esi-skills.read_skills.v1", "esi-skills.read_skillqueue.v1"}
 	fine    = store.Character{ID: 7, Name: "Zed", TokenStatus: store.TokenOK, Scopes: granted, AddedAt: noon.Add(-1000 * time.Hour)}
 )
@@ -87,12 +87,14 @@ func TestItem_StuckAfterADay(t *testing.T) {
 	}
 }
 
-// Whatever is synced has a name people understand.
-func TestItemNames(t *testing.T) {
-	for _, ep := range syncer.Milestone1 {
-		if itemNames[ep.Name] == "" {
-			t.Errorf("%s has no name for people", ep.Name)
+// Whatever is synced has a name people understand, and a place.
+func TestEndpoints_Labelled(t *testing.T) {
+	seen := map[string]bool{}
+	for _, ep := range syncer.Endpoints {
+		if ep.Label == "" || ep.Group == "" || seen[ep.Name] {
+			t.Errorf("%s has no label or group, or is there twice", ep.Name)
 		}
+		seen[ep.Name] = true
 	}
 }
 

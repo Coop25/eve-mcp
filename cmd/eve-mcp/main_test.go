@@ -27,6 +27,7 @@ import (
 	"github.com/Coop25/eve-mcp/internal/accounts"
 	"github.com/Coop25/eve-mcp/internal/config"
 	"github.com/Coop25/eve-mcp/internal/discord"
+	"github.com/Coop25/eve-mcp/internal/perms"
 	"github.com/Coop25/eve-mcp/internal/sso"
 	"github.com/Coop25/eve-mcp/internal/store"
 	"github.com/Coop25/eve-mcp/internal/testjwt"
@@ -260,7 +261,7 @@ func newEVE(t *testing.T) *fakeEVE {
 		id = id[len(id)-1:]
 		_ = json.NewEncoder(w).Encode(map[string]any{"refresh_token": "refresh." + id, "expires_in": 1200,
 			"access_token": iss.Token(map[string]any{"iss": "login.eveonline.com", "aud": []string{"cid", "EVE Online"}, "sub": "CHARACTER:EVE:" + id,
-				"name": names[id], "scp": sso.Scopes, "exp": time.Now().Add(time.Hour).Unix()})})
+				"name": names[id], "scp": perms.Core, "exp": time.Now().Add(time.Hour).Unix()})})
 	}))
 	t.Cleanup(ssoSrv.Close)
 	esiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -563,7 +564,7 @@ func TestLog_Redaction(t *testing.T) {
 	e["ALERT_DISCORD_WEBHOOK"] = hook.URL + "/api/webhooks/1/webhook-credential-seed"
 	iss := testjwt.New(t, "k")
 	access := iss.Token(map[string]any{"iss": "login.eveonline.com", "aud": []string{"cid", "EVE Online"}, "sub": "CHARACTER:EVE:7",
-		"name": "Zed", "scp": sso.Scopes, "exp": time.Now().Add(time.Hour).Unix()})
+		"name": "Zed", "scp": perms.Core, "exp": time.Now().Add(time.Hour).Unix()})
 	var refreshes int
 	var mu sync.Mutex
 	ssoSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

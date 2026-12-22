@@ -7,14 +7,13 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/Coop25/eve-mcp/internal/config"
 )
 
 var testUA = config.UserAgent()
 
-// fakeESI serves /universe/names/ and counts requests per path.
+// fakeESI serves /universe/names and counts requests per path.
 type fakeESI struct {
 	srv    *httptest.Server
 	mu     sync.Mutex
@@ -29,6 +28,9 @@ func newFakeESI(t *testing.T) *fakeESI {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.calls[r.URL.Path]++
+		if r.Header.Get("X-Compatibility-Date") != CompatibilityDate {
+			t.Error("no compatibility date")
+		}
 		if r.Header.Get("User-Agent") != testUA {
 			t.Errorf("User-Agent = %q", r.Header.Get("User-Agent"))
 		}
@@ -39,7 +41,7 @@ func newFakeESI(t *testing.T) *fakeESI {
 			http.Error(w, "boom", f.status)
 			return
 		}
-		if r.URL.Path != "/universe/names/" {
+		if r.URL.Path != "/universe/names" {
 			http.NotFound(w, r)
 			return
 		}
@@ -47,6 +49,10 @@ func newFakeESI(t *testing.T) *fakeESI {
 		_ = json.NewDecoder(r.Body).Decode(&ids)
 		var res []map[string]any
 		for _, id := range ids {
+			if id == 666666 {
+				http.NotFound(w, r)
+				return
+			}
 			res = append(res, map[string]any{"id": id, "name": "x", "category": "corporation"})
 		}
 		_ = json.NewEncoder(w).Encode(res)
@@ -71,35 +77,15 @@ func TestNamesChunk(t *testing.T) {
 	if err != nil || len(names) != 2500 {
 		t.Fatalf("names %d err %v", len(names), err)
 	}
-	if n := f.count("/universe/names/"); n != 3 {
+	if n := f.count("/universe/names"); n != 3 {
 		t.Fatalf("names requests = %d", n)
 	}
 }
 
-func TestErrorLimitPauses(t *testing.T) {
+func TestNames_OneUnknownDoesNotSpoilTheRest(t *testing.T) {
 	f := newFakeESI(t)
-	f.header = map[string]string{"X-ESI-Error-Limit-Remain": "5", "X-ESI-Error-Limit-Reset": "3"}
-	c, slept, _ := clockClient(f)
-	for range 2 {
-		if _, err := c.Names(context.Background(), []int64{1}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if len(*slept) != 1 || (*slept)[0] != 3*time.Second {
-		t.Fatalf("slept %v, want [3s]", *slept)
-	}
-}
-
-func TestHealthyErrorLimitDoesNotPause(t *testing.T) {
-	f := newFakeESI(t)
-	f.header = map[string]string{"X-ESI-Error-Limit-Remain": "50", "X-ESI-Error-Limit-Reset": "30"}
-	c, slept, _ := clockClient(f)
-	for range 2 {
-		if _, err := c.Names(context.Background(), []int64{1}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if len(*slept) != 0 {
-		t.Fatalf("slept %v", *slept)
+	names, err := NewClient(f.srv.URL, testUA, nil).Names(context.Background(), []int64{1, 2, 666666, 3, 4})
+	if err != nil || len(names) != 4 {
+		t.Fatalf("names %v err %v", names, err)
 	}
 }

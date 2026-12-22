@@ -15,7 +15,7 @@ import (
 	"github.com/Coop25/eve-mcp/internal/accounts"
 	"github.com/Coop25/eve-mcp/internal/accounts/accountstest"
 	"github.com/Coop25/eve-mcp/internal/esi"
-	"github.com/Coop25/eve-mcp/internal/sso"
+	"github.com/Coop25/eve-mcp/internal/perms"
 	"github.com/Coop25/eve-mcp/internal/store"
 	"github.com/Coop25/eve-mcp/internal/tokens"
 )
@@ -88,15 +88,15 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	bodies := map[string]string{
-		"/characters/7/skills/": `{"total_sp":5000000,"unallocated_sp":100,"skills":[
+		"/characters/7/skills": `{"total_sp":5000000,"unallocated_sp":100,"skills":[
 			{"skill_id":3335,"trained_skill_level":5,"active_skill_level":4,"skillpoints_in_skill":1280000},
 			{"skill_id":3300,"trained_skill_level":1,"active_skill_level":1,"skillpoints_in_skill":250}]}`,
-		"/characters/7/skillqueue/": `[{"queue_position":0,"skill_id":3335,"finished_level":5,"start_date":"2026-12-22T11:00:00Z","finish_date":"2026-12-22T15:00:00Z","level_start_sp":1,"level_end_sp":2,"training_start_sp":3},
+		"/characters/7/skillqueue": `[{"queue_position":0,"skill_id":3335,"finished_level":5,"start_date":"2026-12-22T11:00:00Z","finish_date":"2026-12-22T15:00:00Z","level_start_sp":1,"level_end_sp":2,"training_start_sp":3},
 			{"queue_position":1,"skill_id":3300,"finished_level":2}]`,
-		"/characters/7/attributes/": `{"charisma":17,"intelligence":18,"memory":19,"perception":27,"willpower":21,"bonus_remaps":1}`,
-		"/characters/7/":            `{"name":"Zed","corporation_id":98000001,"alliance_id":99000001,"birthday":"2015-01-01T00:00:00Z"}`,
+		"/characters/7/attributes": `{"charisma":17,"intelligence":18,"memory":19,"perception":27,"willpower":21,"bonus_remaps":1}`,
+		"/characters/7":            `{"name":"Zed","corporation_id":98000001,"alliance_id":99000001,"birthday":"2015-01-01T00:00:00Z"}`,
 	}
-	if r.URL.Path == "/universe/names/" {
+	if r.URL.Path == "/universe/names" {
 		var ids []int64
 		_ = json.NewDecoder(r.Body).Decode(&ids)
 		slices.Sort(ids)
@@ -123,7 +123,8 @@ func setup(t *testing.T) *fixture {
 	c := esi.NewClient(srv.URL, "ua", nil)
 	c.Now = f.clock
 	f.w = New(f.Registry, c, tokenFunc(func(ctx context.Context, id int64) (string, error) { return f.token(ctx, id) }), f.clock, t.Logf)
-	if err := f.sp.AddCharacter(ctx, store.Character{ID: 7, Name: "Zed", Scopes: sso.Scopes, TokenStatus: store.TokenOK, RefreshTokenEnc: []byte{1}}); err != nil {
+	f.w.endpoints = basicEndpoints
+	if err := f.sp.AddCharacter(ctx, store.Character{ID: 7, Name: "Zed", Scopes: perms.Core, TokenStatus: store.TokenOK, RefreshTokenEnc: []byte{1}}); err != nil {
 		t.Fatal(err)
 	}
 	return f
@@ -171,7 +172,7 @@ func TestWorker_FirstSyncWritesSkills(t *testing.T) {
 		t.Errorf("state %+v", s)
 	}
 	for _, r := range f.reqs {
-		public := r.URL.Path == "/characters/7/" || r.URL.Path == "/universe/names/"
+		public := r.URL.Path == "/characters/7" || r.URL.Path == "/universe/names"
 		if got := r.Header.Get("Authorization"); (got == "") != public {
 			t.Errorf("%s: Authorization %q", r.URL.Path, got)
 		}
@@ -281,8 +282,8 @@ func TestWorker_SkipsEndpointWithoutScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.tick()
-	if f.requests("/characters/7/skillqueue/") != 1 || f.requests("/characters/7/skills/") != 0 || f.requests("/characters/7/attributes/") != 0 {
-		t.Errorf("requests %d %d %d", f.requests("/characters/7/skillqueue/"), f.requests("/characters/7/skills/"), f.requests("/characters/7/attributes/"))
+	if f.requests("/characters/7/skillqueue") != 1 || f.requests("/characters/7/skills") != 0 || f.requests("/characters/7/attributes") != 0 {
+		t.Errorf("requests %d %d %d", f.requests("/characters/7/skillqueue"), f.requests("/characters/7/skills"), f.requests("/characters/7/attributes"))
 	}
 }
 
@@ -313,7 +314,7 @@ func TestWorker_EnsureFreshFetchesOnlyWhenDue(t *testing.T) {
 // While ESI is limiting us a reader gets its stored data at once.
 func TestWorker_PausedClientIsNotWaitedFor(t *testing.T) {
 	f := setup(t)
-	f.status = 429
+	f.status = 420
 	_ = f.w.EnsureFresh(ctx, f.sp, 7, "skills")
 	n := len(f.reqs)
 	start := time.Now()
@@ -346,14 +347,14 @@ func TestWorker_RunStopsOnCancel(t *testing.T) {
 	done := make(chan error)
 	go func() { done <- f.w.Run(c) }()
 	deadline := time.Now().Add(5 * time.Second)
-	for f.requests("/characters/7/skills/") == 0 && time.Now().Before(deadline) {
+	for f.requests("/characters/7/skills") == 0 && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	if f.requests("/characters/7/skills/") == 0 {
+	if f.requests("/characters/7/skills") == 0 {
 		t.Error("Run never synced")
 	}
 }
@@ -365,7 +366,7 @@ func TestWorker_ReaderBudgetCoversWaitingForTheLock(t *testing.T) {
 	started := make(chan struct{})
 	go func() { close(started); _ = f.w.EnsureFresh(ctx, f.sp, 7, "skills") }()
 	<-started
-	for f.requests("/characters/7/skills/") == 0 {
+	for f.requests("/characters/7/skills") == 0 {
 		time.Sleep(time.Millisecond)
 	}
 	short, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
@@ -414,7 +415,7 @@ func TestWorker_MissingScopesClearsWhenESIAcceptsAgain(t *testing.T) {
 
 func TestWorker_MissingScopesStaysWhenAScopeWasNotGranted(t *testing.T) {
 	f := setup(t)
-	c := store.Character{ID: 7, Name: "Zed", Scopes: sso.Scopes[:15], TokenStatus: store.TokenMissingScopes, RefreshTokenEnc: []byte{1}}
+	c := store.Character{ID: 7, Name: "Zed", Scopes: perms.Core[:15], TokenStatus: store.TokenMissingScopes, RefreshTokenEnc: []byte{1}}
 	if err := f.st.UpsertCharacter(ctx, c); err != nil {
 		t.Fatal(err)
 	}
@@ -435,10 +436,10 @@ func TestWorker_Stale403DoesNotOverwriteReauth(t *testing.T) {
 		f.status, f.delay = 403, 200*time.Millisecond
 		done := make(chan struct{})
 		go func() { defer close(done); _ = f.w.EnsureFresh(ctx, f.sp, 7, "skills") }()
-		for f.requests("/characters/7/skills/") == 0 {
+		for f.requests("/characters/7/skills") == 0 {
 			time.Sleep(time.Millisecond)
 		}
-		c := store.Character{ID: 7, Name: "Zed", Scopes: sso.Scopes, TokenStatus: status, RefreshTokenEnc: []byte{2}}
+		c := store.Character{ID: 7, Name: "Zed", Scopes: perms.Core, TokenStatus: status, RefreshTokenEnc: []byte{2}}
 		if err := f.st.UpsertCharacter(ctx, c); err != nil {
 			t.Fatal(err)
 		}
@@ -454,7 +455,7 @@ func TestWorker_TakesTurns(t *testing.T) {
 	f := setup(t)
 	f.status = 404 // the bodies do not matter
 	for id := int64(100); id < 110; id++ {
-		if err := f.sp.AddCharacter(ctx, store.Character{ID: id, Name: "Many", Scopes: sso.Scopes, TokenStatus: store.TokenOK, RefreshTokenEnc: []byte{1}}); err != nil {
+		if err := f.sp.AddCharacter(ctx, store.Character{ID: id, Name: "Many", Scopes: perms.Core, TokenStatus: store.TokenOK, RefreshTokenEnc: []byte{1}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -483,7 +484,7 @@ func TestWorker_StopsWhenStopped(t *testing.T) {
 		f.gate = gate
 		done := make(chan error, 1)
 		go func() { done <- f.w.EnsureFresh(ctx, f.sp, 7, "skills") }()
-		for f.requests("/characters/7/skills/") == 0 {
+		for f.requests("/characters/7/skills") == 0 {
 			time.Sleep(time.Millisecond)
 		}
 		err := stop(f)
@@ -519,5 +520,23 @@ func TestWorker_OtherUsersCharacter(t *testing.T) {
 	}
 	if n := f.requests("/"); n != 0 {
 		t.Errorf("%d requests", n)
+	}
+}
+
+// What ESI limits for one character holds up neither its other data nor others.
+func TestWorker_LimitedCharacterWaitsAlone(t *testing.T) {
+	f := setup(t)
+	f.status, f.header = 429, map[string]string{"Retry-After": "90", "X-Ratelimit-Group": "char-detail"}
+	_ = f.w.EnsureFresh(ctx, f.sp, 7, "skills")
+	f.status, f.header = 0, nil
+	if err := f.w.EnsureFresh(ctx, f.sp, 7, "attributes"); err != nil {
+		t.Errorf("another group: %v", err)
+	}
+	f.advance(Backoff(1))
+	if err := f.w.EnsureFresh(ctx, f.sp, 7, "skills"); !errors.Is(err, ErrPaused) {
+		t.Errorf("err = %v", err)
+	}
+	if s := f.state("skills"); s.Failures != 1 || !s.ExpiresAt.Equal(t0.Add(90*time.Second)) {
+		t.Errorf("state %+v", s)
 	}
 }

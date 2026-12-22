@@ -13,7 +13,11 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/Coop25/eve-mcp/internal/accounts/accountstest"
+	"github.com/Coop25/eve-mcp/internal/esi"
+	"github.com/Coop25/eve-mcp/internal/market"
+	"github.com/Coop25/eve-mcp/internal/perms"
 	"github.com/Coop25/eve-mcp/internal/store"
+	"github.com/Coop25/eve-mcp/internal/syncer"
 )
 
 var (
@@ -30,9 +34,58 @@ const (
 	remoteArmorII = 26914
 )
 
-type fakeFresher struct{ asked []string }
+// fakeESI is EVE as tools see it. Fresh data never arrives in time.
+type fakeESI struct {
+	asked []string
+	names map[int64]store.Name
+	calls []syncer.Call
+	// answer, when set, is the answer to calls: JSON, or an error.
+	answer func(method, path string, body any) (string, error)
+}
 
-func (f *fakeFresher) EnsureFresh(_ context.Context, _ int64, endpoint string) error {
+func (f *fakeESI) Names(_ context.Context, _ int64, ids []int64) (map[int64]store.Name, error) {
+	out := map[int64]store.Name{}
+	for _, id := range ids {
+		out[id] = store.Name{ID: id, Name: f.names[id].Name, Category: f.names[id].Category, SystemID: f.names[id].SystemID}
+	}
+	return out, nil
+}
+
+func (f *fakeESI) Call(ctx context.Context, _ int64, r syncer.Call) (esi.Meta, error) {
+	f.calls = append(f.calls, r)
+	return f.Public(ctx, r.Method, r.Path, r.Body, r.Out)
+}
+
+func (f *fakeESI) Public(_ context.Context, method, path string, body, out any) (esi.Meta, error) {
+	if f.answer == nil {
+		return esi.Meta{}, context.DeadlineExceeded
+	}
+	s, err := f.answer(method, path, body)
+	if err != nil || out == nil || s == "" {
+		return esi.Meta{Pages: 1}, err
+	}
+	return esi.Meta{Pages: 1}, json.Unmarshal([]byte(s), out)
+}
+
+// fakeMarket knows these prices.
+type fakeMarket struct {
+	averages map[int32]float64
+	jita     map[int32]market.Quote
+}
+
+func (f *fakeMarket) Averages(context.Context) (map[int32]float64, error) { return f.averages, nil }
+
+func (f *fakeMarket) Jita(_ context.Context, types []int32) (map[int32]market.Quote, error) {
+	out := map[int32]market.Quote{}
+	for _, id := range types {
+		if q, ok := f.jita[id]; ok {
+			out[id] = q
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeESI) EnsureFresh(_ context.Context, _ int64, endpoint string) error {
 	f.asked = append(f.asked, endpoint)
 	return context.DeadlineExceeded // tools must answer from the store anyway
 }
@@ -89,7 +142,8 @@ type caller struct {
 	t   *testing.T
 	st  *store.User
 	ref *store.Ref
-	f   *fakeFresher
+	f   *fakeESI
+	m   *fakeMarket
 	cs  *mcp.ClientSession
 }
 
@@ -98,8 +152,8 @@ func setup(t *testing.T) *caller {
 	ref, err := store.OpenRef(filepath.Join(t.TempDir(), "r.db"))
 	must(t, err)
 	t.Cleanup(func() { _ = ref.Close() })
-	c := &caller{t: t, st: users.Of(users.A).Store, ref: ref, f: &fakeFresher{}}
-	c.cs = connect(t, buildServer((&deps{st: c.st, ref: c.ref, fresh: c.f, now: func() time.Time { return t0 }}).tools(), false))
+	c := &caller{t: t, st: users.Of(users.A).Store, ref: ref, f: &fakeESI{names: map[int64]store.Name{}}, m: &fakeMarket{}}
+	c.cs = connect(t, buildServer((&deps{st: c.st, ref: c.ref, esi: c.f, market: c.m, now: func() time.Time { return t0 }}).tools(), perms.Options))
 	return c
 }
 
@@ -371,22 +425,25 @@ func toolNames(t *testing.T, cs *mcp.ClientSession) []string {
 }
 
 func TestPublic_ToolSet(t *testing.T) {
-	d := &deps{fresh: &fakeFresher{}, now: time.Now}
+	d := &deps{esi: &fakeESI{}, now: time.Now}
 	type none struct{}
 	extra := func(name string, e Exposure) tool {
 		return newTool(name, "Test.", e, func(context.Context, none) (none, error) { return none{}, nil })
 	}
 	var unset Exposure
-	all := append(d.tools(), extra("private", Private), extra("untagged", unset), extra("location", Location))
-	public := []string{"can_fly", "get_skill_queue", "get_skills", "list_characters"}
-	for location, want := range map[bool][]string{false: public, true: append(slices.Clone(public), "location")} {
-		cs := connect(t, buildServer(all, location))
-		if got := toolNames(t, cs); !slices.Equal(got, want) {
-			t.Errorf("location %v: %v, want %v", location, got, want)
-		}
-		if res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "private"}); err == nil && !res.IsError {
-			t.Error("a private tool can be called")
-		}
+	all := append(d.tools(), extra("private", Private), extra("untagged", unset), extra("optional", Public).needs("test"))
+	want := slices.Concat([]string{"can_fly", "get_skill_queue", "get_skills", "list_characters", "optional"},
+		moneyToolNames, industryToolNames, characterToolNames, socialToolNames, actionToolNames, corporationToolNames)
+	slices.Sort(want)
+	cs := connect(t, buildServer(all, append(slices.Clone(perms.Options), "test")))
+	if got := toolNames(t, cs); !slices.Equal(got, want) {
+		t.Errorf("%v, want %v", got, want)
+	}
+	if res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "private"}); err == nil && !res.IsError {
+		t.Error("a private tool can be called")
+	}
+	if slices.Contains(toolNames(t, connect(t, buildServer(all, nil))), "optional") {
+		t.Error("served without its option")
 	}
 }
 

@@ -12,8 +12,8 @@ import (
 	"time"
 
 	"github.com/Coop25/eve-mcp/internal/accounts"
+	"github.com/Coop25/eve-mcp/internal/perms"
 	"github.com/Coop25/eve-mcp/internal/security"
-	"github.com/Coop25/eve-mcp/internal/sso"
 	"github.com/Coop25/eve-mcp/internal/store"
 	"github.com/Coop25/eve-mcp/internal/syncer"
 )
@@ -36,11 +36,11 @@ func (f *fixture) healthy(u accounts.User, id int64, name string) {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	c.Scopes = sso.Scopes
+	c.Scopes = perms.Core
 	if err := f.Of(u).Store.UpsertCharacter(ctx, c); err != nil {
 		f.t.Fatal(err)
 	}
-	for _, ep := range syncer.Milestone1 {
+	for _, ep := range syncer.Endpoints {
 		f.state(u, store.SyncState{CharacterID: id, Endpoint: ep.Name, LastOK: time.Now().Add(-time.Minute), ExpiresAt: time.Now().Add(time.Minute)})
 	}
 }

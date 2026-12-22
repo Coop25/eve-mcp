@@ -19,6 +19,7 @@ import (
 	"github.com/Coop25/eve-mcp/internal/accounts"
 	"github.com/Coop25/eve-mcp/internal/accounts/accountstest"
 	"github.com/Coop25/eve-mcp/internal/discord"
+	"github.com/Coop25/eve-mcp/internal/perms"
 	"github.com/Coop25/eve-mcp/internal/security"
 	"github.com/Coop25/eve-mcp/internal/sso"
 	"github.com/Coop25/eve-mcp/internal/store"
@@ -32,6 +33,7 @@ const (
 var ctx = context.Background()
 
 type fakeSSO struct {
+	scopes    []string // asked for last
 	exchanged []string
 	revoked   []string
 	id        sso.Identity
@@ -40,7 +42,8 @@ type fakeSSO struct {
 	onVerify  func()
 }
 
-func (f *fakeSSO) AuthorizeURL(state string) string {
+func (f *fakeSSO) AuthorizeURL(state string, scopes []string) string {
+	f.scopes = scopes
 	return "https://login.eveonline.com/v2/oauth/authorize?state=" + url.QueryEscape(state)
 }
 func (f *fakeSSO) Exchange(_ context.Context, code string) (sso.Tokens, error) {
@@ -100,7 +103,7 @@ func setup(t *testing.T) *fixture { return setupPanel(t, false) }
 
 func setupPanel(t *testing.T, local bool) *fixture {
 	f := &fixture{Fixture: accountstest.New(t), t: t, local: local, synced: make(chan string, 100), logs: &bytes.Buffer{}}
-	f.sso = &fakeSSO{id: sso.Identity{CharacterID: 7, Name: "Test Pilot", Scopes: sso.Scopes}}
+	f.sso = &fakeSSO{id: sso.Identity{CharacterID: 7, Name: "Test Pilot", Scopes: perms.Core}}
 	f.discord = &fakeDiscord{user: discord.User{ID: f.Admin.DiscordID}}
 	hook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var b bytes.Buffer
@@ -300,7 +303,7 @@ func TestCallback_StoresCharacterSealed(t *testing.T) {
 
 func TestCallback_MissingScopeFlagged(t *testing.T) {
 	f := setup(t)
-	f.sso.id.Scopes = sso.Scopes[:15]
+	f.sso.id.Scopes = perms.Core[:15]
 	f.callback(f.signIn())
 	if c, err := f.Of(f.Admin).Store.GetCharacter(ctx, 7); err != nil || c.TokenStatus != store.TokenMissingScopes {
 		t.Errorf("%+v %v", c, err)

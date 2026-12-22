@@ -71,14 +71,14 @@ func newEndpoint(t *testing.T, extra ...tool) *endpoint {
 	res, err := oauth.NewResource("https://eve-mcp.example/mcp", "https://eve.example")
 	must(t, err)
 	e.sec = Security{Users: e.users.Registry, Resource: res, Bans: security.NewBans(e.users.Shared(), e.alerts, now), Audit: e.audit, Log: log, Now: now}
-	e.serve(&fakeFresher{}, func(*accounts.Space) []tool { return extra })
+	e.serve(&fakeESI{}, func(*accounts.Space) []tool { return extra })
 	return e
 }
 
 // serve sets the handler up with extra tools beside the real ones.
-func (e *endpoint) serve(f refresher, extra func(*accounts.Space) []tool) *handler {
+func (e *endpoint) serve(f userESI, extra func(*accounts.Space) []tool) *handler {
 	h := newHandler(func(sp *accounts.Space) []tool {
-		d := &deps{st: sp.Store, ref: e.ref, fresh: f, now: e.sec.Now, log: e.sec.Log}
+		d := &deps{st: sp.Store, ref: e.ref, esi: f, now: e.sec.Now, log: e.sec.Log}
 		return append(d.tools(), extra(sp)...)
 	}, e.sec)
 	e.h = PublicMux(h, e.sec)
@@ -392,10 +392,13 @@ func TestAudit_NothingEscapes(t *testing.T) {
 	}
 }
 
-type slowFresher time.Duration
+type slowESI struct {
+	fakeESI
+	delay time.Duration
+}
 
-func (s slowFresher) EnsureFresh(context.Context, int64, string) error {
-	time.Sleep(time.Duration(s))
+func (s *slowESI) EnsureFresh(context.Context, int64, string) error {
+	time.Sleep(s.delay)
 	return nil
 }
 
@@ -403,7 +406,7 @@ func (s slowFresher) EnsureFresh(context.Context, int64, string) error {
 func TestHandler_TimeoutIsAnError(t *testing.T) {
 	for _, version := range []string{"2025-06-18", "2026-07-28"} {
 		e := newEndpoint(t)
-		h := e.serve(slowFresher(100*time.Millisecond), func(*accounts.Space) []tool { return nil })
+		h := e.serve(&slowESI{delay: 100 * time.Millisecond}, func(*accounts.Space) []tool { return nil })
 		h.timeout = 50 * time.Millisecond
 		body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_characters","arguments":{},"_meta":{"io.modelcontextprotocol/protocolVersion":"` + version +
 			`","io.modelcontextprotocol/clientInfo":{"name":"t","version":"1"},"io.modelcontextprotocol/clientCapabilities":{}}}}`
@@ -442,7 +445,7 @@ func TestHandler_NeedsEveryCheck(t *testing.T) {
 					t.Errorf("built without %s", name)
 				}
 			}()
-			Handler(e.ref, nil, sec)
+			Handler(e.ref, nil, nil, sec)
 		}()
 	}
 }
