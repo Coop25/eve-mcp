@@ -1,6 +1,7 @@
 package mcpserver
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/url"
@@ -133,6 +134,39 @@ func TestDashboard_NeverSynced(t *testing.T) {
 	}
 	if b, err := setup(t).deps().dashboard(ctx, DashboardQuery{}); err != nil || len(b.Characters) != 0 {
 		t.Errorf("nobody: %+v %v", b, err)
+	}
+}
+
+// slowEVE does not answer before the time is up.
+type slowEVE struct {
+	*fakeESI
+	*fakeMarket
+	asked int
+}
+
+func (s *slowEVE) Names(ctx context.Context, _ int64, _ []int64) (map[int64]store.Name, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func (s *slowEVE) Averages(ctx context.Context) (map[int32]float64, error) {
+	s.asked++
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestDashboard_SlowEVE(t *testing.T) {
+	c := two(t)
+	s := &slowEVE{fakeESI: c.f, fakeMarket: c.m}
+	d := c.deps()
+	d.esi, d.market = s, s
+	began := time.Now()
+	b, err := d.dashboard(ctx, DashboardQuery{})
+	if took := time.Since(began); err != nil || took > 3*pageBudget || s.asked != 1 || b.Wallet != 1050 || len(b.Items) == 0 || !slices.Contains(b.Notes, noPrices) {
+		t.Errorf("%v, asked %d: %+v %v", took, s.asked, b, err)
+	}
+	if _, err := setup(t).deps().dashboard(ctx, DashboardQuery{}); err != nil {
+		t.Error(err)
 	}
 }
 

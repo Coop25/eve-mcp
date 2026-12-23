@@ -141,6 +141,30 @@ type DashboardPlace struct {
 	Value              float64 // of what is there
 }
 
+// pageBudget is how long the page waits for EVE at most, once for prices and
+// once for names. What is missing then is there the next time.
+const pageBudget = 4 * time.Second
+
+// quickESI brings nothing up to date and looks names up only for so long.
+type quickESI struct {
+	asStored
+	until time.Time
+}
+
+func (q quickESI) Names(ctx context.Context, charID int64, ids []int64) (map[int64]store.Name, error) {
+	ctx, cancel := context.WithDeadline(ctx, q.until)
+	defer cancel()
+	return q.asStored.Names(ctx, charID, ids)
+}
+
+// pricedMarket has the average prices already.
+type pricedMarket struct {
+	Market
+	averages map[int32]float64
+}
+
+func (m pricedMarket) Averages(context.Context) (map[int32]float64, error) { return m.averages, nil }
+
 func (d *deps) dashboard(ctx context.Context, q DashboardQuery) (Dashboard, error) {
 	var out Dashboard
 	all, err := d.st.ListCharacters(ctx)
@@ -160,6 +184,15 @@ func (d *deps) dashboard(ctx context.Context, q DashboardQuery) (Dashboard, erro
 	if q.Character != 0 && len(chosen) == 0 {
 		return out, store.ErrNotFound
 	}
+	if len(chosen) == 0 {
+		return out, nil
+	}
+	pctx, cancel := context.WithTimeout(ctx, pageBudget)
+	quick := *d
+	quick.market = pricedMarket{d.market, d.averages(pctx)}
+	cancel()
+	quick.esi = quickESI{asStored{d.esi}, time.Now().Add(pageBudget)}
+	d = &quick
 	// has says whether there is data of a character, and notes why not.
 	has := func(c store.Character, endpoints ...string) (bool, error) {
 		at, err := d.synced(ctx, c, endpoints...)
