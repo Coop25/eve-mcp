@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -150,7 +151,8 @@ func TestDashboard_NeverSynced(t *testing.T) {
 type slowEVE struct {
 	*fakeESI
 	*fakeMarket
-	asked int
+	asked atomic.Int32
+	held  chan struct{} // as a request of somebody else's holds the prices
 }
 
 func (s *slowEVE) Names(ctx context.Context, _ int64, _ []int64) (map[int64]store.Name, error) {
@@ -159,20 +161,21 @@ func (s *slowEVE) Names(ctx context.Context, _ int64, _ []int64) (map[int64]stor
 }
 
 func (s *slowEVE) Averages(ctx context.Context) (map[int32]float64, error) {
-	s.asked++
-	<-ctx.Done()
-	return nil, ctx.Err()
+	s.asked.Add(1)
+	<-s.held // whatever ctx says
+	return nil, context.Canceled
 }
 
 func TestDashboard_SlowEVE(t *testing.T) {
 	c := two(t)
-	s := &slowEVE{fakeESI: c.f, fakeMarket: c.m}
+	s := &slowEVE{fakeESI: c.f, fakeMarket: c.m, held: make(chan struct{})}
+	defer close(s.held)
 	d := c.deps()
 	d.esi, d.market = s, s
 	began := time.Now()
 	b, err := d.dashboard(ctx, DashboardQuery{})
-	if took := time.Since(began); err != nil || took > 3*pageBudget || s.asked != 1 || b.Wallet != 1050 || len(b.Items) == 0 || !slices.Contains(b.Notes, noPrices) {
-		t.Errorf("%v, asked %d: %+v %v", took, s.asked, b, err)
+	if took := time.Since(began); err != nil || took > 3*pageBudget || s.asked.Load() != 1 || b.Wallet != 1050 || len(b.Items) == 0 || !slices.Contains(b.Notes, noPrices) {
+		t.Errorf("%v, asked %d: %+v %v", took, s.asked.Load(), b, err)
 	}
 	if _, err := setup(t).deps().dashboard(ctx, DashboardQuery{}); err != nil {
 		t.Error(err)

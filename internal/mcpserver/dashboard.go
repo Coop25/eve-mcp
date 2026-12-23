@@ -166,6 +166,27 @@ type pricedMarket struct {
 
 func (m pricedMarket) Averages(context.Context) (map[int32]float64, error) { return m.averages, nil }
 
+// averagesSoon is averages within pageBudget, or nil. Asking goes on for the
+// next page: a request under way, somebody else's too, can't be waited for with
+// a deadline.
+func (d *deps) averagesSoon(ctx context.Context) map[int32]float64 {
+	got := make(chan map[int32]float64, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refreshBudget)
+		defer cancel()
+		got <- d.averages(ctx)
+	}()
+	late := time.NewTimer(pageBudget)
+	defer late.Stop()
+	select {
+	case m := <-got:
+		return m
+	case <-late.C:
+	case <-ctx.Done():
+	}
+	return nil
+}
+
 func (d *deps) dashboard(ctx context.Context, q DashboardQuery) (Dashboard, error) {
 	var out Dashboard
 	all, err := d.st.ListCharacters(ctx)
@@ -188,10 +209,8 @@ func (d *deps) dashboard(ctx context.Context, q DashboardQuery) (Dashboard, erro
 	if len(chosen) == 0 {
 		return out, nil
 	}
-	pctx, cancel := context.WithTimeout(ctx, pageBudget)
 	quick := *d
-	quick.market = pricedMarket{d.market, d.averages(pctx)}
-	cancel()
+	quick.market = pricedMarket{d.market, d.averagesSoon(ctx)}
 	quick.esi = quickESI{asStored{d.esi}, time.Now().Add(pageBudget)}
 	d = &quick
 	// has says whether there is data of a character, and notes why not.
