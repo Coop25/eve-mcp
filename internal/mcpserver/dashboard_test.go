@@ -400,6 +400,41 @@ func TestDashboard_FindAsTheNext(t *testing.T) {
 	}
 }
 
+// forgetful does not tell names the first time it is asked.
+type forgetful struct {
+	*fakeESI
+	asked int
+}
+
+func (f *forgetful) Names(ctx context.Context, id int64, ids []int64) (map[int64]store.Name, error) {
+	if len(ids) > 0 {
+		f.asked++
+	}
+	if f.asked == 1 {
+		return nil, context.DeadlineExceeded
+	}
+	return f.fakeESI.Names(ctx, id, ids)
+}
+
+func TestDashboard_FindWithoutNames(t *testing.T) {
+	c := travellers(t)
+	c.f.names[jitaID] = store.Name{Name: "Jita", Category: "solar_system"}
+	c.f.answer = func(_, path string, _ any) (string, error) {
+		if strings.Contains(path, "categories=solar_system") {
+			return `{"solar_system":[30000142]}`, nil
+		}
+		return `{}`, nil
+	}
+	for _, who := range [][]int64{{1}, {1, 2}} {
+		d := c.deps()
+		d.esi = &forgetful{fakeESI: c.f}
+		got, more, err := d.find(ctx, who, "jita")
+		if err != nil || more != (len(who) == 1) || len(got) != len(who)-1 {
+			t.Errorf("%v: %+v %v %v", who, got, more, err)
+		}
+	}
+}
+
 func TestDashboard_Places(t *testing.T) {
 	c := two(t)
 	b := c.board(DashboardQuery{Search: "raven"}) // the search is for items only

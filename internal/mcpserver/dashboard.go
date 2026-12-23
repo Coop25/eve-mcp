@@ -644,7 +644,6 @@ func (d *deps) find(ctx context.Context, ids []int64, text string) (found []Dash
 				failed[category] = true
 				continue
 			}
-			answered[category] = true
 			list := slices.DeleteFunc(got[category], func(id int64) bool { return seen[id] })
 			slices.Sort(list)
 			most := findPlaces
@@ -661,11 +660,22 @@ func (d *deps) find(ctx context.Context, ids []int64, text string) (found []Dash
 				}
 			}
 			systems := d.lookUp(ctx, c.ID, in)
+			whole := true
 			for _, id := range list {
 				if n := security.Sanitize(names[id].Name); n != "" {
 					seen[id] = true
 					found = append(found, DashboardPlace{ID: id, Name: n, System: security.Sanitize(systems[names[id].SystemID].Name), Kind: targetKinds[category]})
+				} else {
+					whole = false
 				}
+			}
+			switch {
+			case whole:
+				answered[category] = true
+			case category == "structure":
+				more = true
+			default: // the next character may get the names
+				failed[category] = true
 			}
 		}
 	}
