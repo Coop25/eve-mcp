@@ -394,6 +394,16 @@ func TestDashboard_FindBelt(t *testing.T) {
 			t.Errorf("%s: %+v %v", text, got, err)
 		}
 	}
+	// What is offered can be chosen, though no name of it is stored.
+	if names, err := c.st.Names(ctx, []int64{jitaID}); err != nil || len(names) != 0 {
+		t.Fatalf("%+v %v", names, err)
+	}
+	c.f.calls = nil
+	got, err := c.deps().route(ctx, Route{Characters: []int64{1}, Place: jitaID})
+	must(t, err)
+	if w := c.writes(); len(got) != 1 || got[0].State != store.ActionDone || got[0].To != "Jita" || len(w) != 1 || !strings.Contains(w[0], "destination_id=30000142") {
+		t.Errorf("%+v %v", got, w)
+	}
 }
 
 func TestDashboard_FindAsTheNext(t *testing.T) {

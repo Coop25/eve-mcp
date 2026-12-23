@@ -577,8 +577,9 @@ func (d *deps) explain(err error) string {
 // was asked for: EVE has routes only to systems, stations and structures.
 func (d *deps) whereTo(ctx context.Context, c store.Character, r Route) (to actions.Target, near string, err error) {
 	if r.Place != 0 {
-		// Every place the page offers has a stored name. EVE is not asked, or
-		// made-up IDs would lead to questions that nothing counts (SEC-99).
+		// Every place the page offers has a stored name, or is a system of the
+		// reference data. EVE is not asked, or made-up IDs would lead to
+		// questions that nothing counts (SEC-99).
 		names, err := d.st.Names(ctx, []int64{r.Place})
 		if err != nil {
 			return to, "", err
@@ -586,6 +587,13 @@ func (d *deps) whereTo(ctx context.Context, c store.Character, r Route) (to acti
 		n := names[r.Place]
 		if kind := targetKinds[n.Category]; kind != "" && n.Name != "" {
 			return actions.Target{ID: r.Place, Name: security.Sanitize(n.Name), Type: kind}, "", nil
+		}
+		systems, err := d.ref.Systems(ctx, []int64{r.Place})
+		if err != nil {
+			return to, "", err
+		}
+		if s := systems[r.Place]; s.Name != "" {
+			return actions.Target{ID: r.Place, Name: security.Sanitize(s.Name), Type: actions.System}, "", nil
 		}
 		return to, "", userError("that place is not known here; try its exact name instead")
 	}
