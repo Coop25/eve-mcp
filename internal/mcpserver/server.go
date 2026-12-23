@@ -96,6 +96,7 @@ type RefData interface {
 	Blueprints(ctx context.Context, ids []int32) (map[int32]store.RefBlueprint, error)
 	Schematics(ctx context.Context) (map[int32]store.RefSchematic, error)
 	SystemByName(ctx context.Context, name string) (store.RefSystem, bool, error)
+	PlanetByName(ctx context.Context, text string) (system store.RefSystem, name string, ok bool, err error)
 	Systems(ctx context.Context, ids []int64) (map[int64]store.RefSystem, error)
 	PlanetNames(ctx context.Context, ids []int64) (map[int64]string, error)
 	MoonNames(ctx context.Context, ids []int64) (map[int64]string, error)

@@ -3,10 +3,10 @@
 {{if not .Characters}}<p class="empty">No characters yet. <a href="/">Add one on the Overview page</a>; its data is then fetched by itself.</p>
 {{else}}
 <p class="sub">{{if .AsOf.IsZero}}Nothing has been fetched yet.{{else}}Oldest data here from {{ago .AsOf}}.{{end}} Amounts are in ISK.</p>
-{{with .Results}}<section class="results" role="status">
+{{with .Told.Results}}<section class="results" role="status">
 <h2>Route</h2>
 <ul>
-{{range .}}<li>{{if eq .State "done"}}{{template "mark" "good"}}<p><strong>{{.Character}}</strong> Sent: {{.To}}. It shows in the game if the character is logged in.</p>
+{{range .}}<li>{{if eq .State "done"}}{{template "mark" "good"}}<p><strong>{{.Character}}</strong> Sent: {{.To}}.{{with .For}} EVE has no routes to {{.}} itself, so this one leads to its solar system.{{end}} It shows in the game if the character is logged in.</p>
 {{else if eq .State "unknown"}}{{template "mark" "warn"}}<p><strong>{{.Character}}</strong> {{.Problem}}</p>
 {{else}}{{template "mark" "bad"}}<p><strong>{{.Character}}</strong> {{.Problem}}</p>{{end}}</li>
 {{end}}</ul>
@@ -60,9 +60,17 @@
 <fieldset><legend class="unseen">Who</legend>
 {{range .Senders}}<div><label><input type="checkbox" name="character" value="{{.ID}}"{{if .Ticked}} checked{{end}}{{if .Blocked}} disabled{{end}}>{{.Name}}</label>{{if .Blocked}} <span class="hint">{{.Blocked}} <a href="/characters/{{.ID}}/options">Options<span class="unseen"> of {{.Name}}</span></a></span>{{end}}</div>
 {{end}}</fieldset>
-{{if .CanSend}}<div class="inline"><label>Solar system, station or structure, by its exact name <input name="destination" maxlength="100" autocomplete="off"></label>
-<button class="main" name="do" value="set">Set destination</button><button name="do" value="add">Add waypoint</button></div>
-<p class="hint">“Set destination” replaces the route there is, “Add waypoint” goes to its end. The character has to be logged in to the game. The buttons at the items below send whoever is ticked here.</p>
+{{if .CanSend}}<div class="where">
+<div class="inline"><label>Solar system, planet, moon, station or structure <input name="destination" value="{{.Told.Typed}}" maxlength="100" autocomplete="off"></label></div>
+{{with .Told.Sought}}{{if $.Told.Found}}<label>Places with “{{.}}” in their name{{if $.Told.More}} (not all; write more of the name for fewer){{end}}
+<select name="found"><option value="">Choose one</option>{{range $.Told.Found}}<option value="{{.ID}}">{{.Name}} · {{.Kind}}</option>{{end}}</select></label>
+{{else}}<p class="hint">No place with “{{.}}” in its name was found.{{if $.Told.More}} EVE did not answer everything; try again in a minute.{{end}}</p>{{end}}{{end}}
+{{if .Places}}<label>Or a place where {{if .View.Character}}this character has{{else}}your characters have{{end}} items
+<select name="stored"><option value="">None chosen</option>{{range .Places}}<option value="{{.ID}}">{{.Name}}{{with .System}} · {{.}}{{end}} · {{iskText .Value}}</option>{{end}}</select></label>{{end}}
+</div>
+<div class="decide">
+<button class="main" name="do" value="set">Set destination</button><button name="do" value="add">Add waypoint</button><button name="do" value="find">Find places</button></div>
+<p class="hint">“Set destination” replaces the route there is, “Add waypoint” goes to its end. “Find places” lists what has the text in its name, such as the stations of a system, and sends nobody. The character has to be logged in to the game. The buttons at the items below send whoever is ticked here.</p>
 {{else}}<p class="hint">Turn on “Waypoints and windows” in a character's options to send it somewhere from here.</p>{{end}}
 </form>
 </section>{{end}}

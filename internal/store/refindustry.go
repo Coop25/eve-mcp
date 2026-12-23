@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -206,6 +208,40 @@ func (s *Ref) MoonNames(ctx context.Context, ids []int64) (map[int64]string, err
 			return err
 		})
 	return out, err
+}
+
+var planetName = regexp.MustCompile(`(?i)^(.+?)\s+([ivxl]+|\d{1,2})(?:\s+-\s+(moon|asteroid belt)\s+(\d{1,3}))?$`)
+
+// PlanetByName finds the solar system of a planet, or of a moon or belt at one,
+// by a name such as "Jita IV" or "jita 4 - moon 4". name is how the game writes
+// it. Belts are not in the reference data, so only their planet is checked.
+func (s *Ref) PlanetByName(ctx context.Context, text string) (system RefSystem, name string, ok bool, err error) {
+	m := planetName.FindStringSubmatch(strings.TrimSpace(text))
+	if m == nil {
+		return system, "", false, nil
+	}
+	if system, ok, err = s.SystemByName(ctx, m[1]); err != nil || !ok {
+		return system, "", false, err
+	}
+	number, _ := strconv.Atoi(m[2])
+	for n := 1; number == 0 && n < 90; n++ {
+		if strings.EqualFold(roman(n), m[2]) {
+			number = n
+		}
+	}
+	query, args := "SELECT count(*) FROM ref_planets WHERE system_id = ? AND number = ?", []any{system.ID, number}
+	name = system.Name + " " + roman(number)
+	switch strings.ToLower(m[3]) {
+	case "moon":
+		query = "SELECT count(*) FROM ref_moons m JOIN ref_planets p ON p.id = m.planet_id WHERE p.system_id = ? AND p.number = ? AND m.number = ?"
+		args = append(args, m[4])
+		name += " - Moon " + m[4]
+	case "asteroid belt":
+		name += " - Asteroid Belt " + m[4]
+	}
+	var n int
+	err = s.db.QueryRowContext(ctx, query, args...).Scan(&n)
+	return system, name, err == nil && n > 0, err
 }
 
 func roman(n int) (s string) {

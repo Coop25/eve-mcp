@@ -1,6 +1,7 @@
 package web
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,6 +24,7 @@ import (
 // Dashboards is *mcpserver.Dashboards, see there.
 type Dashboards interface {
 	Show(ctx context.Context, sp *accounts.Space, q mcpserver.DashboardQuery) (mcpserver.Dashboard, error)
+	Find(ctx context.Context, sp *accounts.Space, chars []int64, text string) (found []mcpserver.DashboardPlace, more bool, err error)
 	SetRoute(ctx context.Context, sp *accounts.Space, r mcpserver.Route) ([]mcpserver.RouteResult, error)
 }
 
@@ -33,7 +36,7 @@ const (
 	told = time.Minute
 )
 
-// routesTold keeps what came of a route for the page that follows, by session.
+// routesTold keeps what came of the form for the page that follows, by session.
 type routesTold struct {
 	mu sync.Mutex
 	of map[string]routeTold
@@ -41,10 +44,16 @@ type routesTold struct {
 
 type routeTold struct {
 	at      time.Time
-	results []mcpserver.RouteResult
+	Results []mcpserver.RouteResult
+	Typed   string  // to correct
+	ticked  []int64 // nil when there was no form
+	// Sought is what was looked for, and Found what has it in its name.
+	Sought string
+	Found  []mcpserver.DashboardPlace
+	More   bool
 }
 
-func (t *routesTold) put(session string, now time.Time, l []mcpserver.RouteResult) {
+func (t *routesTold) put(session string, now time.Time, l routeTold) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.of == nil {
@@ -55,18 +64,19 @@ func (t *routesTold) put(session string, now time.Time, l []mcpserver.RouteResul
 			delete(t.of, s)
 		}
 	}
-	t.of[session] = routeTold{now, l}
+	l.at = now
+	t.of[session] = l
 }
 
-func (t *routesTold) take(session string, now time.Time) []mcpserver.RouteResult {
+func (t *routesTold) take(session string, now time.Time) routeTold {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	r := t.of[session]
 	delete(t.of, session)
 	if now.Sub(r.at) > told {
-		return nil
+		return routeTold{}
 	}
-	return r.results
+	return r
 }
 
 // boardView is what of the dashboard is looked at, as in its address.
@@ -141,7 +151,7 @@ type dashboardData struct {
 	Begins    bool // a month is marked as Partial
 	Senders   []boardSender
 	CanSend   bool
-	Results   []mcpserver.RouteResult
+	Told      routeTold
 }
 
 func (s *userPages) dashboard(w http.ResponseWriter, r *http.Request, sp *accounts.Space) {
@@ -161,7 +171,13 @@ func (s *userPages) dashboard(w http.ResponseWriter, r *http.Request, sp *accoun
 		s.fail(w, "show the dashboard", err)
 		return
 	}
-	d := dashboardData{Dashboard: b, View: v, Local: s.local, Clear: boardView{Character: v.Character, Month: v.Month}.path(), Results: s.told.take(sessionOf(r), s.now())}
+	d := dashboardData{Dashboard: b, View: v, Local: s.local, Clear: boardView{Character: v.Character, Month: v.Month}.path(), Told: s.told.take(sessionOf(r), s.now())}
+	ticked := func(id int64) bool {
+		if d.Told.ticked != nil {
+			return slices.Contains(d.Told.ticked, id)
+		}
+		return v.Character == 0 || v.Character == id
+	}
 	pick := func(id int64, name string) {
 		d.Picks = append(d.Picks, boardLink{boardView{id, v.Month, v.Search}.path(), name, id == v.Character})
 	}
@@ -170,7 +186,7 @@ func (s *userPages) dashboard(w http.ResponseWriter, r *http.Request, sp *accoun
 		pick(c.ID, c.Name)
 		can := c.Blocked == ""
 		d.CanSend = d.CanSend || can && !s.local
-		d.Senders = append(d.Senders, boardSender{c, can && (v.Character == 0 || v.Character == c.ID)})
+		d.Senders = append(d.Senders, boardSender{c, can && ticked(c.ID)})
 	}
 	for _, m := range b.Months {
 		d.Top = max(d.Top, m.Income, m.Spending)
@@ -206,14 +222,27 @@ func (s *userPages) setRoute(w http.ResponseWriter, r *http.Request, sp *account
 		http.NotFound(w, r)
 		return
 	}
-	to := mcpserver.Route{Destination: strings.TrimSpace(f.Get("destination")), Add: f.Get("do") == "add"}
-	if p := f.Get("place"); p != "" {
+	to := mcpserver.Route{Characters: []int64{}, Destination: strings.TrimSpace(f.Get("destination")), Add: f.Get("do") == "add"}
+	place, ways := f.Get("place"), 0
+	if to.Destination != "" {
+		ways++
+	}
+	for _, list := range []string{"found", "stored"} {
+		if f.Get(list) != "" {
+			ways++
+		}
+	}
+	atItem := place != "" // the button of an item says all
+	if !atItem {
+		place = cmp.Or(f.Get("found"), f.Get("stored"))
+	}
+	if p := place; p != "" {
 		id, err := strconv.ParseInt(p, 10, 64)
 		if err != nil || id <= 0 {
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
-		to.Place, to.Add = id, false
+		to.Place, to.Add = id, to.Add && !atItem
 	}
 	for _, c := range f["character"] {
 		id, err := strconv.ParseInt(c, 10, 64)
@@ -223,16 +252,44 @@ func (s *userPages) setRoute(w http.ResponseWriter, r *http.Request, sp *account
 		}
 		to.Characters = append(to.Characters, id)
 	}
-	switch {
-	case len(to.Characters) == 0:
-		s.back(w, r, v.path(), "route_nobody")
-		return
-	case to.Place == 0 && to.Destination == "":
-		s.back(w, r, v.path(), "route_nowhere")
-		return
+	form := routeTold{Typed: to.Destination, ticked: to.Characters}
+	again := func(note string) {
+		s.told.put(sessionOf(r), s.now(), form)
+		s.back(w, r, v.path()+"#send", note)
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), actionTimeout)
 	defer cancel()
+	find := func() bool {
+		var err error
+		form.Sought = to.Destination
+		if form.Found, form.More, err = s.boards.Find(ctx, sp, to.Characters, to.Destination); err != nil {
+			s.fail(w, "find places", err)
+			return false
+		}
+		if len(form.Found) > 0 {
+			form.Typed = "" // one is to be chosen instead
+		}
+		return true
+	}
+	switch {
+	case f.Get("do") == "find" && !atItem:
+		if len([]rune(to.Destination)) < 3 {
+			again("find_short")
+		} else if find() {
+			s.told.put(sessionOf(r), s.now(), form)
+			http.Redirect(w, r, v.path()+"#send", http.StatusSeeOther)
+		}
+		return
+	case len(to.Characters) == 0:
+		again("route_nobody")
+		return
+	case !atItem && ways > 1:
+		again("route_which")
+		return
+	case to.Place == 0 && to.Destination == "":
+		again("route_nowhere")
+		return
+	}
 	c := callerOf(r)
 	if err := s.record.Record(ctx, security.AuditEntry{At: s.now(), UserID: who(r).ID, Listener: s.listener(), SourceIP: c.ip, Country: c.country,
 		Tool: "(route_set)", Outcome: "requested"}); err != nil {
@@ -248,7 +305,21 @@ func (s *userPages) setRoute(w http.ResponseWriter, r *http.Request, sp *account
 		s.fail(w, "set a route", err)
 		return
 	}
-	s.told.put(sessionOf(r), s.now(), l)
+	form.Results, form.Typed = l, ""
+	sent := slices.ContainsFunc(l, func(o mcpserver.RouteResult) bool { return o.State != "" })
+	if !sent && slices.ContainsFunc(l, func(o mcpserver.RouteResult) bool { return o.NoSuchPlace }) {
+		form.Typed = to.Destination
+		if !find() {
+			return
+		}
+		if len(form.Found) > 0 {
+			form.Results = nil
+			again("route_choose")
+			return
+		}
+		form.Sought = "" // the results say it
+	}
+	s.told.put(sessionOf(r), s.now(), form)
 	http.Redirect(w, r, v.path(), http.StatusSeeOther)
 }
 

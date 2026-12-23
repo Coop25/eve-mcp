@@ -2,6 +2,8 @@ package mcpserver
 
 import (
 	"errors"
+	"fmt"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -191,6 +193,97 @@ func TestRoute_ByPlace(t *testing.T) {
 		if err != nil || got[0].Problem == "" || got[0].State != "" || len(c.writes()) != 0 {
 			t.Errorf("%d: %+v %v", id, got, err)
 		}
+	}
+}
+
+func TestRoute_Planet(t *testing.T) {
+	c := travellers(t)
+	must(t, c.ref.ReplaceRef(ctx, "p", store.RefData{Systems: []store.RefSystem{{ID: jitaID, Name: "Jita"}, {ID: 5, Name: "New Eden"}, {ID: 6, Name: "New Eden I"}},
+		Planets: []store.RefPlanet{{ID: 40, SystemID: jitaID, Number: 4}, {ID: 41, SystemID: 5, Number: 1}}, Moons: []store.RefMoon{{ID: 50, PlanetID: 40, Number: 4}}}))
+	for typed, near := range map[string]string{"jita iv": "Jita IV", "Jita 4": "Jita IV", " JITA IV - moon 4 ": "Jita IV - Moon 4", "Jita IV - Asteroid Belt 1": "Jita IV - Asteroid Belt 1"} {
+		c.f.calls = nil
+		got, err := c.deps().route(ctx, Route{Characters: []int64{1, 2}, Destination: typed})
+		must(t, err)
+		if got[0] != (RouteResult{Character: "Zed", To: "Jita", State: store.ActionDone, For: near}) || got[1].For != near || len(c.writes()) != 2 || !strings.Contains(c.writes()[0], "destination_id=30000142") {
+			t.Errorf("%s: %+v %v", typed, got, c.writes())
+		}
+	}
+	for _, typed := range []string{"Jita IX", "Jita IV - Moon 5", "Nowhere IV", "New Eden I"} { // the last is a system, which this EVE does not know
+		c.f.calls = nil
+		got, err := c.deps().route(ctx, Route{Characters: []int64{1}, Destination: typed})
+		if err != nil || !got[0].NoSuchPlace || len(c.writes()) != 0 {
+			t.Errorf("%s: %+v %v %v", typed, got, c.writes(), err)
+		}
+	}
+}
+
+func TestDashboard_Find(t *testing.T) {
+	c := travellers(t)
+	many := []string{}
+	for i := range 150 {
+		id := 70000 + i
+		many = append(many, fmt.Sprint(id))
+		c.f.names[int64(id)] = store.Name{Name: fmt.Sprintf("Many %03d", i), Category: "station"}
+	}
+	c.f.names[jitaID], c.f.names[stationID] = store.Name{Name: "Jita", Category: "solar_system"}, store.Name{Name: "Jita IV\u202e - Moon 4", Category: "station"}
+	c.f.answer = func(_, path string, _ any) (string, error) {
+		u, err := url.Parse(path)
+		must(t, err)
+		q := u.Query()
+		switch who := strings.Split(u.Path, "/")[2]; {
+		case q.Get("strict") != "false":
+			t.Error("not a part of a name:", path)
+		case q.Get("search") == "many" && q.Get("categories") == "station":
+			return `{"station":[` + strings.Join(many, ",") + `]}`, nil
+		case q.Get("search") != "jita & co":
+		case q.Get("categories") == "solar_system":
+			return `{"solar_system":[30000142]}`, nil
+		case q.Get("categories") == "station":
+			return `{"station":[60003760]}`, nil
+		case who == "2":
+			return `{"structure":[1000000000001,1000000000002]}`, nil // Abe sees one more
+		default:
+			return `{"structure":[1000000000001]}`, nil
+		}
+		return `{}`, nil
+	}
+	got, more, err := c.deps().find(ctx, []int64{1, 2}, " jita & co ")
+	must(t, err)
+	var ids []int64
+	for _, p := range got {
+		ids = append(ids, p.ID)
+	}
+	if more || !slices.Equal(ids, []int64{jitaID, stationID, citadel, hiddenOne}) || got[1].Name != "Jita IV - Moon 4" || got[0].Kind != "solar system" {
+		t.Errorf("%v %+v", more, got)
+	}
+	if got, more, err = c.deps().find(ctx, nil, "many"); err != nil || !more || len(got) != 100 {
+		t.Errorf("%d %v %v", len(got), more, err)
+	}
+	c.f.calls = nil
+	if got, _, err = c.deps().find(ctx, nil, "ji"); err != nil || len(got) != 0 || len(c.f.calls) != 0 {
+		t.Errorf("too short: %+v %v", got, err)
+	}
+	if got, _, err = c.deps().find(ctx, []int64{77}, "jita & co"); err != nil || len(got) != 0 || len(c.f.calls) != 0 {
+		t.Errorf("not theirs: %+v %v", got, err)
+	}
+	c.f.answer = nil // EVE does not answer
+	if got, more, err = c.deps().find(ctx, nil, "jita & co"); err != nil || !more || len(got) != 0 {
+		t.Errorf("no answer: %+v %v %v", got, more, err)
+	}
+}
+
+func TestDashboard_Places(t *testing.T) {
+	c := two(t)
+	b := c.board(DashboardQuery{Search: "raven"}) // the search is for items only
+	var names []string
+	for _, p := range b.Places {
+		names = append(names, p.Name)
+	}
+	if !slices.Equal(names, []string{"Jita (in space)", "Jita IV - Moon 4", "Tranquility Trading"}) || b.Places[2].ID != citadel || b.Places[2].Value < 2e8 || b.Places[2].System != "Perimeter" {
+		t.Errorf("%+v", b.Places)
+	}
+	if b = c.board(DashboardQuery{Character: 2}); len(b.Places) != 1 {
+		t.Errorf("Abe's: %+v", b.Places)
 	}
 }
 

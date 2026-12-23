@@ -196,6 +196,7 @@ table + .hint { margin-top: .5rem; }
 .send fieldset input { margin: 0; }
 .send .inline { max-width: 52rem; }
 .send > .hint { margin-top: .5rem; }
+.where { display: grid; gap: .6rem; max-width: 40rem; margin: .2rem 0 .75rem; }
 .items { margin-top: .75rem; }
 .items td:nth-child(2) { white-space: nowrap; font-variant-numeric: tabular-nums; }
 

@@ -47,7 +47,10 @@ var notes = map[string]string{
 	"action_blocked":  "Not approved. See below why.",
 
 	"route_nobody":  "Nothing was sent: tick at least one character.",
-	"route_nowhere": "Nothing was sent: write where to go.",
+	"route_nowhere": "Nothing was sent: write or choose where to go.",
+	"route_which":   "Nothing was sent: more than one place was given. Clear all but one.",
+	"route_choose":  "Nothing was sent yet: no place is called exactly that. Choose one of those that have it in their name.",
+	"find_short":    "Write at least three letters of the name to find places.",
 
 	"disconnected": "Disconnected. That program has to log in again.",
 
@@ -201,9 +204,10 @@ func (s *view) sensitiveBy(w http.ResponseWriter, r *http.Request, u accounts.Us
 
 func funcs(now func() time.Time) template.FuncMap {
 	return template.FuncMap{
-		"commas": commas,
-		"isk":    iskTag,
-		"at":     func(t time.Time) template.HTML { return timeTag(t, utc(t), "data-local") },
+		"commas":  commas,
+		"isk":     iskTag,
+		"iskText": isk,
+		"at":      func(t time.Time) template.HTML { return timeTag(t, utc(t), "data-local") },
 		"ago": func(t time.Time) template.HTML {
 			text := "just now"
 			if d := duration(now().Sub(t)); d != "" {

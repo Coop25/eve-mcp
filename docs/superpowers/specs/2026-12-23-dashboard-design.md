@@ -34,6 +34,11 @@ setup.
    second place, or a new API between the two would have to be secured.
 3. *A separate program over MCP.* A third login and deployment for the same data.
 
+**Added on request the same day.** The destination may also be a planet, moon or belt, which leads
+to its system since EVE takes only systems, stations and structures; places can be found by a part of
+their name; and the places where the shown characters have items can be chosen from a list. A name
+that is not exact sends nobody and offers what fits.
+
 **Calls made while writing this up**
 - The page reads what is stored, which the sync renews every 15 to 60 minutes, so it does
   not wait for EVE. It says how old the data is.

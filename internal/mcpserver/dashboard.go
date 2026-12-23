@@ -4,7 +4,9 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -96,6 +98,7 @@ type Dashboard struct {
 	Items               []DashboardItem  // the most valuable first
 	ItemsFound          int
 	ItemsValue          float64
+	Places              []DashboardPlace // where those chosen have items, by name
 	Notes               []string
 	AsOf                time.Time // of the oldest data; zero when there is none
 }
@@ -129,6 +132,13 @@ type DashboardItem struct {
 	Value                                 float64
 	Copy                                  bool  // of a blueprint
 	Place                                 int64 // to send somebody to, or 0
+}
+
+// DashboardPlace is somewhere to send characters.
+type DashboardPlace struct {
+	ID                 int64
+	Name, System, Kind string  // Kind in words, such as solar system
+	Value              float64 // of what is there
 }
 
 func (d *deps) dashboard(ctx context.Context, q DashboardQuery) (Dashboard, error) {
@@ -342,6 +352,23 @@ func (d *deps) dashboardItems(ctx context.Context, out *Dashboard, owners []stor
 			groups[id] = security.Sanitize(t.GroupName)
 		}
 	}
+	places := map[int64]*DashboardPlace{}
+	for _, s := range all {
+		kind := targetKinds[s.place.Kind]
+		if kind == "" {
+			continue
+		}
+		if places[s.at] == nil {
+			places[s.at] = &DashboardPlace{ID: s.at, Name: s.place.Name, System: s.place.System, Kind: kind}
+		}
+		places[s.at].Value += s.value
+	}
+	for _, p := range places {
+		p.Value = isk(p.Value)
+		out.Places = append(out.Places, *p)
+	}
+	slices.SortFunc(out.Places, func(a, b DashboardPlace) int { return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.ID, b.ID)) })
+
 	found := map[stack]*DashboardItem{}
 	for _, s := range all {
 		if !contains(s.item, search) && !contains(groups[s.typeID], search) && !s.place.matches(search) && !contains(s.in, search) {
@@ -381,7 +408,7 @@ var targetKinds = map[string]string{"station": actions.Station, "structure": act
 type Route struct {
 	Characters  []int64
 	Place       int64  // of an item; goes before Destination
-	Destination string // exact name of a solar system, station or structure
+	Destination string // exact name of a solar system, planet, moon, station or structure
 	Add         bool   // after the waypoints there are, instead of replacing them
 }
 
@@ -390,6 +417,8 @@ type RouteResult struct {
 	Character, To string
 	State         string // done, failed or unknown, as in store; "" when nothing was tried
 	Problem       string
+	For           string // what was asked for, when the route can only lead to its system, To
+	NoSuchPlace   bool   // nothing was sent, since the name was not found
 }
 
 func (d *deps) route(ctx context.Context, r Route) ([]RouteResult, error) {
@@ -408,20 +437,22 @@ func (d *deps) route(ctx context.Context, r Route) ([]RouteResult, error) {
 	kind := (&actions.Waypoint{}).Kind()
 	var wg sync.WaitGroup
 	var to actions.Target
+	var planet string
 	for i, c := range chars {
 		out[i] = RouteResult{Character: security.Sanitize(c.Name), Problem: actions.Blocked(c, kind)}
 		if out[i].Problem != "" {
 			continue
 		}
 		if to.ID == 0 { // not every character may see every structure
-			t, err := d.whereTo(ctx, c, r)
+			t, near, err := d.whereTo(ctx, c, r)
 			if err != nil {
-				out[i].Problem = d.explain(err)
+				out[i].Problem, out[i].NoSuchPlace = d.explain(err), r.Place == 0 && errors.As(err, new(userError))
 				continue
 			}
-			to = t
+			to, planet = t, near
 		}
 		where := to
+		out[i].For = planet
 		wg.Go(func() {
 			did, err := d.do(ctx, c, &actions.Waypoint{To: where, ClearOthers: !r.Add})
 			out[i].To, out[i].State, out[i].Problem = where.Name, did.State, did.Result
@@ -448,13 +479,105 @@ func (d *deps) explain(err error) string {
 	return "Something went wrong on this server; nothing was sent."
 }
 
-func (d *deps) whereTo(ctx context.Context, c store.Character, r Route) (actions.Target, error) {
-	if r.Place == 0 {
-		return d.destination(ctx, c, r.Destination)
+// whereTo finds the place. near is the name of a planet or moon in it, when that
+// was asked for: EVE has routes only to systems, stations and structures.
+func (d *deps) whereTo(ctx context.Context, c store.Character, r Route) (to actions.Target, near string, err error) {
+	if r.Place != 0 {
+		n := d.lookUp(ctx, c.ID, []int64{r.Place})[r.Place]
+		if kind := targetKinds[n.Category]; kind != "" && n.Name != "" {
+			return actions.Target{ID: r.Place, Name: security.Sanitize(n.Name), Type: kind}, "", nil
+		}
+		return to, "", userError("this character can't find that place; try its exact name instead")
 	}
-	n := d.lookUp(ctx, c.ID, []int64{r.Place})[r.Place]
-	if kind := targetKinds[n.Category]; kind != "" && n.Name != "" {
-		return actions.Target{ID: r.Place, Name: security.Sanitize(n.Name), Type: kind}, nil
+	name, err := actions.OneLine("a name", r.Destination, 100)
+	if err != nil {
+		return to, "", problem(err)
 	}
-	return actions.Target{}, userError("this character can't find that place; try its exact name instead")
+	if _, is, err := d.ref.SystemByName(ctx, name); err != nil {
+		return to, "", err
+	} else if !is {
+		system, planet, ok, err := d.ref.PlanetByName(ctx, name)
+		if err != nil {
+			return to, "", err
+		}
+		if ok {
+			return actions.Target{ID: system.ID, Name: security.Sanitize(system.Name), Type: actions.System}, security.Sanitize(planet), nil
+		}
+	}
+	to, err = d.destination(ctx, c, name)
+	return to, "", err
+}
+
+// Find lists places with a text in their name, as these characters can see
+// them, or any one of the user's when there are none. more says that not all
+// are listed.
+func (x *Dashboards) Find(ctx context.Context, sp *accounts.Space, chars []int64, text string) (found []DashboardPlace, more bool, err error) {
+	d, ctx, leave, err := x.enter(ctx, sp)
+	if err != nil {
+		return nil, false, err
+	}
+	defer leave()
+	return d.find(ctx, chars, text)
+}
+
+const (
+	minFind = 3 // letters; EVE wants as many
+	// findPlaces and findStructures are how many to list; the name of each
+	// structure is a question of its own.
+	findPlaces     = 100
+	findStructures = 20
+)
+
+func (d *deps) find(ctx context.Context, ids []int64, text string) (found []DashboardPlace, more bool, err error) {
+	text, err = actions.OneLine("a name", text, 100)
+	if err != nil || len([]rune(text)) < minFind {
+		return nil, false, nil
+	}
+	all, err := d.st.ListCharacters(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	var chars []store.Character
+	for _, c := range all {
+		if c.TokenStatus != store.TokenRevoked && (len(ids) == 0 && len(chars) == 0 || slices.Contains(ids, c.ID)) {
+			chars = append(chars, c)
+		}
+	}
+	seen := map[int64]bool{}
+	for i, c := range chars {
+		for _, category := range []string{"solar_system", "station", "structure"} {
+			if i > 0 && category != "structure" {
+				continue // the same for everybody
+			}
+			var got map[string][]int64
+			path := fmt.Sprintf("/characters/%d/search?categories=%s&strict=false&search=%s", c.ID, category, url.QueryEscape(text))
+			if err := d.read(ctx, c, "", scopeSearch, path, "nothing found", &got); err != nil {
+				if !errors.As(err, new(userError)) {
+					return nil, false, err
+				}
+				more = true
+				continue
+			}
+			list := slices.DeleteFunc(got[category], func(id int64) bool { return seen[id] })
+			slices.Sort(list)
+			most := findPlaces
+			if category == "structure" {
+				most = findStructures
+			}
+			list, left := capped(list, most)
+			more = more || left > 0
+			names := d.lookUp(ctx, c.ID, list)
+			for _, id := range list {
+				if n := security.Sanitize(names[id].Name); n != "" {
+					seen[id] = true
+					found = append(found, DashboardPlace{ID: id, Name: n, Kind: targetKinds[category]})
+				}
+			}
+		}
+	}
+	order := []string{actions.System, actions.Station, actions.Structure}
+	slices.SortFunc(found, func(a, b DashboardPlace) int {
+		return cmp.Or(cmp.Compare(slices.Index(order, a.Kind), slices.Index(order, b.Kind)), cmp.Compare(a.Name, b.Name), cmp.Compare(a.ID, b.ID))
+	})
+	return found, more, nil
 }

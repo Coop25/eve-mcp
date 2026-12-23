@@ -27,7 +27,15 @@ func (boardESI) Names(_ context.Context, _ *accounts.Space, _ int64, ids []int64
 	return map[int64]store.Name{60003760: {ID: 60003760, Name: "Jita IV - Moon 4 <b>", Category: "station"}}, nil
 }
 
+// Call answers a search for places; the rest is noted.
 func (e boardESI) Call(ctx context.Context, sp *accounts.Space, id int64, r syncer.Call) (esi.Meta, error) {
+	if strings.Contains(r.Path, "strict=false") {
+		answer := `{}`
+		if strings.Contains(r.Path, "categories=station&") && strings.Contains(strings.ToLower(r.Path), "search=jita") {
+			answer = `{"station":[60003760]}`
+		}
+		return esi.Meta{}, json.Unmarshal([]byte(answer), r.Out)
+	}
 	return e.call(ctx, sp, id, r)
 }
 
@@ -146,6 +154,46 @@ func TestDashboard_Route(t *testing.T) {
 	r.Header.Set("Origin", "https://evil.example")
 	if w := f.do(r); w.Code != 403 {
 		t.Errorf("from another site: %d", w.Code)
+	}
+}
+
+func TestDashboard_ChooseAPlace(t *testing.T) {
+	f := setup(t)
+	f.as(f.A)
+	f.wealthy(f.A, 7, "Zed")
+	f.wealthy(f.A, 8, "Abe")
+	stored, found := `<select name="stored"><option value="">None chosen</option><option value="60003760">Jita IV - Moon 4 &lt;b&gt; · 15.1 billion</option>`, `<select name="found"><option value="">Choose one</option><option value="60003760">Jita IV - Moon 4 &lt;b&gt; · station</option>`
+	has(t, "at first", f.get("/dashboard").Body.String(), stored, `!name="found"`)
+
+	// Looking sends nobody, and keeps who was ticked.
+	code, to := f.send(url.Values{"character": {"8"}, "destination": {"Jita"}, "do": {"find"}, "stored": {""}})
+	if code != 303 || to != "/dashboard#send" || len(f.eve.all()) != 0 {
+		t.Errorf("%d %s %v", code, to, f.eve.all())
+	}
+	has(t, "found", f.get("/dashboard").Body.String(), found, `value="8" checked`, `!value="7" checked`)
+	// So does a name that is not exact.
+	if w := f.do(newRequest("POST", "/dashboard/route", url.Values{"character": {"7"}, "destination": {"jita iv - m"}, "do": {"set"}})); noteOf(w) != "route_choose" {
+		t.Errorf("not exact: %q", noteOf(w))
+	}
+	has(t, "not exact", f.get("/dashboard").Body.String(), found, "!Sent:")
+	f.send(url.Values{"character": {"7"}, "destination": {"Zzz"}, "do": {"find"}})
+	has(t, "nothing", f.get("/dashboard").Body.String(), "No place with “Zzz”", `name="destination" value="Zzz"`)
+	if strings.Contains(strings.Join(f.eve.all(), ""), "/ui/") {
+		t.Errorf("sent %v", f.eve.all())
+	}
+
+	for _, list := range []string{"found", "stored"} {
+		f.eve.sent = nil
+		f.send(url.Values{"character": {"7"}, list: {"60003760"}, "do": {"add"}})
+		if s := strings.Join(f.eve.all(), ""); !strings.Contains(s, "clear_other_waypoints=false&destination_id=60003760") {
+			t.Errorf("%s: %s", list, s)
+		}
+	}
+	f.eve.sent = nil
+	for note, form := range map[string]url.Values{"route_which": {"character": {"7"}, "destination": {"Jita"}, "stored": {"60003760"}, "do": {"set"}}, "find_short": {"destination": {"Ji"}, "do": {"find"}}} {
+		if w := f.do(newRequest("POST", "/dashboard/route", form)); noteOf(w) != note || len(f.eve.all()) != 0 {
+			t.Errorf("%s: %s %v", note, noteOf(w), f.eve.all())
+		}
 	}
 }
 
