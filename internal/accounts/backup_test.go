@@ -105,8 +105,9 @@ func entriesIn(t *testing.T, dir string) (out []string) {
 
 func TestBackup_RestoreRoundTrip(t *testing.T) {
 	f := accountstest.New(t)
-	f.Character(f.A, 7, "Zed")
-	f.Character(f.B, 8, "Abe")
+	f.Character(f.A, 7, "Zed Marlow")
+	f.Character(f.B, 8, "Abe Norrin")
+	must(t, f.Shared().AddAudit(ctx, store.AuditEntry{At: time.Unix(1, 0), UserID: f.A.ID, Tool: "list_characters", Outcome: "ok"}))
 	login := f.Login(f.A)
 	b := backup(t, f.Options)
 	names := []string{}
@@ -120,7 +121,8 @@ func TestBackup_RestoreRoundTrip(t *testing.T) {
 	if !slices.Equal(names, want) {
 		t.Errorf("in the backup: %v, want %v", names, want)
 	}
-	for _, x := range []string{"Zed", "Abe", "Anna", "1002", "SQLite format"} {
+	// Long texts only: a short one is in so many encrypted bytes by chance.
+	for _, x := range []string{"Zed Marlow", "Abe Norrin", "list_characters", "CREATE TABLE", "SQLite format"} {
 		if bytes.Contains(b, []byte(x)) {
 			t.Errorf("%q can be read in the backup", x)
 		}
@@ -145,7 +147,7 @@ func TestBackup_RestoreRoundTrip(t *testing.T) {
 	if !slices.Equal(userNames(t, f), []string{"Admin", "Anna", "Bert"}) {
 		t.Errorf("users: %v", userNames(t, f))
 	}
-	if got := namesOf(t, f, f.A); !slices.Equal(got, []string{"Zed"}) {
+	if got := namesOf(t, f, f.A); !slices.Equal(got, []string{"Zed Marlow"}) {
 		t.Errorf("Anna has %v", got)
 	}
 	if cut, err := f.Shared().CutOff(ctx); err != nil || !cut {
