@@ -76,6 +76,15 @@ func TestDashboard_All(t *testing.T) {
 	}
 }
 
+func TestDashboard_OldestData(t *testing.T) {
+	c := two(t)
+	old := t0.Add(-24 * time.Hour)
+	must(t, c.st.PutSyncState(ctx, store.SyncState{CharacterID: 2, Endpoint: "orders", LastOK: old}))
+	if b := c.board(DashboardQuery{}); !b.AsOf.Equal(old) {
+		t.Errorf("as of %v", b.AsOf)
+	}
+}
+
 func TestDashboard_OneCharacter(t *testing.T) {
 	c := two(t)
 	c.worthOn(1, t0.AddDate(0, 0, -30), 1e8)

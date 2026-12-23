@@ -226,8 +226,11 @@ func (d *deps) dashboard(ctx context.Context, q DashboardQuery) (Dashboard, erro
 			row.HasWallet = true
 			out.Wallet += row.Wallet
 		}
-		n, _, err := d.storedNetWorth(ctx, c)
+		n, at, err := d.storedNetWorth(ctx, c)
 		if err == nil {
+			if out.AsOf.IsZero() || at.Before(out.AsOf) {
+				out.AsOf = at
+			}
 			row.Worth, row.HasWorth = isk(n.Total), true
 			out.Worth += n.Total
 			worths++
