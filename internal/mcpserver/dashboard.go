@@ -38,8 +38,8 @@ type Dashboards struct {
 	log    *slog.Logger
 }
 
-func NewDashboards(ref RefData, e ESI, m Market, now func() time.Time, log *slog.Logger) *Dashboards {
-	return &Dashboards{ref: ref, esi: e, market: m, lim: newLimits(), now: now, log: log}
+func NewDashboards(ref RefData, e ESI, m Market, lim *Limits, now func() time.Time, log *slog.Logger) *Dashboards {
+	return &Dashboards{ref: ref, esi: e, market: m, lim: lim, now: now, log: log}
 }
 
 // enter waits for a turn on a user's data. ctx ends when the user is stopped.

@@ -140,7 +140,7 @@ func (f *fixture) build() {
 			f.synced <- fmt.Sprint(sp.UserID(), "/", id)
 			return nil
 		},
-		Call: f.eve.call, Dashboards: mcpserver.NewDashboards(f.ref, boardESI{&f.eve}, boardMarket{}, time.Now, f.log),
+		Call: f.eve.call, Dashboards: mcpserver.NewDashboards(f.ref, boardESI{&f.eve}, boardMarket{}, mcpserver.NewLimits(), time.Now, f.log),
 		Ref: f.ref, Version: "1.2.3", AlertsOn: true,
 		PanelHost: panelHost, PublicURL: origin, PublicMCPURL: "https://eve-mcp.example.com/mcp",
 	})

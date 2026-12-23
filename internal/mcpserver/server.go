@@ -132,6 +132,7 @@ type Security struct {
 	Audit    *security.Audit
 	Log      *slog.Logger
 	Now      func() time.Time
+	Limits   *Limits // nil for its own
 }
 
 type handler struct {
@@ -148,7 +149,10 @@ type spaceKey struct{}
 // whose it is and whether they are stopped, the call itself, whether they are
 // stopped or disconnected by now, audit log (SEC-16).
 func Handler(ref RefData, e ESI, m Market, sec Security) http.Handler {
-	lim := newLimits()
+	if sec.Limits == nil {
+		sec.Limits = newLimits()
+	}
+	lim := sec.Limits
 	return newHandler(func(sp *accounts.Space) []tool {
 		return (&deps{st: sp.Store, ref: ref, esi: boundESI{e, sp, lim, sec.Now}, market: m, now: sec.Now, log: sec.Log}).tools()
 	}, sec)
@@ -157,6 +161,9 @@ func Handler(ref RefData, e ESI, m Market, sec Security) http.Handler {
 func newHandler(tools func(*accounts.Space) []tool, sec Security) *handler {
 	if sec.Users == nil || sec.Bans == nil || sec.Resource.Header == "" {
 		panic("mcpserver: users, bans and the login address are not optional")
+	}
+	if sec.Limits == nil {
+		sec.Limits = newLimits()
 	}
 	// The server is built for the user of each request; a nil one is refused.
 	forUser := func(r *http.Request) *mcp.Server {
@@ -174,7 +181,7 @@ func newHandler(tools func(*accounts.Space) []tool, sec Security) *handler {
 		}
 		return buildServer(tools(sp), options)
 	}
-	return &handler{Security: sec, timeout: callTimeout, limits: newLimits(),
+	return &handler{Security: sec, timeout: callTimeout, limits: sec.Limits,
 		mcp: mcp.NewStreamableHTTPHandler(forUser, &mcp.StreamableHTTPOptions{
 			// No sessions: every request stands on its own credentials.
 			Stateless:    true,
