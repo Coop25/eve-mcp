@@ -435,21 +435,36 @@ func (d *deps) route(ctx context.Context, r Route) ([]RouteResult, error) {
 	}
 	out := make([]RouteResult, len(chars))
 	kind := (&actions.Waypoint{}).Kind()
-	var wg sync.WaitGroup
 	var to actions.Target
 	var planet string
-	for i, c := range chars {
+	unclear := false
+	for i, c := range chars { // all of them before anybody is sent
 		out[i] = RouteResult{Character: security.Sanitize(c.Name), Problem: actions.Blocked(c, kind)}
 		if out[i].Problem != "" {
 			continue
 		}
-		if to.ID == 0 { // not every character may see every structure
+		// Not every character may see every structure, and what one sees by a
+		// name can be another than what the next one sees.
+		if to.ID == 0 || r.Place == 0 && to.Type == actions.Structure {
 			t, near, err := d.whereTo(ctx, c, r)
 			if err != nil {
 				out[i].Problem, out[i].NoSuchPlace = d.explain(err), r.Place == 0 && errors.As(err, new(userError))
 				continue
 			}
-			to, planet = t, near
+			unclear = unclear || to.ID != 0 && to.ID != t.ID
+			if to.ID == 0 {
+				to, planet = t, near
+			}
+		}
+	}
+	var wg sync.WaitGroup
+	for i, c := range chars {
+		if actions.Blocked(c, kind) != "" || to.ID == 0 {
+			continue
+		}
+		if unclear {
+			out[i].Problem, out[i].NoSuchPlace = "Your characters see different structures called "+to.Name+", so it is not clear which is meant. Nothing was sent.", true
+			continue
 		}
 		where := to
 		out[i].For = planet
@@ -576,10 +591,17 @@ func (d *deps) find(ctx context.Context, ids []int64, text string) (found []Dash
 			list, left := capped(list, most)
 			more = more || left > 0
 			names := d.lookUp(ctx, c.ID, list)
+			var in []int64
+			for _, n := range names {
+				if n.SystemID > 0 {
+					in = append(in, n.SystemID)
+				}
+			}
+			systems := d.lookUp(ctx, c.ID, in)
 			for _, id := range list {
 				if n := security.Sanitize(names[id].Name); n != "" {
 					seen[id] = true
-					found = append(found, DashboardPlace{ID: id, Name: n, Kind: targetKinds[category]})
+					found = append(found, DashboardPlace{ID: id, Name: n, System: security.Sanitize(systems[names[id].SystemID].Name), Kind: targetKinds[category]})
 				}
 			}
 		}

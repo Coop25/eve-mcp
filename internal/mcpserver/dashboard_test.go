@@ -217,6 +217,39 @@ func TestRoute_Planet(t *testing.T) {
 	}
 }
 
+func TestRoute_StructuresOfOneName(t *testing.T) {
+	c := travellers(t)
+	c.f.names[citadel] = store.Name{Name: "Home", Category: "structure", SystemID: jitaID}
+	c.f.names[hiddenOne] = store.Name{Name: "Home", Category: "structure", SystemID: perimeter}
+	c.f.names[jitaID], c.f.names[perimeter] = store.Name{Name: "Jita"}, store.Name{Name: "Perimeter"}
+	abes := hiddenOne
+	c.f.answer = func(_, path string, _ any) (string, error) {
+		switch {
+		case strings.HasPrefix(path, "/characters/1/search?categories=structure"):
+			return `{"structure":[1000000000001]}`, nil
+		case strings.HasPrefix(path, "/characters/2/search?categories=structure") && abes != 0:
+			return fmt.Sprintf(`{"structure":[%d]}`, abes), nil
+		}
+		return `{}`, nil
+	}
+	r := Route{Characters: []int64{1, 2}, Destination: "Home"}
+	got, err := c.deps().route(ctx, r)
+	if err != nil || len(c.writes()) != 0 || !got[0].NoSuchPlace || !got[1].NoSuchPlace || got[0].State != "" {
+		t.Errorf("%+v %v %v", got, c.writes(), err)
+	}
+	found, _, err := c.deps().find(ctx, []int64{1, 2}, "Home")
+	if err != nil || len(found) != 2 || found[0].System == found[1].System || found[0].System == "" {
+		t.Errorf("not to be told apart: %+v %v", found, err)
+	}
+	// Whoever does not see it can still be sent to the one the other sees.
+	for _, abes = range []int{0, citadel} {
+		c.f.calls = nil
+		if got, err = c.deps().route(ctx, r); err != nil || got[0].State != store.ActionDone || got[1].State != store.ActionDone || got[1].Problem != "" || len(c.writes()) != 2 {
+			t.Errorf("%d: %+v %v", abes, got, err)
+		}
+	}
+}
+
 func TestDashboard_Find(t *testing.T) {
 	c := travellers(t)
 	many := []string{}

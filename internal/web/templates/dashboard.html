@@ -63,7 +63,7 @@
 {{if .CanSend}}<div class="where">
 <div class="inline"><label>Solar system, planet, moon, station or structure <input name="destination" value="{{.Told.Typed}}" maxlength="100" autocomplete="off"></label></div>
 {{with .Told.Sought}}{{if $.Told.Found}}<label>Places with “{{.}}” in their name{{if $.Told.More}} (not all; write more of the name for fewer){{end}}
-<select name="found"><option value="">Choose one</option>{{range $.Told.Found}}<option value="{{.ID}}">{{.Name}} · {{.Kind}}</option>{{end}}</select></label>
+<select name="found"><option value="">Choose one</option>{{range $.Told.Found}}<option value="{{.ID}}">{{.Name}}{{with .System}} · {{.}}{{end}} · {{.Kind}}</option>{{end}}</select></label>
 {{else}}<p class="hint">No place with “{{.}}” in its name was found.{{if $.Told.More}} EVE did not answer everything; try again in a minute.{{end}}</p>{{end}}{{end}}
 {{if .Places}}<label>Or a place where {{if .View.Character}}this character has{{else}}your characters have{{end}} items
 <select name="stored"><option value="">None chosen</option>{{range .Places}}<option value="{{.ID}}">{{.Name}}{{with .System}} · {{.}}{{end}} · {{iskText .Value}}</option>{{end}}</select></label>{{end}}
