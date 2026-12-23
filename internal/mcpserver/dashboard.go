@@ -604,10 +604,12 @@ func (d *deps) find(ctx context.Context, ids []int64, text string) (found []Dash
 		seen[system.ID] = true
 		found = append(found, DashboardPlace{ID: system.ID, Name: security.Sanitize(system.Name), Kind: actions.System})
 	}
-	for i, c := range chars {
+	answered := map[string]bool{} // systems and stations are the same for everybody
+	failed := map[string]bool{}
+	for _, c := range chars {
 		for _, category := range []string{"solar_system", "station", "structure"} {
-			if i > 0 && category != "structure" {
-				continue // the same for everybody
+			if answered[category] && category != "structure" {
+				continue
 			}
 			var got map[string][]int64
 			path := fmt.Sprintf("/characters/%d/search?categories=%s&strict=false&search=%s", c.ID, category, url.QueryEscape(text))
@@ -615,9 +617,13 @@ func (d *deps) find(ctx context.Context, ids []int64, text string) (found []Dash
 				if !errors.As(err, new(userError)) {
 					return nil, false, err
 				}
-				more = true
+				if category == "structure" {
+					more = true
+				}
+				failed[category] = true
 				continue
 			}
+			answered[category] = true
 			list := slices.DeleteFunc(got[category], func(id int64) bool { return seen[id] })
 			slices.Sort(list)
 			most := findPlaces
@@ -641,6 +647,9 @@ func (d *deps) find(ctx context.Context, ids []int64, text string) (found []Dash
 				}
 			}
 		}
+	}
+	for category := range failed {
+		more = more || !answered[category]
 	}
 	order := []string{actions.System, actions.Station, actions.Structure}
 	slices.SortFunc(found, func(a, b DashboardPlace) int {

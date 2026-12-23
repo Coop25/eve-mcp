@@ -361,6 +361,26 @@ func TestDashboard_FindBelt(t *testing.T) {
 	}
 }
 
+func TestDashboard_FindAsTheNext(t *testing.T) {
+	c := travellers(t)
+	c.f.names[jitaID] = store.Name{Name: "Jita", Category: "solar_system"}
+	c.f.answer = func(_, path string, _ any) (string, error) {
+		switch {
+		case strings.HasPrefix(path, "/characters/1/") && !strings.Contains(path, "structure"):
+			return "", &esi.StatusError{Status: 403}
+		case strings.Contains(path, "categories=solar_system"):
+			return `{"solar_system":[30000142]}`, nil
+		}
+		return `{}`, nil
+	}
+	if got, more, err := c.deps().find(ctx, []int64{1, 2}, "jita"); err != nil || more || len(got) != 1 {
+		t.Errorf("%+v %v %v", got, more, err)
+	}
+	if got, more, err := c.deps().find(ctx, []int64{1}, "jita"); err != nil || !more || len(got) != 0 {
+		t.Errorf("Zed alone: %+v %v %v", got, more, err)
+	}
+}
+
 func TestDashboard_Places(t *testing.T) {
 	c := two(t)
 	b := c.board(DashboardQuery{Search: "raven"}) // the search is for items only
