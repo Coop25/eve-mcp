@@ -53,6 +53,8 @@ type Deps struct {
 	// Call sends an approved action to EVE.
 	Call func(ctx context.Context, sp *accounts.Space, charID int64, r syncer.Call) (esi.Meta, error)
 
+	Dashboards Dashboards
+
 	// About the server, for the admin's pages only.
 	Ref      *store.Ref
 	Version  string
@@ -76,6 +78,8 @@ type userPages struct {
 	forget  func(userID string, charID int64)
 	syncNow func(ctx context.Context, sp *accounts.Space, charID int64) error
 	call    func(ctx context.Context, sp *accounts.Space, charID int64, r syncer.Call) (esi.Meta, error)
+	boards  Dashboards
+	told    routesTold
 	mcpURL  string
 	oauth   connector
 	// endpoints are the kinds of data to show; tests have their own.
@@ -109,12 +113,12 @@ func NewServer(d Deps) http.Handler { return newServer(d).handler() }
 func newServer(d Deps) *server {
 	v := &view{local: d.Local, now: d.Now, log: d.Log, alerts: d.Alerts, record: d.Audit,
 		pages: map[string]*template.Template{}}
-	for _, p := range []string{"overview", "options", "approvals", "connect", "activity", "people", "security", "server", "login", "consent", "message"} {
+	for _, p := range []string{"overview", "dashboard", "options", "approvals", "connect", "activity", "people", "security", "server", "login", "consent", "message"} {
 		v.pages[p] = template.Must(template.New("layout.html").Funcs(funcs(d.Now)).ParseFS(files, "templates/layout.html", "templates/shared.html", "templates/"+p+".html"))
 	}
 	o := &oauth.Server{Users: d.Users, Issuer: d.PublicURL, Resource: d.PublicMCPURL, Now: d.Now, Log: d.Log}
 	s := &server{view: v, Deps: d, sessions: newSessions(d.Now), oauth: o,
-		user: &userPages{view: v, sso: d.SSO, forget: d.Forget, syncNow: d.SyncNow, call: d.Call, mcpURL: d.PublicMCPURL, oauth: o, endpoints: syncer.Endpoints},
+		user: &userPages{view: v, sso: d.SSO, forget: d.Forget, syncNow: d.SyncNow, call: d.Call, boards: d.Dashboards, mcpURL: d.PublicMCPURL, oauth: o, endpoints: syncer.Endpoints},
 		admin: &adminPages{view: v, users: d.Users, state: d.Users.Shared(), audit: d.Audit, bans: d.Bans,
 			items: d.Ref, version: d.Version, alertsOn: d.AlertsOn}}
 	o.Forged = func(r *http.Request) { s.refused(r, "denied_token", "") }
@@ -145,6 +149,7 @@ func (s *server) routes() []route {
 		{pattern: "POST /logout", anyone: s.logout},
 
 		{pattern: "GET /{$}", user: u.overview},
+		{pattern: "GET /dashboard", user: u.dashboard},
 		{pattern: "POST /characters/{id}/remove", user: u.removeCharacter},
 		{pattern: "POST /characters/{id}/sync", user: u.syncCharacter},
 		{pattern: "POST /characters/{id}/label", user: u.labelCharacter},
@@ -162,11 +167,12 @@ func (s *server) routes() []route {
 		{pattern: "GET " + oauth.AuthorizePath, secret: true, user: u.consent},
 		{pattern: "POST " + oauth.AuthorizePath, secret: true, user: u.decide},
 
-		// What is approved happens in the game, so not over plain HTTP, where
+		// What is approved or sent happens in the game, so not over plain HTTP, where
 		// somebody on the LAN could take the session over.
 		{pattern: "GET /approvals", secret: true, user: u.approvals},
 		{pattern: "POST /approvals/{id}/approve", secret: true, user: u.approve},
 		{pattern: "POST /approvals/{id}/reject", secret: true, user: u.reject},
+		{pattern: "POST /dashboard/route", secret: true, user: u.setRoute},
 
 		// EVE only sends a sign-in back to the panel's public address.
 		{pattern: "POST /characters/add", secret: true, user: u.addCharacter},

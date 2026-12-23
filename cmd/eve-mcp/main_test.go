@@ -516,7 +516,7 @@ func TestServe_TwoListeners(t *testing.T) {
 	if _, body := do(t, "GET", s.panel, "/.well-known/oauth-authorization-server", "eve.test", "", us...); !strings.Contains(body, `"token_endpoint":"https://eve.test/oauth/token"`) {
 		t.Errorf("how to log in: %s", body)
 	}
-	for _, p := range []string{"/", "/login", "/connect", "/callback", "/admin", "/admin/security", "/admin/server", "/oauth/authorize", "/.well-known/oauth-authorization-server"} {
+	for _, p := range []string{"/", "/dashboard", "/login", "/connect", "/callback", "/admin", "/admin/security", "/admin/server", "/oauth/authorize", "/.well-known/oauth-authorization-server"} {
 		if r, body := do(t, "GET", s.public, p, "eve.test", "", append(us, "Cookie", admin.session)...); r.StatusCode != 404 || body != "" {
 			t.Errorf("public %s: %d %q", p, r.StatusCode, body)
 		}

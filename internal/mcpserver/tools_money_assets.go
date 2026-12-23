@@ -20,6 +20,7 @@ type stack struct {
 	item   string
 	isCopy bool // of a blueprint
 	place  place
+	at     int64  // the place's ID
 	in     string // ships and containers around it, the outermost first
 	bay    string
 	qty    int64
@@ -80,7 +81,7 @@ func (d *deps) stacks(ctx context.Context, chars []store.Character, prices map[i
 		slices.Sort(unique)
 		d.addPlaces(nctx, c.ID, slices.Compact(unique), places)
 		for j, r := range roots {
-			out[first+j].place = places[r]
+			out[first+j].place, out[first+j].at = places[r], r
 		}
 	}
 	return out, nil
@@ -179,7 +180,7 @@ func (d *deps) searchAssets(ctx context.Context, in assetsIn) (assetsOut, error)
 		}
 		out.TotalValue += s.value
 		k := s
-		k.qty, k.value = 0, 0
+		k.qty, k.value, k.at = 0, 0, 0
 		if found[k] == nil {
 			found[k] = &assetOut{Item: s.item, Character: s.char, Location: s.place.Name, System: s.place.System, In: s.in, Bay: s.bay, BlueprintCopy: s.isCopy}
 		}

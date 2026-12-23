@@ -132,7 +132,8 @@ Each row names the requirement(s) in `security-requirements.md` that close it.
   either, and nobody who isn't signed in already can connect an MCP client. Syncing and
   connected clients go on.
 - **The local door is plain HTTP.** While it is open, somebody on the LAN who can listen in
-  can take over the session, though not connect an MCP client.
+  can take over the session, though not connect an MCP client. They can read what the dashboard
+  shows of my own wealth, but not set a route (SEC-100).
 - **Bans go by address.** Somebody on a network I share can get that network banned; I lift it on
   the panel. A VPN exit in the US passes the country check, and still needs a login.
 - **Home server root compromise** exposes everything: the key sits in `.env` next to

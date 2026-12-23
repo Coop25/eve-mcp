@@ -2,13 +2,17 @@ package mcpserver
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"testing"
 	"time"
 
 	"github.com/Coop25/eve-mcp/internal/accounts"
+	"github.com/Coop25/eve-mcp/internal/accounts/accountstest"
 	"github.com/Coop25/eve-mcp/internal/esi"
+	"github.com/Coop25/eve-mcp/internal/oauth"
 	"github.com/Coop25/eve-mcp/internal/perms"
+	"github.com/Coop25/eve-mcp/internal/security"
 	"github.com/Coop25/eve-mcp/internal/store"
 )
 
@@ -35,6 +39,31 @@ func TestLimits_CallsAtOnce(t *testing.T) {
 	leave[0]()
 	if _, ok := l.enter(ctx, "a"); !ok {
 		t.Error("no turn after one ended")
+	}
+}
+
+// The panel's dashboard waits for the same turns and is held to the same
+// refusals as the tools.
+func TestLimits_SharedWithTheDashboard(t *testing.T) {
+	users := accountstest.New(t)
+	sp, lim := users.Of(users.A), NewLimits()
+	h := newHandler(nil, Security{Users: users.Registry, Bans: &security.Bans{}, Resource: oauth.Resource{Header: "x"}, Limits: lim})
+	x := NewDashboards(nil, nil, &fakeMarket{}, lim, time.Now, nil)
+	for range callsPerUser {
+		if _, ok := h.limits.enter(ctx, sp.UserID()); !ok {
+			t.Fatal("no turn")
+		}
+	}
+	short, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
+	defer cancel()
+	if _, err := x.Show(short, sp, DashboardQuery{}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("the dashboard did not wait: %v", err)
+	}
+	for range maxRefusals {
+		h.limits.asked(sp.UserID(), time.Now(), &esi.StatusError{Status: 404})
+	}
+	if x.lim.mayAsk(sp.UserID(), time.Now()) == nil {
+		t.Error("the dashboard may still ask")
 	}
 }
 

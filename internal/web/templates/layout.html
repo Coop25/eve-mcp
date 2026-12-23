@@ -19,6 +19,7 @@
 <span class="brand">eve-mcp</span>
 {{if .Menu}}<nav aria-label="Pages">
 {{template "link" (link .Path "/" "Overview")}}
+{{template "link" (link .Path "/dashboard" "Dashboard")}}
 {{if not .Local}}{{template "link" (link .Path "/approvals" (counted "Approvals" .Waiting))}}{{end}}
 {{template "link" (link .Path "/connect" "Connect")}}
 {{template "link" (link .Path "/activity" "Activity")}}

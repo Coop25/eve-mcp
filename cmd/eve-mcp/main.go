@@ -149,11 +149,13 @@ func serve(ctx context.Context, cfg config.Config, o options) error {
 	prices := market.New(eveAPI, time.Now)
 	worker.Prices, worker.Types = prices, ref
 
+	limits := mcpserver.NewLimits()
 	o.discord.ClientID, o.discord.ClientSecret = cfg.DiscordClientID, cfg.DiscordClientSecret
 	panelDeps := web.Deps{
 		Users: users, Discord: discord.New(o.discord), SSO: eve, Audit: audit, Bans: bans, Alerts: alerts, Log: log, Now: time.Now,
 		Forget: source.Forget, SyncNow: worker.SyncNow, Call: worker.Call,
-		Ref: ref, Version: config.Version, AlertsOn: cfg.AlertDiscordWebhook != "",
+		Dashboards: mcpserver.NewDashboards(ref, worker, prices, limits, time.Now, log),
+		Ref:        ref, Version: config.Version, AlertsOn: cfg.AlertDiscordWebhook != "",
 		PanelHost: cfg.PanelHost, PublicURL: cfg.PanelOrigin(), PublicMCPURL: cfg.PublicMCPURL,
 	}
 	panel := web.NewServer(panelDeps)
@@ -161,7 +163,7 @@ func serve(ctx context.Context, cfg config.Config, o options) error {
 	if err != nil {
 		return err
 	}
-	publicSec := mcpserver.Security{Users: users, Resource: resource, Bans: bans, Audit: audit, Log: log, Now: time.Now}
+	publicSec := mcpserver.Security{Users: users, Resource: resource, Bans: bans, Audit: audit, Log: log, Now: time.Now, Limits: limits}
 	public := mcpserver.PublicMux(mcpserver.Handler(ref, worker, prices, publicSec), publicSec)
 
 	panelLn, err := net.Listen("tcp", cfg.PanelListenAddr)

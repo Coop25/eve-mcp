@@ -118,6 +118,11 @@ func (d *deps) targets(ctx context.Context, c store.Character, names []string, l
 	return out, nil
 }
 
+// ambiguous is a name that several of a kind have.
+type ambiguous struct{ userError }
+
+func (a ambiguous) Unwrap() error { return a.userError }
+
 func only(fit []actions.Target, name string, types []string) (actions.Target, error) {
 	name = security.Sanitize(name)
 	switch len(fit) {
@@ -132,7 +137,7 @@ func only(fit []actions.Target, name string, types []string) (actions.Target, er
 	}
 	slices.Sort(is)
 	if is[0] == is[len(is)-1] {
-		return actions.Target{}, userErrorf("there is more than one %s called %q, so it is not clear which is meant", is[0], name)
+		return actions.Target{}, ambiguous{userError(fmt.Sprintf("there is more than one %s called %q, so it is not clear which is meant", is[0], name))}
 	}
 	return actions.Target{}, userErrorf("%q stands for more than one: %s; write the type before the name, such as %q", name, strings.Join(is, ", "), is[0]+": "+name)
 }

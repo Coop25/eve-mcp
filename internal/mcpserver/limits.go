@@ -32,6 +32,13 @@ type limits struct {
 	refusals map[string][]time.Time
 }
 
+// Limits are shared by all that work on users' data: the tools and the panel's
+// dashboard. One user's turns and refusals count for both together.
+type Limits = limits
+
+// NewLimits is for Security and NewDashboards, the same for both.
+func NewLimits() *Limits { return newLimits() }
+
 func newLimits() *limits {
 	return &limits{all: make(chan struct{}, callsAtOnce), users: map[string]chan struct{}{}, refusals: map[string][]time.Time{}}
 }

@@ -73,6 +73,7 @@ var deeds = map[string]string{
 	"(character_added)":      "Added or authorized a character",
 	"(character_removed)":    "Removed a character",
 	"(character_options)":    "Changed what is on for a character",
+	"(route_set)":            "Set a route on the dashboard",
 	"(action_approved)":      "Approved an action in the game",
 	"(action_rejected)":      "Rejected an action in the game",
 	"(mcp_connected)":        "Connected an MCP client",
