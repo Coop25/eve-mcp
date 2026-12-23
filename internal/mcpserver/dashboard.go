@@ -39,7 +39,7 @@ type Dashboards struct {
 }
 
 func NewDashboards(ref RefData, e ESI, m Market, lim *Limits, now func() time.Time, log *slog.Logger) *Dashboards {
-	return &Dashboards{ref: ref, esi: e, market: m, lim: lim, now: now, log: log}
+	return &Dashboards{ref: ref, esi: e, market: &sharedAverages{Market: m}, lim: lim, now: now, log: log}
 }
 
 // enter waits for a turn on a user's data. ctx ends when the user is stopped.
@@ -166,25 +166,45 @@ type pricedMarket struct {
 
 func (m pricedMarket) Averages(context.Context) (map[int32]float64, error) { return m.averages, nil }
 
-// averagesSoon is averages within pageBudget, or nil. Asking goes on for the
-// next page: a request under way, somebody else's too, can't be waited for with
-// a deadline.
-func (d *deps) averagesSoon(ctx context.Context) map[int32]float64 {
-	got := make(chan map[int32]float64, 1)
-	go func() {
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refreshBudget)
-		defer cancel()
-		got <- d.averages(ctx)
-	}()
-	late := time.NewTimer(pageBudget)
-	defer late.Stop()
-	select {
-	case m := <-got:
-		return m
-	case <-late.C:
-	case <-ctx.Done():
+// sharedAverages asks for average prices once for all who wait for them. Each
+// waits as long as it likes; asking goes on for the next page, since a request
+// under way, somebody else's too, can't be waited for with a deadline.
+type sharedAverages struct {
+	Market
+
+	mu    sync.Mutex
+	under *averagesCall // nil when nobody asks
+}
+
+type averagesCall struct {
+	done chan struct{} // closed when the rest is set
+	m    map[int32]float64
+	err  error
+}
+
+func (s *sharedAverages) Averages(ctx context.Context) (map[int32]float64, error) {
+	s.mu.Lock()
+	c := s.under
+	if c == nil {
+		c = &averagesCall{done: make(chan struct{})}
+		s.under = c
+		go func() {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refreshBudget)
+			defer cancel()
+			c.m, c.err = s.Market.Averages(ctx)
+			s.mu.Lock()
+			s.under = nil
+			s.mu.Unlock()
+			close(c.done)
+		}()
 	}
-	return nil
+	s.mu.Unlock()
+	select {
+	case <-c.done:
+		return c.m, c.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 func (d *deps) dashboard(ctx context.Context, q DashboardQuery) (Dashboard, error) {
@@ -210,7 +230,9 @@ func (d *deps) dashboard(ctx context.Context, q DashboardQuery) (Dashboard, erro
 		return out, nil
 	}
 	quick := *d
-	quick.market = pricedMarket{d.market, d.averagesSoon(ctx)}
+	pctx, cancel := context.WithTimeout(ctx, pageBudget)
+	quick.market = pricedMarket{d.market, d.averages(pctx)}
+	cancel()
 	quick.esi = quickESI{asStored{d.esi}, time.Now().Add(pageBudget)}
 	d = &quick
 	// has says whether there is data of a character, and notes why not.

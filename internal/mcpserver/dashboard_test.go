@@ -171,7 +171,12 @@ func TestDashboard_SlowEVE(t *testing.T) {
 	s := &slowEVE{fakeESI: c.f, fakeMarket: c.m, held: make(chan struct{})}
 	defer close(s.held)
 	d := c.deps()
-	d.esi, d.market = s, s
+	d.esi, d.market = s, &sharedAverages{Market: s}
+	for range 20 { // pages that were left
+		left, cancel := context.WithCancel(ctx)
+		cancel()
+		_ = d.averages(left)
+	}
 	began := time.Now()
 	b, err := d.dashboard(ctx, DashboardQuery{})
 	if took := time.Since(began); err != nil || took > 3*pageBudget || s.asked.Load() != 1 || b.Wallet != 1050 || len(b.Items) == 0 || !slices.Contains(b.Notes, noPrices) {
@@ -179,6 +184,17 @@ func TestDashboard_SlowEVE(t *testing.T) {
 	}
 	if _, err := setup(t).deps().dashboard(ctx, DashboardQuery{}); err != nil {
 		t.Error(err)
+	}
+}
+
+func TestDashboard_AveragesAgain(t *testing.T) {
+	m := &fakeMarket{averages: map[int32]float64{1: 2}}
+	s := &sharedAverages{Market: m}
+	for _, want := range []float64{2, 3} { // the client keeps them, not this
+		m.averages = map[int32]float64{1: want}
+		if got, err := s.Averages(ctx); err != nil || got[1] != want {
+			t.Errorf("%v %v", got, err)
+		}
 	}
 }
 
