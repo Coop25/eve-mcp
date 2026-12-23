@@ -287,7 +287,7 @@ func TestRoute_StructuresOfOneName(t *testing.T) {
 	// Whoever does not see it can still be sent to the one the other sees.
 	for _, abes = range []int{0, citadel} {
 		c.f.calls = nil
-		if got, err = c.deps().route(ctx, r); err != nil || got[0].State != store.ActionDone || got[1].State != store.ActionDone || got[1].Problem != "" || len(c.writes()) != 2 {
+		if got, err = c.deps().route(ctx, r); err != nil || got[0].State != store.ActionDone || got[1].State != store.ActionDone || got[1].Problem != "" || got[1].NoSuchPlace || len(c.writes()) != 2 {
 			t.Errorf("%d: %+v %v", abes, got, err)
 		}
 	}

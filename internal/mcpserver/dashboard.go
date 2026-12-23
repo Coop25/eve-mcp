@@ -504,7 +504,7 @@ func (d *deps) route(ctx context.Context, r Route) ([]RouteResult, error) {
 			continue
 		}
 		where := to
-		out[i].For = planet
+		out[i].For, out[i].NoSuchPlace = planet, false
 		wg.Go(func() {
 			did, err := d.do(ctx, c, &actions.Waypoint{To: where, ClearOthers: !r.Add})
 			out[i].To, out[i].State, out[i].Problem = where.Name, did.State, did.Result
