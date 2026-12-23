@@ -227,7 +227,7 @@ func (b browser) newToken() string {
 
 func (b browser) addAnna() {
 	b.t.Helper()
-	if r, body := b.post("/admin/users", url.Values{"name": {"Anna"}, "discord_id": {anna}}); r.StatusCode != 303 {
+	if r, body := b.post("/admin/users", url.Values{"name": {"Anna Lindqvist"}, "discord_id": {anna}}); r.StatusCode != 303 {
 		b.t.Fatalf("add user: %d %s", r.StatusCode, body)
 	}
 }
@@ -276,7 +276,7 @@ func newEVE(t *testing.T) *fakeEVE {
 		}
 		id := strings.Split(r.URL.Path, "/")[2]
 		body := map[string]string{
-			"skills":     `{"skills":[],"total_sp":100` + id + `}`,
+			"skills":     `{"skills":[],"total_sp":10020030` + id + `}`,
 			"skillqueue": `[]`,
 			"attributes": `{"charisma":20,"intelligence":20,"memory":20,"perception":20,"willpower":20}`,
 		}[strings.Split(r.URL.Path+"//", "/")[3]]
@@ -308,8 +308,8 @@ func TestServe_TwoUsers(t *testing.T) {
 	member.addCharacter("code.8")
 	adminToken, memberToken := admin.newToken(), member.newToken()
 	for _, c := range []struct{ token, own, sp, other, otherSP string }{
-		{adminToken, "Zed", "1007", "Abe", "1008"},
-		{memberToken, "Abe", "1008", "Zed", "1007"},
+		{adminToken, "Zed", "100200307", "Abe", "100200308"},
+		{memberToken, "Abe", "100200308", "Zed", "100200307"},
 	} {
 		var code int
 		var body string
@@ -332,14 +332,15 @@ func TestServe_TwoUsers(t *testing.T) {
 			t.Errorf("after disconnecting everyone: %d %s", code, body)
 		}
 	}
-	// Nothing about anybody can be read from the files.
+	// Nothing about anybody can be read from the files. Long texts only: a short
+	// one is in so many encrypted bytes by chance.
 	s.stop()
 	if err := filepath.WalkDir(s.cfg.DataDir, func(path string, d os.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
 		}
 		b, err := os.ReadFile(path)
-		for _, x := range []string{"Zed Marlow", "Abe Norrin", "Anna", owner, "1007", "1008", "list_characters", "203.0.113.9", "EVE:7", "refresh."} {
+		for _, x := range []string{"Zed Marlow", "Abe Norrin", "Anna Lindqvist", owner, "100200307", "100200308", "list_characters", "203.0.113.9", "CHARACTER:EVE:7", "refresh."} {
 			if bytes.Contains(b, []byte(x)) {
 				t.Errorf("%s has %q in clear", filepath.Base(path), x)
 			}
