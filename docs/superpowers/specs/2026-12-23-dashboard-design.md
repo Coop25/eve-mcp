@@ -25,7 +25,8 @@ setup.
   towards the 60 actions an hour (SEC-96) and is audited.
 - The CSP allows no inline style or script. Pages work without JavaScript.
 - ISK is written in the largest fitting unit: 7.56 billion, never 7,559 million.
-- History starts 30 days before a character was added; the first month is marked as partial.
+- History starts 30 days before a character was added; the month in which a character's
+  history begins is marked.
 
 **Approaches**
 1. *A page of this panel (chosen).* The data, login and waypoints are already here.

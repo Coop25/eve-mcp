@@ -46,6 +46,9 @@ var notes = map[string]string{
 	"action_decided":  "Nothing was done just now: this was decided before, or is void. See below.",
 	"action_blocked":  "Not approved. See below why.",
 
+	"route_nobody":  "Nothing was sent: tick at least one character.",
+	"route_nowhere": "Nothing was sent: write where to go.",
+
 	"disconnected": "Disconnected. That program has to log in again.",
 
 	"user_added":     "Added. They can sign in with Discord now.",
@@ -199,6 +202,7 @@ func (s *view) sensitiveBy(w http.ResponseWriter, r *http.Request, u accounts.Us
 func funcs(now func() time.Time) template.FuncMap {
 	return template.FuncMap{
 		"commas": commas,
+		"isk":    iskTag,
 		"at":     func(t time.Time) template.HTML { return timeTag(t, utc(t), "data-local") },
 		"ago": func(t time.Time) template.HTML {
 			text := "just now"

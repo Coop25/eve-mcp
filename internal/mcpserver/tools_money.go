@@ -155,8 +155,9 @@ func (d *deps) lookUp(ctx context.Context, charID int64, ids []int64) map[int64]
 }
 
 // place is where something is. System is only known for structures; the names
-// of stations have it in them.
-type place struct{ Name, System string }
+// of stations have it in them. Kind is what EVE calls it: station, structure,
+// solar_system, or "" for what has no name or is nowhere to fly to.
+type place struct{ Name, System, Kind string }
 
 func (p place) matches(filter string) bool {
 	return contains(p.Name, filter) || contains(p.System, filter)
@@ -190,6 +191,9 @@ func (d *deps) addPlaces(ctx context.Context, charID int64, ids []int64, known m
 			p.Name = fmt.Sprintf("location %d", id)
 		case n.Category == "solar_system":
 			p.Name += " (in space)"
+		}
+		if n.Name != "" {
+			p.Kind = n.Category
 		}
 		known[id] = p
 	}

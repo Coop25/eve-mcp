@@ -37,6 +37,11 @@ You ask in your own words, and Claude Code or Codex picks the tool.
 | Corporation (switch) | `get_corp_overview`, `get_corp_wallets`, `search_corp_assets`, `get_corp_structures`, `get_corp_industry`, `get_corp_market_and_contracts`, `get_corp_members`, `get_corp_mining`, `get_corp_kills` |
 | Acting in the game (switches) | At once: `set_waypoint`, `open_in_game`, `save_fitting`. After you approve on the panel: `request_mail`, `request_mail_changes`, `request_contact_changes`, `request_event_answer`, `request_fitting_deletion`, `request_fleet_change`. `check_actions` tells what became of them |
 
+The panel's **Dashboard** page shows the same without asking anybody: net worth, wallet, income and
+spending by month, where they came from and went, and the most valuable items and where they are,
+for all of your characters or one. From there you can also set the destination of any number of
+characters at once, if their switch "Waypoints and windows" is on and they are in the game.
+
 EVE forgets old wallet entries, kills and mining after some weeks or months. This server keeps
 what it has fetched, so its history grows from the day you add a character.
 

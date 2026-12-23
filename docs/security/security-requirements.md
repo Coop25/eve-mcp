@@ -81,6 +81,7 @@ longer holds stays, marked withdrawn.
 | SEC-75 | The list of people shows the admin a member's name, Discord ID, status and last MCP use. It shows neither how many characters they have nor whether their data is up to date | `TestAdminPages_NothingOfMembersData`, `TestAdmin_NotToldOfMembersCharacters` |
 | SEC-98 | Corporation data is only stored for, and shown to, a character that is in that corporation at that moment. When a character changes corporation, the old one's data is deleted in the same step; a fetch or an answer under way is thrown away | `TestCorporation_ChangeDuringFetch`, `TestCorp_ChangeDuringTool`, `TestSetAffiliation_OtherCorporationTakesDataAlong`, `TestAffiliation_NewCorporationDropsTheOldOnesData`, `TestCorp_IsolationOfUsers` |
 | SEC-99 | One user can't use up what all share: 3 calls run at once per user and 8 in all, others wait; after 40 questions EVE refused in a minute, the user's tools ask EVE nothing more until it is over | `TestLimits_CallsAtOnce`, `TestLimits_Refusals` |
+| SEC-100 | The dashboard sets routes at once, only for the signed-in user's own characters whose switch is on, by the panel's own form and not on the local door. It counts towards SEC-96's 60 an hour. It is audited before anything is sent, without where to; no alert. If one character in the form is not the user's, nobody is sent | `TestDashboard_Route`, `TestDashboard_NotTheirs`, `TestDashboard_LocalDoor`, `TestDashboard_NoRecordNoRoute`, `TestRoute_*` |
 
 ## Platform
 

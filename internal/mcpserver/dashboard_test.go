@@ -1,0 +1,226 @@
+package mcpserver
+
+import (
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Coop25/eve-mcp/internal/esi"
+	"github.com/Coop25/eve-mcp/internal/esidata"
+	"github.com/Coop25/eve-mcp/internal/perms"
+	"github.com/Coop25/eve-mcp/internal/store"
+)
+
+func (c *caller) deps() *deps {
+	return &deps{st: c.st, ref: c.ref, esi: c.f, market: c.m, now: func() time.Time { return t0 }}
+}
+
+func (c *caller) board(q DashboardQuery) Dashboard {
+	c.t.Helper()
+	b, err := c.deps().dashboard(ctx, q)
+	must(c.t, err)
+	return b
+}
+
+func entryAt(id int64, kind string, amount float64, first, second int64, at time.Time) esidata.JournalEntry {
+	return esidata.JournalEntry{ID: id, RefType: kind, Amount: amount, FirstPartyID: first, SecondPartyID: second, Date: at}
+}
+
+// two is rich with a second character. Zed sent Abe 500, and has a month before.
+func two(t *testing.T) *caller {
+	c := rich(t)
+	c.owner(2, "Abe")
+	c.doc(2, "wallet", 50.0)
+	c.doc(2, "assets", esidata.Assets{Items: []esidata.Asset{{ItemID: 200, TypeID: capCharge, Quantity: 3, LocationID: jitaID, LocationFlag: "Hangar"}}})
+	c.doc(2, "orders", []esidata.Order{})
+	c.doc(2, "contracts", []int64{})
+	nov := time.Date(2026, 11, 30, 23, 59, 59, 0, time.UTC)
+	c.records(1, "wallet_journal", entryAt(1, "bounty_prizes", 300, 0, 1, nov), entryAt(2, "bounty_prizes", 900, 0, 1, nov.Add(time.Second)),
+		entryAt(3, "player_donation", -500, 1, 2, t0), entryAt(4, "brokers\u202e_fee", -25, 1, 0, t0))
+	c.records(2, "wallet_journal", entryAt(3, "player_donation", 500, 1, 2, t0))
+	return c
+}
+
+func TestDashboard_All(t *testing.T) {
+	c := two(t)
+	c.worthOn(1, t0.AddDate(0, 0, -30), 1e8)
+	b := c.board(DashboardQuery{})
+	if b.Wallet != 1050 || !b.HasWorth || b.Worth < 2e8 || b.HasChange || len(b.Characters) != 2 || len(b.Notes) != 0 || !b.AsOf.Equal(t0) {
+		t.Errorf("%+v", b)
+	}
+	if b.Income != 900 || b.Spending != 25 {
+		t.Errorf("what they sent each other counts: in %v, out %v", b.Income, b.Spending)
+	}
+	if len(b.Sources) != 1 || b.Sources[0] != (DashboardFlow{"bounty prizes", 900}) || len(b.Costs) != 1 || b.Costs[0] != (DashboardFlow{"brokers fee", 25}) {
+		t.Errorf("%+v %+v", b.Sources, b.Costs)
+	}
+	i := b.Items[0]
+	if i.Item != "Raven" || i.Value != 2e8 || i.Character != "Zed" || i.System != "Perimeter" || i.Place != citadel || !strings.HasPrefix(i.Location, "Tranquility") || strings.Contains(i.Location, "\u202e") {
+		t.Errorf("%+v", i)
+	}
+	if j := slices.IndexFunc(b.Items, func(i DashboardItem) bool { return i.Quantity == 1500 }); j < 0 || !strings.Contains(b.Items[j].In, "Loot") {
+		t.Errorf("not inside the ship: %+v", b.Items)
+	}
+	for _, i := range b.Items {
+		if known := i.Location != "Asset Safety" && i.Location != "unknown structure"; (i.Place != 0) != known {
+			t.Errorf("%q leads to %d", i.Location, i.Place)
+		}
+		if i.Copy && i.Value != 0 {
+			t.Errorf("a copy has a price: %+v", i)
+		}
+	}
+}
+
+func TestDashboard_OneCharacter(t *testing.T) {
+	c := two(t)
+	c.worthOn(1, t0.AddDate(0, 0, -30), 1e8)
+	b := c.board(DashboardQuery{Character: 1})
+	if b.Wallet != 1000 || b.Income != 900 || b.Spending != 525 || !b.HasChange || b.Change != b.Worth-1e8 {
+		t.Errorf("%+v", b)
+	}
+	if b.Costs[0] != (DashboardFlow{ownTransfer, 500}) {
+		t.Errorf("%+v", b.Costs)
+	}
+	if len(b.Characters) != 2 || len(b.Rows) != 1 { // to pick from; shown
+		t.Errorf("%+v", b)
+	}
+	for _, i := range b.Items {
+		if i.Character != "Zed" {
+			t.Errorf("%+v", i)
+		}
+	}
+}
+
+func TestDashboard_Months(t *testing.T) {
+	c := two(t)
+	b := c.board(DashboardQuery{})
+	if len(b.Months) != 2 || b.Months[0] != (DashboardMonth{Key: "2026-11", Income: 300, Partial: true}) || b.Months[1].Income != 900 || !b.Months[1].Partial || b.Month != "2026-12" {
+		t.Errorf("%+v", b.Months)
+	}
+	if b = c.board(DashboardQuery{Month: "2026-11"}); b.Month != "2026-11" || b.Income != 300 || b.Spending != 0 || len(b.Costs) != 0 {
+		t.Errorf("%+v", b)
+	}
+	for _, m := range []string{"2025-01", "2027-01", "x"} {
+		if b = c.board(DashboardQuery{Month: m}); b.Month != "2026-12" {
+			t.Errorf("%s shows %s", m, b.Month)
+		}
+	}
+	if b = c.board(DashboardQuery{Character: 1}); !b.Months[0].Partial || b.Months[1].Partial {
+		t.Errorf("Zed alone: %+v", b.Months)
+	}
+	// Quiet months are there; what is older than a year is not, and says that the first is whole.
+	c.records(1, "wallet_journal", entryAt(9, "bounty_prizes", 1, 0, 1, time.Date(2025, 12, 15, 0, 0, 0, 0, time.UTC)), entryAt(10, "bounty_prizes", 1, 0, 1, time.Date(2026, 8, 5, 0, 0, 0, 0, time.UTC)))
+	b = c.board(DashboardQuery{Character: 1})
+	if len(b.Months) != 12 || b.Months[0].Key != "2026-01" || b.Months[0].Partial || b.Months[8].Income != 0 {
+		t.Errorf("%+v", b.Months)
+	}
+}
+
+func TestDashboard_NeverSynced(t *testing.T) {
+	c := two(t)
+	seedChar(t, c.st, 3, "New One")
+	b := c.board(DashboardQuery{})
+	if b.Wallet != 1050 || !b.HasWorth || len(b.Items) == 0 || len(b.Rows) != 3 || len(b.Notes) == 0 || !strings.Contains(strings.Join(b.Notes, ""), "New One") {
+		t.Errorf("%+v", b)
+	}
+	c.m.averages = nil
+	if b = c.board(DashboardQuery{}); b.HasWorth || b.Wallet != 1050 || !slices.Contains(b.Notes, noPrices) {
+		t.Errorf("without prices: %+v", b)
+	}
+	if b, err := setup(t).deps().dashboard(ctx, DashboardQuery{}); err != nil || len(b.Characters) != 0 {
+		t.Errorf("nobody: %+v %v", b, err)
+	}
+}
+
+func TestDashboard_Search(t *testing.T) {
+	c := two(t)
+	for q, want := range map[string]int{"RAVEN": 2 + 2, "mineral": 3, "perimeter": 3, "loot": 1, "nothing like it": 0} {
+		// "raven" is the ship, its blueprint, and what is in the ship.
+		if b := c.board(DashboardQuery{Search: q}); len(b.Items) != want || b.ItemsFound != want {
+			t.Errorf("%s: %d %+v", q, b.ItemsFound, b.Items)
+		}
+	}
+}
+
+func TestDashboard_NotTheirs(t *testing.T) {
+	c := two(t)
+	if _, err := c.deps().dashboard(ctx, DashboardQuery{Character: 77}); !errors.Is(err, store.ErrNotFound) {
+		t.Error(err)
+	}
+	if _, err := c.deps().route(ctx, Route{Characters: []int64{1, 77}, Destination: "Jita"}); !errors.Is(err, store.ErrNotFound) || len(c.writes()) != 0 {
+		t.Error(err, c.writes())
+	}
+}
+
+func travellers(t *testing.T) *caller {
+	c := setupActions(t)
+	seedChar(t, c.st, 2, "Abe")
+	may(t, c.st, 2, perms.Options...)
+	return c
+}
+
+func TestRoute_Several(t *testing.T) {
+	for add, clears := range map[bool]string{false: "clear_other_waypoints=true", true: "clear_other_waypoints=false"} {
+		c := travellers(t)
+		got, err := c.deps().route(ctx, Route{Characters: []int64{1, 2, 1}, Destination: " jita ", Add: add})
+		must(t, err)
+		if len(got) != 2 || got[0] != (RouteResult{Character: "Zed", To: "Jita", State: store.ActionDone}) || got[1].Character != "Abe" {
+			t.Errorf("%+v", got)
+		}
+		w := c.writes()
+		if len(w) != 2 || !strings.Contains(w[0], clears) || !strings.Contains(w[0], "add_to_beginning=false") || !strings.Contains(w[0], "destination_id=30000142") {
+			t.Errorf("%v", w)
+		}
+	}
+}
+
+func TestRoute_ByPlace(t *testing.T) {
+	c := travellers(t)
+	c.f.names[citadel] = store.Name{Name: "Trade\u202e Hub", Category: "structure"}
+	got, err := c.deps().route(ctx, Route{Characters: []int64{1}, Place: citadel, Destination: "Jita"})
+	must(t, err)
+	if len(got) != 1 || got[0].State != store.ActionDone || strings.Contains(got[0].To, "\u202e") || !strings.Contains(c.writes()[0], "destination_id=1000000000001") {
+		t.Errorf("%+v %v", got, c.writes())
+	}
+	c.f.names[11] = store.Name{Name: "Kim", Category: "character"}
+	for _, id := range []int64{11, 2004, -1, 12345} {
+		c.f.calls = nil
+		got, err = c.deps().route(ctx, Route{Characters: []int64{1}, Place: id})
+		if err != nil || got[0].Problem == "" || got[0].State != "" || len(c.writes()) != 0 {
+			t.Errorf("%d: %+v %v", id, got, err)
+		}
+	}
+}
+
+func TestRoute_PartlyFails(t *testing.T) {
+	c := travellers(t)
+	c.f.answer = func(method, path string, body any) (string, error) {
+		if strings.HasPrefix(path, "/ui/") {
+			return "", &esi.StatusError{Status: 403, Body: `{"error":"no"}`}
+		}
+		return eveKnows(method, path, body)
+	}
+	may(t, c.st, 2) // Abe's switch is off
+	got, err := c.deps().route(ctx, Route{Characters: []int64{1, 2}, Destination: "Jita"})
+	must(t, err)
+	if got[0].State != store.ActionFailed || !strings.Contains(got[0].Problem, "EVE refused it (HTTP 403): no") || got[1].State != "" || !strings.Contains(got[1].Problem, "turned off") || len(c.writes()) != 1 {
+		t.Errorf("%+v %v", got, c.writes())
+	}
+	got, err = c.deps().route(ctx, Route{Characters: []int64{1}, Destination: "Nowhere At All"})
+	if err != nil || !strings.Contains(got[0].Problem, "Nowhere At All") {
+		t.Errorf("%+v %v", got, err)
+	}
+}
+
+func TestDashboard_WhoCanBeSent(t *testing.T) {
+	c := travellers(t)
+	may(t, c.st, 2)
+	b := c.board(DashboardQuery{})
+	for _, ch := range b.Characters {
+		if (ch.Blocked == "") != (ch.ID == 1) {
+			t.Errorf("%+v", ch)
+		}
+	}
+}

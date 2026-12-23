@@ -1,0 +1,460 @@
+package mcpserver
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"log/slog"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Coop25/eve-mcp/internal/accounts"
+	"github.com/Coop25/eve-mcp/internal/actions"
+	"github.com/Coop25/eve-mcp/internal/esidata"
+	"github.com/Coop25/eve-mcp/internal/security"
+	"github.com/Coop25/eve-mcp/internal/store"
+	"github.com/Coop25/eve-mcp/internal/syncer"
+)
+
+const (
+	dashboardMonths = 12
+	dashboardItems  = 25
+	dashboardFlows  = 6
+	monthKey        = "2006-01"
+)
+
+// Dashboards is what the panel's dashboard shows and does, worked out as the
+// tools do it.
+type Dashboards struct {
+	ref    RefData
+	esi    ESI
+	market Market
+	lim    *limits
+	now    func() time.Time
+	log    *slog.Logger
+}
+
+func NewDashboards(ref RefData, e ESI, m Market, now func() time.Time, log *slog.Logger) *Dashboards {
+	return &Dashboards{ref: ref, esi: e, market: m, lim: newLimits(), now: now, log: log}
+}
+
+// enter waits for a turn on a user's data. ctx ends when the user is stopped.
+func (x *Dashboards) enter(ctx context.Context, sp *accounts.Space) (*deps, context.Context, func(), error) {
+	ctx, release := sp.Bind(ctx)
+	leave, ok := x.lim.enter(ctx, sp.UserID())
+	if !ok {
+		release()
+		return nil, ctx, nil, ctx.Err()
+	}
+	d := &deps{st: sp.Store, ref: x.ref, esi: boundESI{x.esi, sp, x.lim, x.now}, market: x.market, now: x.now, log: x.log}
+	return d, ctx, func() { leave(); release() }, nil
+}
+
+// Show is the dashboard from what is stored. A character that is not the
+// user's is store.ErrNotFound.
+func (x *Dashboards) Show(ctx context.Context, sp *accounts.Space, q DashboardQuery) (Dashboard, error) {
+	d, ctx, leave, err := x.enter(ctx, sp)
+	if err != nil {
+		return Dashboard{}, err
+	}
+	defer leave()
+	return d.dashboard(ctx, q)
+}
+
+// SetRoute sends characters somewhere and tells for each what came of it. If
+// one is not the user's, it is store.ErrNotFound and nobody is sent.
+func (x *Dashboards) SetRoute(ctx context.Context, sp *accounts.Space, r Route) ([]RouteResult, error) {
+	d, ctx, leave, err := x.enter(ctx, sp)
+	if err != nil {
+		return nil, err
+	}
+	defer leave()
+	return d.route(ctx, r)
+}
+
+// DashboardQuery is what to show.
+type DashboardQuery struct {
+	Character int64  // 0 for all
+	Month     string // such as 2026-12; this month when it is not one shown
+	Search    string // in items' names, groups and places
+}
+
+// Dashboard is all of the page. Amounts are ISK.
+type Dashboard struct {
+	Characters []DashboardCharacter // all the user has
+	Rows       []DashboardRow       // of those chosen
+
+	Worth, Change       float64 // Change is over 30 days
+	HasWorth, HasChange bool
+	Wallet              float64
+	Income, Spending    float64 // of Month
+	Month               string
+	Months              []DashboardMonth // the oldest first
+	Sources, Costs      []DashboardFlow  // of Month, the biggest first
+	Items               []DashboardItem  // the most valuable first
+	ItemsFound          int
+	ItemsValue          float64
+	Notes               []string
+	AsOf                time.Time // of the oldest data; zero when there is none
+}
+
+type DashboardCharacter struct {
+	ID      int64
+	Name    string
+	Blocked string // why it can't be sent anywhere
+}
+
+type DashboardRow struct {
+	Name                            string
+	Worth, Wallet, Income, Spending float64
+	HasWorth, HasWallet             bool
+}
+
+type DashboardMonth struct {
+	Key              string
+	Income, Spending float64
+	Partial          bool // a character's history begins in it
+}
+
+type DashboardFlow struct {
+	Type   string
+	Amount float64
+}
+
+type DashboardItem struct {
+	Item, Character, Location, System, In string
+	Quantity                              int64
+	Value                                 float64
+	Copy                                  bool  // of a blueprint
+	Place                                 int64 // to send somebody to, or 0
+}
+
+func (d *deps) dashboard(ctx context.Context, q DashboardQuery) (Dashboard, error) {
+	var out Dashboard
+	all, err := d.st.ListCharacters(ctx)
+	if err != nil {
+		return out, err
+	}
+	kind := (&actions.Waypoint{}).Kind()
+	mine := map[int64]bool{}
+	var chosen []store.Character
+	for _, c := range all {
+		mine[c.ID] = true
+		out.Characters = append(out.Characters, DashboardCharacter{c.ID, security.Sanitize(c.Name), actions.Blocked(c, kind)})
+		if q.Character == 0 || q.Character == c.ID {
+			chosen = append(chosen, c)
+		}
+	}
+	if q.Character != 0 && len(chosen) == 0 {
+		return out, store.ErrNotFound
+	}
+	// has says whether there is data of a character, and notes why not.
+	has := func(c store.Character, endpoints ...string) (bool, error) {
+		at, err := d.synced(ctx, c, endpoints...)
+		if err != nil {
+			return false, out.note(err)
+		}
+		if out.AsOf.IsZero() || at.Before(out.AsOf) {
+			out.AsOf = at
+		}
+		return true, nil
+	}
+
+	thisMonth := monthOf(d.now())
+	first := thisMonth.AddDate(0, 1-dashboardMonths, 0)
+	type flows struct{ in, out map[string]float64 }
+	months := map[time.Time]flows{} // by type
+	rows := make([]map[time.Time]DashboardRow, len(chosen))
+	oldest := thisMonth
+	partial := map[time.Time]bool{} // months in which somebody's history begins
+	worths, changes := 0, 0
+	var owners []store.Character
+	for i, c := range chosen {
+		row := DashboardRow{Name: security.Sanitize(c.Name)}
+		rows[i] = map[time.Time]DashboardRow{}
+		if ok, err := has(c, "wallet"); err != nil {
+			return out, err
+		} else if ok {
+			if row.Wallet, err = storedDoc[float64](ctx, d, c.ID, "wallet"); err != nil {
+				return out, err
+			}
+			row.HasWallet = true
+			out.Wallet += row.Wallet
+		}
+		n, _, err := d.storedNetWorth(ctx, c)
+		if err == nil {
+			row.Worth, row.HasWorth = isk(n.Total), true
+			out.Worth += n.Total
+			worths++
+			h, err := d.worthHistory(ctx, c.ID, 30)
+			if err != nil {
+				return out, err
+			}
+			if then, ok := worthOn(h, syncer.Day(d.now())-30); ok {
+				out.Change += n.Total - then
+				changes++
+			}
+		} else if err := out.note(err); err != nil {
+			return out, err
+		}
+		out.Rows = append(out.Rows, row)
+
+		if ok, err := has(c, "wallet_journal"); err != nil {
+			return out, err
+		} else if ok {
+			// A month more than is shown tells whether the first is whole.
+			list, err := recordsAs[esidata.JournalEntry](ctx, d, c.ID, "wallet_journal", first.AddDate(0, -1, 0))
+			if err != nil {
+				return out, err
+			}
+			begins := time.Time{}
+			for _, j := range list {
+				m := monthOf(j.Date)
+				if begins.IsZero() || m.Before(begins) {
+					begins = m
+				}
+				other := j.SecondPartyID
+				if other == c.ID {
+					other = j.FirstPartyID
+				}
+				typ := strings.ReplaceAll(security.Sanitize(j.RefType), "_", " ")
+				if j.RefType == "player_donation" && other != c.ID && mine[other] {
+					if q.Character == 0 {
+						continue // from one pocket to the other
+					}
+					typ = ownTransfer
+				}
+				if m.Before(first) || m.After(thisMonth) {
+					continue
+				}
+				if months[m].in == nil {
+					months[m] = flows{map[string]float64{}, map[string]float64{}}
+				}
+				r := rows[i][m]
+				if j.Amount > 0 {
+					months[m].in[typ] += j.Amount
+					r.Income += j.Amount
+				} else if j.Amount < 0 {
+					months[m].out[typ] -= j.Amount
+					r.Spending -= j.Amount
+				}
+				rows[i][m] = r
+			}
+			if !begins.IsZero() && !begins.Before(first) {
+				partial[begins] = true
+			}
+			if !begins.IsZero() && begins.Before(oldest) {
+				oldest = begins
+			}
+		}
+		if ok, err := has(c, "assets"); err != nil {
+			return out, err
+		} else if ok {
+			owners = append(owners, c)
+		}
+	}
+	out.Worth, out.Change, out.Wallet = isk(out.Worth), isk(out.Change), isk(out.Wallet)
+	out.HasWorth, out.HasChange = worths > 0, worths > 0 && changes == worths
+
+	if oldest.Before(first) {
+		oldest = first
+	}
+	shown := thisMonth
+	for m := oldest; !m.After(thisMonth); m = m.AddDate(0, 1, 0) {
+		if m.Format(monthKey) == q.Month {
+			shown = m
+		}
+		out.Months = append(out.Months, DashboardMonth{Key: m.Format(monthKey), Income: isk(sum(months[m].in)), Spending: isk(sum(months[m].out)), Partial: partial[m]})
+	}
+	out.Month = shown.Format(monthKey)
+	out.Income, out.Spending = isk(sum(months[shown].in)), isk(sum(months[shown].out))
+	out.Sources, out.Costs = biggest(months[shown].in), biggest(months[shown].out)
+	for i := range out.Rows {
+		out.Rows[i].Income, out.Rows[i].Spending = isk(rows[i][shown].Income), isk(rows[i][shown].Spending)
+	}
+	slices.SortStableFunc(out.Rows, func(a, b DashboardRow) int { return cmp.Compare(b.Worth, a.Worth) })
+	return out, d.dashboardItems(ctx, &out, owners, q.Search)
+}
+
+// note keeps what the user may read; any other error is returned.
+func (b *Dashboard) note(err error) error {
+	var ue userError
+	if !errors.As(err, &ue) {
+		return err
+	}
+	if !slices.Contains(b.Notes, ue.Error()) {
+		b.Notes = append(b.Notes, ue.Error())
+	}
+	return nil
+}
+
+// monthOf is the beginning of a time's month in EVE time.
+func monthOf(t time.Time) time.Time {
+	t = t.UTC()
+	return time.Date(t.Year(), t.Month(), 1, 0, 0, 0, 0, time.UTC)
+}
+
+func sum(m map[string]float64) (s float64) {
+	for _, v := range m {
+		s += v
+	}
+	return s
+}
+
+// biggest are the biggest amounts, with the rest as one.
+func biggest(m map[string]float64) []DashboardFlow {
+	var l []DashboardFlow
+	for t, v := range m {
+		l = append(l, DashboardFlow{t, isk(v)})
+	}
+	slices.SortFunc(l, func(a, b DashboardFlow) int {
+		return cmp.Or(cmp.Compare(b.Amount, a.Amount), cmp.Compare(a.Type, b.Type))
+	})
+	if len(l) > dashboardFlows {
+		rest := DashboardFlow{Type: "everything else"}
+		for _, f := range l[dashboardFlows-1:] {
+			rest.Amount += f.Amount
+		}
+		l = append(l[:dashboardFlows-1], rest)
+	}
+	return l
+}
+
+func (d *deps) dashboardItems(ctx context.Context, out *Dashboard, owners []store.Character, search string) error {
+	all, err := d.stacks(ctx, owners, d.averages(ctx))
+	if err != nil {
+		return err
+	}
+	groups := map[int32]string{}
+	if strings.TrimSpace(search) != "" {
+		var ids []int32
+		for _, s := range all {
+			ids = append(ids, s.typeID)
+		}
+		slices.Sort(ids)
+		types, err := d.ref.Types(ctx, slices.Compact(ids))
+		if err != nil {
+			return err
+		}
+		for id, t := range types {
+			groups[id] = security.Sanitize(t.GroupName)
+		}
+	}
+	found := map[stack]*DashboardItem{}
+	for _, s := range all {
+		if !contains(s.item, search) && !contains(groups[s.typeID], search) && !s.place.matches(search) && !contains(s.in, search) {
+			continue
+		}
+		k := s
+		k.qty, k.value = 0, 0
+		i := found[k]
+		if i == nil {
+			i = &DashboardItem{Item: s.item, Character: s.char, Location: s.place.Name, System: s.place.System, In: s.in, Copy: s.isCopy}
+			if targetKinds[s.place.Kind] != "" {
+				i.Place = s.at
+			}
+			found[k] = i
+		}
+		i.Quantity += s.qty
+		i.Value += s.value
+		out.ItemsValue += s.value
+	}
+	for _, i := range found {
+		i.Value = isk(i.Value)
+		out.Items = append(out.Items, *i)
+	}
+	slices.SortFunc(out.Items, func(a, b DashboardItem) int {
+		return cmp.Or(cmp.Compare(b.Value, a.Value), cmp.Compare(a.Item, b.Item), cmp.Compare(b.Quantity, a.Quantity), cmp.Compare(a.Character, b.Character),
+			cmp.Compare(a.Location, b.Location), cmp.Compare(a.In, b.In))
+	})
+	out.ItemsValue, out.ItemsFound = isk(out.ItemsValue), len(out.Items)
+	out.Items, _ = capped(out.Items, dashboardItems)
+	return nil
+}
+
+// targetKinds are the places the autopilot can be set to, by EVE's category.
+var targetKinds = map[string]string{"station": actions.Station, "structure": actions.Structure, "solar_system": actions.System}
+
+// Route is where to send which characters.
+type Route struct {
+	Characters  []int64
+	Place       int64  // of an item; goes before Destination
+	Destination string // exact name of a solar system, station or structure
+	Add         bool   // after the waypoints there are, instead of replacing them
+}
+
+// RouteResult is what came of it for one character.
+type RouteResult struct {
+	Character, To string
+	State         string // done, failed or unknown, as in store; "" when nothing was tried
+	Problem       string
+}
+
+func (d *deps) route(ctx context.Context, r Route) ([]RouteResult, error) {
+	var chars []store.Character
+	for _, id := range r.Characters {
+		if slices.ContainsFunc(chars, func(c store.Character) bool { return c.ID == id }) {
+			continue
+		}
+		c, err := d.st.GetCharacter(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		chars = append(chars, c)
+	}
+	out := make([]RouteResult, len(chars))
+	kind := (&actions.Waypoint{}).Kind()
+	var wg sync.WaitGroup
+	var to actions.Target
+	for i, c := range chars {
+		out[i] = RouteResult{Character: security.Sanitize(c.Name), Problem: actions.Blocked(c, kind)}
+		if out[i].Problem != "" {
+			continue
+		}
+		if to.ID == 0 { // not every character may see every structure
+			t, err := d.whereTo(ctx, c, r)
+			if err != nil {
+				out[i].Problem = d.explain(err)
+				continue
+			}
+			to = t
+		}
+		where := to
+		wg.Go(func() {
+			did, err := d.do(ctx, c, &actions.Waypoint{To: where, ClearOthers: !r.Add})
+			out[i].To, out[i].State, out[i].Problem = where.Name, did.State, did.Result
+			if err != nil && did.State == "" {
+				out[i].Problem = d.explain(err)
+			} else if err != nil && d.log != nil {
+				d.log.Error("what came of a waypoint was not stored", "err", err)
+			}
+		})
+	}
+	wg.Wait()
+	return out, nil
+}
+
+// explain is an error for the user to read; nothing was sent.
+func (d *deps) explain(err error) string {
+	var ue userError
+	if errors.As(err, &ue) {
+		return ue.Error()
+	}
+	if d.log != nil {
+		d.log.Error("route not set", "err", err)
+	}
+	return "Something went wrong on this server; nothing was sent."
+}
+
+func (d *deps) whereTo(ctx context.Context, c store.Character, r Route) (actions.Target, error) {
+	if r.Place == 0 {
+		return d.destination(ctx, c, r.Destination)
+	}
+	n := d.lookUp(ctx, c.ID, []int64{r.Place})[r.Place]
+	if kind := targetKinds[n.Category]; kind != "" && n.Name != "" {
+		return actions.Target{ID: r.Place, Name: security.Sanitize(n.Name), Type: kind}, nil
+	}
+	return actions.Target{}, userError("this character can't find that place; try its exact name instead")
+}

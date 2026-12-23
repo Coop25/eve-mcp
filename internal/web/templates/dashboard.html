@@ -1,0 +1,89 @@
+{{define "content"}}
+<h1>Dashboard</h1>
+{{if not .Characters}}<p class="empty">No characters yet. <a href="/">Add one on the Overview page</a>; its data is then fetched by itself.</p>
+{{else}}
+<p class="sub">{{if .AsOf.IsZero}}Nothing has been fetched yet.{{else}}Oldest data here from {{ago .AsOf}}.{{end}} Amounts are in ISK.</p>
+{{with .Results}}<section class="results" role="status">
+<h2>Route</h2>
+<ul>
+{{range .}}<li>{{if eq .State "done"}}{{template "mark" "good"}}<p><strong>{{.Character}}</strong> Sent: {{.To}}. It shows in the game if the character is logged in.</p>
+{{else if eq .State "unknown"}}{{template "mark" "warn"}}<p><strong>{{.Character}}</strong> {{.Problem}}</p>
+{{else}}{{template "mark" "bad"}}<p><strong>{{.Character}}</strong> {{.Problem}}</p>{{end}}</li>
+{{end}}</ul>
+</section>{{end}}
+<nav class="picks" aria-label="Characters">
+{{range .Picks}}<a class="button" href="{{.To}}"{{if .Here}} aria-current="true"{{end}}>{{.Text}}</a>
+{{end}}</nav>
+{{with .Notes}}<ul class="notes">{{range .}}<li>{{template "mark" "warn"}}{{.}}</li>{{end}}</ul>{{end}}
+
+<dl class="tiles">
+<div><dt>Net worth</dt><dd>{{if .HasWorth}}{{isk .Worth}}{{else}}<span class="dim">Not known</span>{{end}}</dd>{{if .HasChange}}<dd class="dim">{{if ge .Change 0.0}}+{{end}}{{isk .Change}} in 30 days</dd>{{end}}</div>
+<div><dt>Wallet</dt><dd>{{isk .Wallet}}</dd></div>
+<div><dt>Income, {{.MonthName}}</dt><dd>{{isk .Income}}</dd></div>
+<div><dt>Spending, {{.MonthName}}</dt><dd>{{isk .Spending}}</dd></div>
+</dl>
+
+<section>
+<div class="head"><h2>Income and spending by month</h2>
+<p class="legend"><span class="key in"></span>Income <span class="key out"></span>Spending</p></div>
+{{if .Top}}<div class="chart">
+<p class="scale">{{isk .Top}}</p>
+<ol class="bars">
+{{range .Bars}}<li><a href="{{.Link.To}}"{{if .Link.Here}} aria-current="true"{{end}}>
+<svg viewBox="0 0 36 120" preserveAspectRatio="none" aria-hidden="true">{{with .In}}<path class="in" d="{{.}}"/>{{end}}{{with .Out}}<path class="out" d="{{.}}"/>{{end}}</svg>
+<span aria-hidden="true">{{.Short}}{{if .Partial}}*{{end}}</span>
+<span class="tip"><strong>{{.Name}}</strong> <span>Income {{isk .Income}}</span> <span>Spending {{isk .Spending}}</span></span></a></li>
+{{end}}</ol>
+</div>
+<p class="hint">Choose a month to see it in detail. Months are in EVE time.{{if .Begins}} * A character's history begins in this month: EVE gives only the 30 days before it was added.{{end}}{{if and (not .View.Character) (gt (len .Characters) 1)}} What your characters sent each other is left out.{{end}}</p>
+{{else}}<p class="empty">No wallet entries yet.</p>{{end}}
+</section>
+
+{{if or .Sources .Costs}}<div class="pair">
+<section class="flows"><h2>Where it came from</h2>{{template "flows" .Sources}}</section>
+<section class="flows"><h2>Where it went</h2>{{template "flows" .Costs}}</section>
+</div>{{end}}
+
+{{if gt (len .Rows) 1}}<section>
+<h2>By character</h2>
+<table class="stack amounts">
+<thead><tr><th scope="col">Character</th><th scope="col">Net worth</th><th scope="col">Wallet</th><th scope="col">Income</th><th scope="col">Spending</th></tr></thead>
+<tbody>{{range .Rows}}<tr><td data-label="Character">{{.Name}}</td><td data-label="Net worth">{{if .HasWorth}}{{isk .Worth}}{{else}}–{{end}}</td><td data-label="Wallet">{{if .HasWallet}}{{isk .Wallet}}{{else}}–{{end}}</td><td data-label="Income">{{isk .Income}}</td><td data-label="Spending">{{isk .Spending}}</td></tr>
+{{end}}</tbody></table>
+<p class="hint">Income and spending are of {{.MonthName}}.</p>
+</section>{{end}}
+
+{{if not .Local}}<section>
+<h2>Send characters</h2>
+<form id="send" class="send" method="post" action="/dashboard/route">
+<input type="hidden" name="view" value="{{with .View.Character}}{{.}}{{end}}"><input type="hidden" name="month" value="{{.View.Month}}"><input type="hidden" name="q" value="{{.View.Search}}">
+<fieldset><legend class="unseen">Who</legend>
+{{range .Senders}}<div><label><input type="checkbox" name="character" value="{{.ID}}"{{if .Ticked}} checked{{end}}{{if .Blocked}} disabled{{end}}>{{.Name}}</label>{{if .Blocked}} <span class="hint">{{.Blocked}} <a href="/characters/{{.ID}}/options">Options<span class="unseen"> of {{.Name}}</span></a></span>{{end}}</div>
+{{end}}</fieldset>
+{{if .CanSend}}<div class="inline"><label>Solar system, station or structure, by its exact name <input name="destination" maxlength="100" autocomplete="off"></label>
+<button class="main" name="do" value="set">Set destination</button><button name="do" value="add">Add waypoint</button></div>
+<p class="hint">“Set destination” replaces the route there is, “Add waypoint” goes to its end. The character has to be logged in to the game. The buttons at the items below send whoever is ticked here.</p>
+{{else}}<p class="hint">Turn on “Waypoints and windows” in a character's options to send it somewhere from here.</p>{{end}}
+</form>
+</section>{{end}}
+
+<section>
+<div class="head"><h2>Most valuable items{{if .ItemsFound}} <span class="count">{{isk .ItemsValue}} in all</span>{{end}}</h2></div>
+<form class="inline" method="get" action="/dashboard">
+{{with .View.Character}}<input type="hidden" name="character" value="{{.}}">{{end}}{{with .View.Month}}<input type="hidden" name="month" value="{{.}}">{{end}}
+<label>Item, group, place or container <input type="search" name="q" value="{{.View.Search}}" maxlength="100"></label><button>Search</button>{{if .View.Search}}<a class="button" href="{{.Clear}}">Clear</a>{{end}}
+</form>
+{{if .Items}}<table class="stack items">
+<thead><tr><th scope="col">Item</th><th scope="col">Value</th><th scope="col">Character</th><th scope="col">Where</th>{{if .CanSend}}<th scope="col"><span class="unseen">Send</span></th>{{end}}</tr></thead>
+<tbody>{{range .Items}}<tr><td data-label="Item"><strong>{{.Item}}</strong>{{if gt .Quantity 1}} <span class="dim">× {{commas .Quantity}}</span>{{end}}{{if .Copy}} <span class="dim">copy</span>{{end}}</td>
+<td data-label="Value">{{if .Copy}}<span class="dim">No price</span>{{else}}{{isk .Value}}{{end}}</td>
+<td data-label="Character">{{.Character}}</td>
+<td data-label="Where">{{.Location}}{{with .System}} <span class="dim">· {{.}}</span>{{end}}{{with .In}}<br><span class="dim">in {{.}}</span>{{end}}</td>
+{{if $.CanSend}}<td class="act">{{if .Place}}<button form="send" name="place" value="{{.Place}}" aria-label="Set destination to {{.Location}}">Set destination</button>{{end}}</td>{{end}}</tr>
+{{end}}</tbody></table>
+<p class="hint">{{if gt .ItemsFound (len .Items)}}The first {{len .Items}} of {{.ItemsFound}}. {{end}}At EVE's average price. What is in sell orders or contracts is not here.</p>
+{{else}}<p class="empty">{{if .View.Search}}Nothing fits this search.{{else}}No items known yet.{{end}}</p>{{end}}
+</section>
+{{end}}{{end}}
+{{define "flows"}}{{if .}}<table class="amounts"><tbody>{{range .}}<tr><td>{{.Type}}</td><td>{{isk .Amount}}</td></tr>
+{{end}}</tbody></table>{{else}}<p class="empty">Nothing in this month.</p>{{end}}{{end}}
