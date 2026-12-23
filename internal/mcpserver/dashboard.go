@@ -486,6 +486,7 @@ func (d *deps) route(ctx context.Context, r Route) ([]RouteResult, error) {
 			t, near, err := d.whereTo(ctx, c, r)
 			if err != nil {
 				out[i].Problem, out[i].NoSuchPlace = d.explain(err), r.Place == 0 && errors.As(err, new(userError))
+				unclear = unclear || errors.As(err, new(ambiguous))
 				continue
 			}
 			unclear = unclear || to.ID != 0 && to.ID != t.ID
@@ -500,7 +501,7 @@ func (d *deps) route(ctx context.Context, r Route) ([]RouteResult, error) {
 			continue
 		}
 		if unclear {
-			out[i].Problem, out[i].NoSuchPlace = "Your characters see different structures called "+to.Name+", so it is not clear which is meant. Nothing was sent.", true
+			out[i].Problem, out[i].NoSuchPlace = "There are different structures called "+to.Name+", so it is not clear which is meant. Nothing was sent.", true
 			continue
 		}
 		where := to

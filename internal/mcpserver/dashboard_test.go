@@ -284,6 +284,22 @@ func TestRoute_StructuresOfOneName(t *testing.T) {
 	if err != nil || len(found) != 2 || found[0].System == found[1].System || found[0].System == "" {
 		t.Errorf("not to be told apart: %+v %v", found, err)
 	}
+	// One sees both, the other only one.
+	both := c.f.answer
+	c.f.answer = func(method, path string, body any) (string, error) {
+		if strings.HasPrefix(path, "/characters/1/search?categories=structure") {
+			return `{"structure":[1000000000001,1000000000002]}`, nil
+		}
+		return both(method, path, body)
+	}
+	for _, order := range [][]int64{{1, 2}, {2, 1}} {
+		c.f.calls = nil
+		got, err = c.deps().route(ctx, Route{Characters: order, Destination: "Home"})
+		if err != nil || len(c.writes()) != 0 || !got[0].NoSuchPlace || !got[1].NoSuchPlace {
+			t.Errorf("%v: %+v %v %v", order, got, c.writes(), err)
+		}
+	}
+	c.f.answer = both
 	// Whoever does not see it can still be sent to the one the other sees.
 	for _, abes = range []int{0, citadel} {
 		c.f.calls = nil
