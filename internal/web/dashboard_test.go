@@ -23,8 +23,9 @@ type boardESI struct{ *fakeEVE }
 
 func (boardESI) EnsureFresh(context.Context, *accounts.Space, int64, string) error { return nil }
 
-func (boardESI) Names(_ context.Context, _ *accounts.Space, _ int64, ids []int64) (map[int64]store.Name, error) {
-	return map[int64]store.Name{60003760: {ID: 60003760, Name: "Jita IV - Moon 4 <b>", Category: "station"}}, nil
+func (boardESI) Names(ctx context.Context, sp *accounts.Space, _ int64, _ []int64) (map[int64]store.Name, error) {
+	n := store.Name{ID: 60003760, Name: "Jita IV - Moon 4 <b>", Category: "station", UpdatedAt: time.Now()}
+	return map[int64]store.Name{n.ID: n}, sp.Store.PutNames(ctx, []store.Name{n})
 }
 
 // Call answers a search for places; the rest is noted.
@@ -136,6 +137,7 @@ func TestDashboard_Route(t *testing.T) {
 	has(t, "told once", f.get(to).Body.String(), "!Sent: Jita")
 
 	f.eve.sent = nil
+	f.get("/dashboard") // which learns the name
 	f.send(url.Values{"character": {"7"}, "place": {"60003760"}, "do": {"add"}})
 	if s := strings.Join(f.eve.all(), ""); !strings.Contains(s, "clear_other_waypoints=true&destination_id=60003760") {
 		t.Errorf("sent %s", s)

@@ -226,13 +226,13 @@ func TestRoute_Several(t *testing.T) {
 
 func TestRoute_ByPlace(t *testing.T) {
 	c := travellers(t)
-	c.f.names[citadel] = store.Name{Name: "Trade\u202e Hub", Category: "structure"}
+	must(t, c.st.PutNames(ctx, []store.Name{{ID: citadel, Name: "Trade\u202e Hub", Category: "structure", UpdatedAt: t0}, {ID: 11, Name: "Kim", Category: "character", UpdatedAt: t0}}))
 	got, err := c.deps().route(ctx, Route{Characters: []int64{1}, Place: citadel, Destination: "Jita"})
 	must(t, err)
 	if len(got) != 1 || got[0].State != store.ActionDone || strings.Contains(got[0].To, "\u202e") || !strings.Contains(c.writes()[0], "destination_id=1000000000001") {
 		t.Errorf("%+v %v", got, c.writes())
 	}
-	c.f.names[11] = store.Name{Name: "Kim", Category: "character"}
+	c.f.names[12345] = store.Name{Name: "Not asked for", Category: "structure"}
 	for _, id := range []int64{11, 2004, -1, 12345} {
 		c.f.calls = nil
 		got, err = c.deps().route(ctx, Route{Characters: []int64{1}, Place: id})
