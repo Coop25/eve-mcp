@@ -496,11 +496,11 @@ func (d *deps) whereTo(ctx context.Context, c store.Character, r Route) (to acti
 	if _, is, err := d.ref.SystemByName(ctx, name); err != nil {
 		return to, "", err
 	} else if !is {
-		system, planet, ok, err := d.ref.PlanetByName(ctx, name)
+		system, planet, checked, ok, err := d.ref.PlanetByName(ctx, name)
 		if err != nil {
 			return to, "", err
 		}
-		if ok {
+		if ok && checked {
 			return actions.Target{ID: system.ID, Name: security.Sanitize(system.Name), Type: actions.System}, security.Sanitize(planet), nil
 		}
 	}
@@ -544,6 +544,15 @@ func (d *deps) find(ctx context.Context, ids []int64, text string) (found []Dash
 		}
 	}
 	seen := map[int64]bool{}
+	// A planet, moon or belt is offered as its system.
+	system, _, _, ok, err := d.ref.PlanetByName(ctx, text)
+	if err != nil {
+		return nil, false, err
+	}
+	if ok && len(chars) > 0 {
+		seen[system.ID] = true
+		found = append(found, DashboardPlace{ID: system.ID, Name: security.Sanitize(system.Name), Kind: actions.System})
+	}
 	for i, c := range chars {
 		for _, category := range []string{"solar_system", "station", "structure"} {
 			if i > 0 && category != "structure" {

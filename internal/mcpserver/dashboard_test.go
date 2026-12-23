@@ -200,7 +200,7 @@ func TestRoute_Planet(t *testing.T) {
 	c := travellers(t)
 	must(t, c.ref.ReplaceRef(ctx, "p", store.RefData{Systems: []store.RefSystem{{ID: jitaID, Name: "Jita"}, {ID: 5, Name: "New Eden"}, {ID: 6, Name: "New Eden I"}},
 		Planets: []store.RefPlanet{{ID: 40, SystemID: jitaID, Number: 4}, {ID: 41, SystemID: 5, Number: 1}}, Moons: []store.RefMoon{{ID: 50, PlanetID: 40, Number: 4}}}))
-	for typed, near := range map[string]string{"jita iv": "Jita IV", "Jita 4": "Jita IV", " JITA IV - moon 4 ": "Jita IV - Moon 4", "Jita IV - Asteroid Belt 1": "Jita IV - Asteroid Belt 1"} {
+	for typed, near := range map[string]string{"jita iv": "Jita IV", "Jita 4": "Jita IV", " JITA IV - moon 4 ": "Jita IV - Moon 4"} {
 		c.f.calls = nil
 		got, err := c.deps().route(ctx, Route{Characters: []int64{1, 2}, Destination: typed})
 		must(t, err)
@@ -208,7 +208,7 @@ func TestRoute_Planet(t *testing.T) {
 			t.Errorf("%s: %+v %v", typed, got, c.writes())
 		}
 	}
-	for _, typed := range []string{"Jita IX", "Jita IV - Moon 5", "Nowhere IV", "New Eden I"} { // the last is a system, which this EVE does not know
+	for _, typed := range []string{"Jita IX", "Jita IV - Moon 5", "Jita IV - Asteroid Belt 1", "Jita IV - Asteroid Belt 0", "Nowhere IV", "New Eden I"} { // the last is a system, which this EVE does not know
 		c.f.calls = nil
 		got, err := c.deps().route(ctx, Route{Characters: []int64{1}, Destination: typed})
 		if err != nil || !got[0].NoSuchPlace || len(c.writes()) != 0 {
@@ -269,6 +269,19 @@ func TestDashboard_Find(t *testing.T) {
 	c.f.answer = nil // EVE does not answer
 	if got, more, err = c.deps().find(ctx, nil, "jita & co"); err != nil || !more || len(got) != 0 {
 		t.Errorf("no answer: %+v %v %v", got, more, err)
+	}
+}
+
+// Whether a belt exists is not known, so its system is only offered.
+func TestDashboard_FindBelt(t *testing.T) {
+	c := travellers(t)
+	must(t, c.ref.ReplaceRef(ctx, "p", store.RefData{Systems: []store.RefSystem{{ID: jitaID, Name: "Jita"}}, Planets: []store.RefPlanet{{ID: 40, SystemID: jitaID, Number: 4}}}))
+	c.f.answer = func(string, string, any) (string, error) { return `{}`, nil }
+	for text, want := range map[string]int{"Jita IV - Asteroid Belt 1": 1, "jita 4": 1, "Jita IX - Asteroid Belt 1": 0} {
+		got, _, err := c.deps().find(ctx, nil, text)
+		if err != nil || len(got) != want || want == 1 && (got[0].ID != jitaID || got[0].Name != "Jita") {
+			t.Errorf("%s: %+v %v", text, got, err)
+		}
 	}
 }
 

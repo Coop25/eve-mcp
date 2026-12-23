@@ -214,14 +214,15 @@ var planetName = regexp.MustCompile(`(?i)^(.+?)\s+([ivxl]+|\d{1,2})(?:\s+-\s+(mo
 
 // PlanetByName finds the solar system of a planet, or of a moon or belt at one,
 // by a name such as "Jita IV" or "jita 4 - moon 4". name is how the game writes
-// it. Belts are not in the reference data, so only their planet is checked.
-func (s *Ref) PlanetByName(ctx context.Context, text string) (system RefSystem, name string, ok bool, err error) {
+// it. checked is false for a belt: those are not in the reference data, so only
+// the planet is known to be there.
+func (s *Ref) PlanetByName(ctx context.Context, text string) (system RefSystem, name string, checked, ok bool, err error) {
 	m := planetName.FindStringSubmatch(strings.TrimSpace(text))
 	if m == nil {
-		return system, "", false, nil
+		return system, "", false, false, nil
 	}
 	if system, ok, err = s.SystemByName(ctx, m[1]); err != nil || !ok {
-		return system, "", false, err
+		return system, "", false, false, err
 	}
 	number, _ := strconv.Atoi(m[2])
 	for n := 1; number == 0 && n < 90; n++ {
@@ -231,6 +232,7 @@ func (s *Ref) PlanetByName(ctx context.Context, text string) (system RefSystem, 
 	}
 	query, args := "SELECT count(*) FROM ref_planets WHERE system_id = ? AND number = ?", []any{system.ID, number}
 	name = system.Name + " " + roman(number)
+	checked = true
 	switch strings.ToLower(m[3]) {
 	case "moon":
 		query = "SELECT count(*) FROM ref_moons m JOIN ref_planets p ON p.id = m.planet_id WHERE p.system_id = ? AND p.number = ? AND m.number = ?"
@@ -238,10 +240,11 @@ func (s *Ref) PlanetByName(ctx context.Context, text string) (system RefSystem, 
 		name += " - Moon " + m[4]
 	case "asteroid belt":
 		name += " - Asteroid Belt " + m[4]
+		checked = false
 	}
 	var n int
 	err = s.db.QueryRowContext(ctx, query, args...).Scan(&n)
-	return system, name, err == nil && n > 0, err
+	return system, name, checked, err == nil && n > 0, err
 }
 
 func roman(n int) (s string) {

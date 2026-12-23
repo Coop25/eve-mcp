@@ -41,7 +41,7 @@ The panel's **Dashboard** page shows the same without asking anybody: net worth,
 spending by month, where they came from and went, and the most valuable items and where they are,
 for all of your characters or one. From there you can also send any number of
 characters somewhere at once: to a system, station or structure, found by a part of its name, or to
-a place where you keep items. EVE has no routes to planets and moons, so those lead to their system.
+a place where you keep items. EVE has no routes to planets, moons and belts, so those lead to their system.
 It works if their switch "Waypoints and windows" is on and they are in the game.
 
 EVE forgets old wallet entries, kills and mining after some weeks or months. This server keeps
