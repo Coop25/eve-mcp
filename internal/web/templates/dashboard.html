@@ -18,7 +18,7 @@
 
 <dl class="tiles">
 <div><dt>Net worth</dt><dd>{{if .HasWorth}}{{isk .Worth}}{{else}}<span class="dim">Not known</span>{{end}}</dd>{{if .HasChange}}<dd class="dim">{{if ge .Change 0.0}}+{{end}}{{isk .Change}} in 30 days</dd>{{end}}</div>
-<div><dt>Wallet</dt><dd>{{isk .Wallet}}</dd></div>
+<div><dt>Wallet</dt><dd>{{if .HasWallet}}{{isk .Wallet}}{{else}}<span class="dim">Not known</span>{{end}}</dd></div>
 <div><dt>Income, {{.MonthName}}</dt><dd>{{isk .Income}}</dd></div>
 <div><dt>Spending, {{.MonthName}}</dt><dd>{{isk .Spending}}</dd></div>
 </dl>

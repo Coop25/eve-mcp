@@ -91,6 +91,11 @@ func TestDashboard_Page(t *testing.T) {
 	f := setup(t)
 	f.as(f.A)
 	has(t, "nobody", f.get("/dashboard").Body.String(), "No characters yet", "!Send characters")
+	f.actor(f.A, 6, "New")
+	has(t, "not synced", f.get("/dashboard").Body.String(), `<dt>Wallet</dt><dd><span class="dim">Not known</span>`)
+	if err := f.Of(f.A).Store.DeleteCharacter(ctx, 6); err != nil {
+		t.Fatal(err)
+	}
 	f.wealthy(f.A, 7, "Zed")
 	f.wealthy(f.A, 8, "Abe")
 	has(t, "all", f.get("/dashboard").Body.String(), "15.1 billion", "3 million", "538 million", "Raven", "Jita IV - Moon 4 &lt;b&gt;", "Bounty"[1:], `href="/dashboard?character=7"`,

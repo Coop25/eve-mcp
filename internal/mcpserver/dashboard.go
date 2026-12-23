@@ -91,6 +91,7 @@ type Dashboard struct {
 	Worth, Change       float64 // Change is over 30 days
 	HasWorth, HasChange bool
 	Wallet              float64
+	HasWallet           bool
 	Income, Spending    float64 // of Month
 	Month               string
 	Months              []DashboardMonth // the oldest first
@@ -223,7 +224,7 @@ func (d *deps) dashboard(ctx context.Context, q DashboardQuery) (Dashboard, erro
 			if row.Wallet, err = storedDoc[float64](ctx, d, c.ID, "wallet"); err != nil {
 				return out, err
 			}
-			row.HasWallet = true
+			row.HasWallet, out.HasWallet = true, true
 			out.Wallet += row.Wallet
 		}
 		n, at, err := d.storedNetWorth(ctx, c)
