@@ -45,7 +45,8 @@ func TestClouds_Refresh(t *testing.T) {
 	// A list that is broken or would let half the world in changes nothing.
 	for name, b := range map[string]string{
 		"no JSON": "<html>", "empty": `{"prefixes":[]}`, "no address": `{"prefixes":[{"ipv4Prefix":"x"}]}`, "without a prefix": `{"prefixes":[{}]}`,
-		"two in one": `{"prefixes":[{"ipv4Prefix":"198.51.100.0/2","ipv6Prefix":"4"}]}`, "wrong field": `{"prefixes":[{"ipv4Prefix":"2001:db8:1::/48"}]}`,
+		"two good ones": `{"prefixes":[{"ipv4Prefix":"198.51.100.0/24","ipv6Prefix":"2001:db8:1::/48"}]}`,
+		"two in one":    `{"prefixes":[{"ipv4Prefix":"198.51.100.0/2","ipv6Prefix":"4"}]}`, "wrong field": `{"prefixes":[{"ipv4Prefix":"2001:db8:1::/48"}]}`,
 		"everybody": `{"prefixes":[{"ipv4Prefix":"0.0.0.0/0"}]}`, "too wide": `{"prefixes":[{"ipv4Prefix":"198.0.0.0/15"}]}`,
 		"too wide v6": `{"prefixes":[{"ipv6Prefix":"2001::/16"}]}`, "mapped": `{"prefixes":[{"ipv6Prefix":"::ffff:0:0/96"}]}`,
 		"too long": `{"prefixes":[` + strings.Repeat(`{"ipv4Prefix":"198.51.100.0/28"},`, 200000) + `{"ipv4Prefix":"198.51.100.0/28"}]}`,
