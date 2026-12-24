@@ -304,7 +304,7 @@ openssl rand -hex 32
 
 The finished image is `ghcr.io/coop25/eve-mcp`, and the compose file uses it. To decide yourself
 when to update, set `EVE_MCP_IMAGE` in `.env` to a version, such as
-`ghcr.io/coop25/eve-mcp:0.2.1`.
+`ghcr.io/coop25/eve-mcp:0.2.2`.
 
 To build it yourself instead, in a copy of this repository on the server:
 
@@ -607,5 +607,5 @@ Tests generate every key at run time. Never put a real secret in the repository,
 even in a test. New MCP tools are not served until they are tagged `Public` after a
 review (SEC-20).
 
-A tag such as `v0.2.1` starts the release workflow. It runs every check, then builds the image for
-amd64 and arm64 and pushes it as `0.2.1` and `latest`.
+A tag such as `v0.2.2` starts the release workflow. It runs every check, then builds the image for
+amd64 and arm64 and pushes it as `0.2.2` and `latest`.
