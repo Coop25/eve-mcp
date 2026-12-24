@@ -42,7 +42,7 @@ func TestLogin_WhoseTokenItIs(t *testing.T) {
 	want(t, "Anna", caller(f, a.Access), "Anna")
 	want(t, "Bert", caller(f, b.Access), "Bert")
 	want(t, "a refresh token opens nothing", caller(f, a.Refresh), "forged")
-	if _, err := f.Renew(ctx, a.Access); !errors.Is(err, accounts.ErrForged) {
+	if _, err := f.Renew(ctx, a.Access, accounts.LocalClient); !errors.Is(err, accounts.ErrForged) {
 		t.Errorf("renewed with an access token: %v", err)
 	}
 	if f.IsCode(a.Access) || !f.IsCode(f.NewCode()) {
@@ -66,14 +66,14 @@ func TestLogin_Lifetimes(t *testing.T) {
 	f.Advance(2 * time.Minute)
 	want(t, "after 8:01", caller(f, tok.Access), "ended")
 	f.Advance(29 * 24 * time.Hour)
-	next, err := f.Renew(ctx, tok.Refresh)
+	next, err := f.Renew(ctx, tok.Refresh, accounts.LocalClient)
 	must(t, err)
 	want(t, "renewed", caller(f, next.Access), "Anna")
 	f.Advance(29 * 24 * time.Hour) // counted from the last use, not the login
-	next, err = f.Renew(ctx, next.Refresh)
+	next, err = f.Renew(ctx, next.Refresh, accounts.LocalClient)
 	must(t, err)
 	f.Advance(31 * 24 * time.Hour)
-	if _, err := f.Renew(ctx, next.Refresh); !errors.Is(err, accounts.ErrEnded) {
+	if _, err := f.Renew(ctx, next.Refresh, accounts.LocalClient); !errors.Is(err, accounts.ErrEnded) {
 		t.Errorf("after 31 unused days: %v", err)
 	}
 	must(t, f.PruneConnections(ctx))
@@ -91,7 +91,7 @@ func TestRenew_TwoWindowsAtOnce(t *testing.T) {
 	for i := range got {
 		wg.Go(func() {
 			var err error
-			if got[i], err = f.Renew(ctx, tok.Refresh); err != nil {
+			if got[i], err = f.Renew(ctx, tok.Refresh, accounts.LocalClient); err != nil {
 				t.Error(err)
 			}
 		})
@@ -99,7 +99,7 @@ func TestRenew_TwoWindowsAtOnce(t *testing.T) {
 	wg.Wait()
 	for _, g := range got {
 		want(t, "renewed", caller(f, g.Access), "Anna")
-		if _, err := f.Renew(ctx, g.Refresh); err != nil {
+		if _, err := f.Renew(ctx, g.Refresh, accounts.LocalClient); err != nil {
 			t.Error(err)
 		}
 	}
@@ -111,14 +111,14 @@ func TestRenew_TwoWindowsAtOnce(t *testing.T) {
 func TestRenew_CopiedToken(t *testing.T) {
 	f := accountstest.New(t)
 	tok, other := f.Login(f.A), f.Login(f.A)
-	next, err := f.Renew(ctx, tok.Refresh)
+	next, err := f.Renew(ctx, tok.Refresh, accounts.LocalClient)
 	must(t, err)
 	f.Advance(59 * time.Second)
-	if _, err := f.Renew(ctx, tok.Refresh); err != nil {
+	if _, err := f.Renew(ctx, tok.Refresh, accounts.LocalClient); err != nil {
 		t.Errorf("within the grace: %v", err)
 	}
 	f.Advance(2 * time.Second)
-	if _, err := f.Renew(ctx, tok.Refresh); !errors.Is(err, accounts.ErrEnded) {
+	if _, err := f.Renew(ctx, tok.Refresh, accounts.LocalClient); !errors.Is(err, accounts.ErrEnded) {
 		t.Errorf("used again late: %v", err)
 	}
 	want(t, "the connection", caller(f, next.Access), "ended")
@@ -151,7 +151,7 @@ func TestDisconnect(t *testing.T) {
 	must(t, f.Disconnect(ctx, f.A.ID))
 	want(t, "Anna, all", caller(f, a2.Access), "ended")
 	want(t, "Bert", caller(f, b.Access), "Bert")
-	if _, _, err := f.Connect(ctx, before); !errors.Is(err, accounts.ErrEnded) {
+	if _, _, err := f.Connect(ctx, before, accounts.LocalClient); !errors.Is(err, accounts.ErrEnded) {
 		t.Errorf("a login from before went through: %v", err)
 	}
 	want(t, "again", caller(f, f.Login(f.A).Access), "Anna")
@@ -160,7 +160,7 @@ func TestDisconnect(t *testing.T) {
 	must(t, f.DisconnectAll(ctx))
 	want(t, "Bert after all", caller(f, b.Access), "ended")
 	want(t, "the admin after all", caller(f, boss.Access), "ended")
-	if _, _, err := f.Connect(ctx, bert); !errors.Is(err, accounts.ErrEnded) {
+	if _, _, err := f.Connect(ctx, bert, accounts.LocalClient); !errors.Is(err, accounts.ErrEnded) {
 		t.Errorf("a login from before went through: %v", err)
 	}
 	if u := f.User(f.B.DiscordID); u.Epoch != bert.Epoch {
@@ -175,10 +175,10 @@ func TestPrune_KeepsWhoIsLoggedIn(t *testing.T) {
 	kept := f.Login(f.B)
 	f.Advance(2 * 24 * time.Hour) // A's login is over, of B's only the access token
 	must(t, f.PruneConnections(ctx))
-	if _, err := f.Renew(ctx, gone.Refresh); !errors.Is(err, accounts.ErrEnded) {
+	if _, err := f.Renew(ctx, gone.Refresh, accounts.LocalClient); !errors.Is(err, accounts.ErrEnded) {
 		t.Errorf("the expired login: %v", err)
 	}
-	next, err := f.Renew(ctx, kept.Refresh)
+	next, err := f.Renew(ctx, kept.Refresh, accounts.LocalClient)
 	must(t, err)
 	want(t, "the one still good", caller(f, next.Access), "Bert")
 }
@@ -188,7 +188,7 @@ func TestConnect_SuspendedUser(t *testing.T) {
 	must(t, f.Suspend(ctx, f.A.ID))
 	u, _, err := f.Get(ctx, f.A.ID) // read after it, so nothing about them is outdated
 	must(t, err)
-	if _, _, err := f.Connect(ctx, u); !errors.Is(err, accounts.ErrEnded) {
+	if _, _, err := f.Connect(ctx, u, accounts.LocalClient); !errors.Is(err, accounts.ErrEnded) {
 		t.Errorf("a suspended user connected a client: %v", err)
 	}
 }
@@ -199,10 +199,10 @@ func TestLogin_StoppedUser(t *testing.T) {
 	before := f.User(f.A.DiscordID)
 	must(t, f.Suspend(ctx, f.A.ID))
 	want(t, "suspended", caller(f, a.Access), "stopped")
-	if _, err := f.Renew(ctx, a.Refresh); !errors.Is(err, accounts.ErrStopped) {
+	if _, err := f.Renew(ctx, a.Refresh, accounts.LocalClient); !errors.Is(err, accounts.ErrStopped) {
 		t.Errorf("renewed while suspended: %v", err)
 	}
-	if _, _, err := f.Connect(ctx, before); !errors.Is(err, accounts.ErrEnded) {
+	if _, _, err := f.Connect(ctx, before, accounts.LocalClient); !errors.Is(err, accounts.ErrEnded) {
 		t.Errorf("logged in while suspended: %v", err)
 	}
 	must(t, f.Restore(ctx, f.A.ID))
@@ -274,12 +274,12 @@ func TestRevoke(t *testing.T) {
 	f := accountstest.New(t)
 	for _, pick := range []func(accounts.Tokens) string{func(t accounts.Tokens) string { return t.Access }, func(t accounts.Tokens) string { return t.Refresh }} {
 		a, b := f.Login(f.A), f.Login(f.A)
-		must(t, f.Revoke(ctx, pick(a)))
-		must(t, f.Revoke(ctx, pick(a))) // twice is fine
+		must(t, f.Revoke(ctx, pick(a), accounts.LocalClient))
+		must(t, f.Revoke(ctx, pick(a), accounts.LocalClient)) // twice is fine
 		want(t, "revoked", caller(f, a.Access), "ended")
 		want(t, "the other", caller(f, b.Access), "Anna")
 	}
-	if err := f.Revoke(ctx, "junk"); !errors.Is(err, accounts.ErrForged) {
+	if err := f.Revoke(ctx, "junk", accounts.LocalClient); !errors.Is(err, accounts.ErrForged) {
 		t.Error(err)
 	}
 }

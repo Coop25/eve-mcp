@@ -185,6 +185,21 @@ func TestToken_ClientsOnTheWeb(t *testing.T) {
 		if a.Status != 200 || g.who(a.Access) != "Anna" {
 			t.Fatalf("%s: %+v", id, a)
 		}
+		for _, other := range []string{"eve-mcp", chatGPT, claude} { // a login belongs to one client
+			if other == id {
+				continue
+			}
+			if b := post(g.Token, url.Values{"grant_type": {"refresh_token"}, "client_id": {other}, "refresh_token": {a.Refresh}}); b.Error != "invalid_grant" {
+				t.Errorf("%s renews the login of %s: %+v", other, id, b)
+			}
+			post(g.Revoke, url.Values{"client_id": {other}, "token": {a.Refresh}})
+			if g.who(a.Access) != "Anna" {
+				t.Fatalf("%s ended the login of %s", other, id)
+			}
+		}
+		if g.forged != 0 {
+			t.Errorf("%d counted as forged", g.forged)
+		}
 		if a = post(g.Token, url.Values{"grant_type": {"refresh_token"}, "client_id": {id}, "refresh_token": {a.Refresh}}); a.Status != 200 {
 			t.Errorf("%s renews: %+v", id, a)
 		}

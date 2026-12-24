@@ -13,6 +13,9 @@ import (
 	"github.com/Coop25/eve-mcp/internal/store"
 )
 
+// LocalClient is the client ID of programs on a person's own computer.
+const LocalClient = "eve-mcp"
+
 const (
 	accessLife   = 8 * time.Hour
 	refreshLife  = 30 * 24 * time.Hour // from its last use
@@ -66,17 +69,27 @@ func hashToken(token string) []byte {
 	return h[:]
 }
 
+// hashRefresh binds a refresh token to the client it was given to: with another
+// client's ID it is not found. LocalClient's are hashed as they were when it
+// was the only client, so that those logins go on.
+func hashRefresh(token, client string) []byte {
+	if client == LocalClient {
+		return hashToken(token)
+	}
+	return hashToken(client + "\n" + token)
+}
+
 // Tokens are what an MCP client logs in with. They are not kept, only hashes.
 type Tokens struct {
 	Access, Refresh string
 	Expires         time.Duration // of Access
 }
 
-func (r *Registry) newTokens(now time.Time) (Tokens, []store.Token) {
+func (r *Registry) newTokens(client string, now time.Time) (Tokens, []store.Token) {
 	t := Tokens{Access: r.newToken(accessToken), Refresh: r.newToken(refreshToken), Expires: accessLife}
 	return t, []store.Token{
 		{Hash: hashToken(t.Access), Expires: now.Add(accessLife)},
-		{Hash: hashToken(t.Refresh), Refresh: true, Expires: now.Add(refreshLife)},
+		{Hash: hashRefresh(t.Refresh, client), Refresh: true, Expires: now.Add(refreshLife)},
 	}
 }
 
@@ -87,25 +100,25 @@ func (r *Registry) NewCode() string { return r.newToken(loginCode) }
 // IsCode reports whether NewCode made code, at any time.
 func (r *Registry) IsCode(code string) bool { return r.isOurs(loginCode, code) }
 
-// Connect logs an MCP client in for u and returns the connection's ID too.
+// Connect logs an MCP client, by its ID, in for u and returns the connection's ID too.
 // ErrEnded means u was signed out, disconnected or removed since it was read.
-func (r *Registry) Connect(ctx context.Context, u User) (Tokens, string, error) {
+func (r *Registry) Connect(ctx context.Context, u User, client string) (Tokens, string, error) {
 	id := make([]byte, 16)
 	_, _ = rand.Read(id)
 	connID, now := hex.EncodeToString(id), r.o.Now()
-	t, rows := r.newTokens(now)
+	t, rows := r.newTokens(client, now)
 	if err := r.st.AddConnection(ctx, u, connID, now, rows); err != nil {
 		return Tokens{}, "", err
 	}
 	return t, connID, nil
 }
 
-// owner finds the user behind a token of one kind.
-func (r *Registry) owner(ctx context.Context, kind, token string) (User, string, error) {
+// owner finds the user behind a token of one kind, stored under hash.
+func (r *Registry) owner(ctx context.Context, kind, token string, hash []byte) (User, string, error) {
 	if !r.isOurs(kind, token) {
 		return User{}, "", ErrForged
 	}
-	userID, connID, err := r.st.TokenOwner(ctx, hashToken(token), kind == refreshToken, r.o.Now())
+	userID, connID, err := r.st.TokenOwner(ctx, hash, kind == refreshToken, r.o.Now())
 	if err != nil {
 		return User{}, "", err
 	}
@@ -125,18 +138,20 @@ func (r *Registry) owner(ctx context.Context, kind, token string) (User, string,
 
 // Caller finds the user and connection behind an access token.
 func (r *Registry) Caller(ctx context.Context, access string) (User, string, error) {
-	return r.owner(ctx, accessToken, access)
+	return r.owner(ctx, accessToken, access, hashToken(access))
 }
 
-// Renew gives new tokens for a refresh token.
-func (r *Registry) Renew(ctx context.Context, refresh string) (Tokens, error) {
-	u, _, err := r.owner(ctx, refreshToken, refresh)
+// Renew gives new tokens for a refresh token of client. ErrEnded also means it
+// was given to another client.
+func (r *Registry) Renew(ctx context.Context, refresh, client string) (Tokens, error) {
+	hash := hashRefresh(refresh, client)
+	u, _, err := r.owner(ctx, refreshToken, refresh, hash)
 	if err != nil {
 		return Tokens{}, err
 	}
 	now := r.o.Now()
-	t, rows := r.newTokens(now)
-	err = r.st.ReplaceToken(ctx, hashToken(refresh), now, refreshGrace, rows)
+	t, rows := r.newTokens(client, now)
+	err = r.st.ReplaceToken(ctx, hash, now, refreshGrace, rows)
 	if errors.Is(err, store.ErrReused) {
 		r.o.Log.Warn("a replaced MCP login was used again; the connection was ended", "user", u.ID)
 		r.o.Alert("mcp_login_copied", map[string]string{"user": u.Name})
@@ -148,16 +163,18 @@ func (r *Registry) Renew(ctx context.Context, refresh string) (Tokens, error) {
 	return t, nil
 }
 
-// Revoke ends the connection a token of either kind belongs to, if any.
-func (r *Registry) Revoke(ctx context.Context, token string) error {
-	kind := accessToken
+// Revoke ends the connection a token of either kind belongs to, if any. A
+// refresh token of another client's is left alone; an access token doesn't say
+// whose it is, and whoever has it may as well end it.
+func (r *Registry) Revoke(ctx context.Context, token, client string) error {
+	kind, hash := accessToken, hashToken(token)
 	if r.isOurs(refreshToken, token) {
-		kind = refreshToken
+		kind, hash = refreshToken, hashRefresh(token, client)
 	}
 	if !r.isOurs(kind, token) {
 		return ErrForged
 	}
-	userID, connID, err := r.st.TokenOwner(ctx, hashToken(token), kind == refreshToken, r.o.Now())
+	userID, connID, err := r.st.TokenOwner(ctx, hash, kind == refreshToken, r.o.Now())
 	if err == nil {
 		err = r.st.EndConnection(ctx, userID, connID)
 	}

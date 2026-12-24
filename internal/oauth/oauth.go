@@ -26,7 +26,7 @@ const (
 	// ClientID is what an MCP client on the person's own computer calls
 	// itself. It has no secret: what protects a login is that it is only sent
 	// to that computer.
-	ClientID = "eve-mcp"
+	ClientID = accounts.LocalClient
 	// ChatGPT and Claude on the web call themselves by the address of a
 	// document about them. It is never fetched: what matters of it is in
 	// clients.
@@ -198,7 +198,7 @@ func (s *Server) redeem(ctx context.Context, form url.Values) (accounts.Tokens, 
 		form.Get("client_id") != l.req.ClientID || form.Get("redirect_uri") != l.req.RedirectURI || form.Get("resource") != s.Resource {
 		return accounts.Tokens{}, accounts.ErrEnded
 	}
-	t, connID, err := s.Users.Connect(ctx, l.user)
+	t, connID, err := s.Users.Connect(ctx, l.user, l.req.ClientID)
 	if err != nil {
 		return accounts.Tokens{}, err
 	}
@@ -253,7 +253,7 @@ func (s *Server) Token(w http.ResponseWriter, r *http.Request) {
 			refuse(w, http.StatusBadRequest, "invalid_target")
 			return
 		}
-		t, err = s.Users.Renew(r.Context(), f.Get("refresh_token"))
+		t, err = s.Users.Renew(r.Context(), f.Get("refresh_token"), f.Get("client_id"))
 	default:
 		refuse(w, http.StatusBadRequest, "unsupported_grant_type")
 		return
@@ -280,7 +280,7 @@ func (s *Server) Revoke(w http.ResponseWriter, r *http.Request) {
 	if !form(w, r) {
 		return
 	}
-	err := s.Users.Revoke(r.Context(), r.PostForm.Get("token"))
+	err := s.Users.Revoke(r.Context(), r.PostForm.Get("token"), r.PostForm.Get("client_id"))
 	if errors.Is(err, accounts.ErrForged) {
 		s.Forged(r)
 	} else if err != nil {

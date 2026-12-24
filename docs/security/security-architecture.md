@@ -54,7 +54,8 @@ never fetches them; it has their redirects built in.
 | ChatGPT | `https://chatgpt.com/oauth/client.json` | `https://chatgpt.com/connector_platform_oauth_redirect` |
 | Claude on the web and phone | `https://claude.ai/oauth/mcp-oauth-client-metadata` | `https://claude.ai/api/mcp/auth_callback` |
 
-A code works only for the client it was made for.
+A code and a refresh token work only for the client they were made for: the stored hash of a
+refresh token includes the client ID, except for `eve-mcp`.
 
 | | Lasts | Used again |
 | --- | --- | --- |
