@@ -1,8 +1,8 @@
 {{define "content"}}
 <div class="gate">
 <h1>Sign in</h1>
-{{if .Next}}<p>A program on this computer wants to connect to your account. Sign in first; you decide on the next page.</p>
-{{else}}<p>This server keeps your EVE Online characters' data up to date and lets Claude Code or Codex work with it.</p>{{end}}
+{{if .Next}}<p>A program wants to connect to your account. Sign in first; you decide on the next page.</p>
+{{else}}<p>This server keeps your EVE Online characters' data up to date and lets Claude, ChatGPT or Codex work with it.</p>{{end}}
 <form method="post" action="/login">{{with .Next}}<input type="hidden" name="next" value="{{.}}">{{end}}<button class="main wide">Sign in with Discord</button></form>
 <p class="hint">Only people the admin has added can sign in. Discord only tells this server who you are.</p>
 </div>

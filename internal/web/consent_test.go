@@ -14,6 +14,7 @@ import (
 
 	"github.com/Coop25/eve-mcp/internal/accounts"
 	"github.com/Coop25/eve-mcp/internal/discord"
+	"github.com/Coop25/eve-mcp/internal/security"
 )
 
 const verifier = "a-verifier-that-is-long-enough-to-be-accepted"
@@ -122,6 +123,62 @@ func TestConsent_NothingLeavesThisComputer(t *testing.T) {
 	}
 }
 
+// A login that leaves this computer says for whom it is.
+func TestConsent_NamesTheWebClient(t *testing.T) {
+	f := setup(t)
+	for name, c := range map[string][2]string{
+		"ChatGPT": {"https://chatgpt.com/oauth/client.json", "https://chatgpt.com/connector_platform_oauth_redirect"},
+		"Claude":  {"https://claude.ai/oauth/mcp-oauth-client-metadata", "https://claude.ai/api/mcp/auth_callback"},
+	} {
+		at := authorize(func(q url.Values) { q.Set("client_id", c[0]); q.Set("redirect_uri", c[1]) })
+		if b := f.get(at).Body.String(); !strings.Contains(b, "<strong>"+name+"</strong>") || strings.Contains(b, "on this computer") || !strings.Contains(b, `value="connect"`) {
+			t.Errorf("%s: %s", name, b)
+		}
+		if to := f.post(at, "answer", "connect").Header().Get("Location"); !strings.HasPrefix(to, c[1]+"?") || !strings.Contains(to, "code=") {
+			t.Errorf("%s: sent to %s", name, to)
+		}
+	}
+	if b := f.get(authorize(nil)).Body.String(); !strings.Contains(b, "on this computer") {
+		t.Error("a program here is not said to be here")
+	}
+}
+
+// ChatGPT's own servers may use what programs need from any country, and nothing else.
+func TestPanel_ChatGPTFromAbroad(t *testing.T) {
+	f := setup(t)
+	f.bans.Clouds = security.NewClouds("", nil)
+	try := func(method, path, ip string) int {
+		r := newRequest(method, path, url.Values{"client_id": {"eve-mcp"}, "grant_type": {"x"}})
+		r.Header.Del("Origin")
+		r.Header.Set("Cf-Connecting-Ip", ip)
+		r.Header.Set("Cf-Ipcountry", "JP")
+		return f.do(r).Code
+	}
+	const chatGPT = "104.210.139.200"
+	for _, p := range everyPath { // even as the admin
+		if c := try("GET", p, chatGPT); c != 403 {
+			t.Errorf("%s: %d", p, c)
+		}
+	}
+	if c := try("GET", authorize(nil), chatGPT); c != 403 {
+		t.Errorf("the question to the person: %d", c)
+	}
+	if c := try("GET", "/.well-known/oauth-authorization-server", chatGPT); c != 200 {
+		t.Errorf("metadata: %d", c)
+	}
+	for _, p := range []string{"/oauth/token", "/oauth/revoke"} {
+		if c := try("POST", p, chatGPT); c == 403 {
+			t.Errorf("%s: %d", p, c)
+		}
+	}
+	if bans, _, _ := f.bans.List(ctx); len(bans) != 0 {
+		t.Errorf("bans %+v", bans)
+	}
+	if c := try("POST", "/oauth/token", "198.51.100.7"); c != 403 {
+		t.Errorf("somebody else: %d", c)
+	}
+}
+
 func TestLogin_NextStaysHere(t *testing.T) {
 	f := setup(t)
 	f.session = nil
@@ -194,7 +251,8 @@ func TestConnectPage(t *testing.T) {
 	f.as(f.A)
 	b := f.get("/connect").Body.String()
 	for _, want := range []string{"claude mcp add --scope user --transport http --client-id eve-mcp eve https://eve-mcp.example.com/mcp",
-		"codex mcp add eve --url https://eve-mcp.example.com/mcp --oauth-client-id eve-mcp", "/connections/" + id + "/disconnect"} {
+		"codex mcp add eve --url https://eve-mcp.example.com/mcp --oauth-client-id eve-mcp", "/connections/" + id + "/disconnect",
+		"ChatGPT", "claude.ai", ">https://eve-mcp.example.com/mcp<"} {
 		if !strings.Contains(b, want) {
 			t.Errorf("page lacks %q", want)
 		}

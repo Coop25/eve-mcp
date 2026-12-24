@@ -1,6 +1,6 @@
 {{define "content"}}
 <h1>Connect</h1>
-<p class="sub">Give Claude Code or Codex access to your characters. They reach your characters only, and do in EVE only what you turned on under a character's options.</p>
+<p class="sub">Give Claude, ChatGPT or Codex access to your characters. They reach your characters only, and do in EVE only what you turned on under a character's options.</p>
 
 <div class="pair">
 <section class="steps">
@@ -21,6 +21,24 @@
 <li><p>Log in, if your browser didn't open by itself. Choose Connect there.</p>
 <div class="cmd"><pre id="codex-login">codex mcp login eve</pre><button type="button" data-copy="codex-login" hidden>Copy</button></div></li>
 <li><p>Ask it something, such as “What are my EVE characters training?”</p></li>
+</ol>
+</section>
+<section class="steps">
+<h2>ChatGPT, on the web and phone</h2>
+<ol>
+<li><p>On a computer, open <a href="https://chatgpt.com/plugins">chatgpt.com/plugins</a>, press + and choose “Add custom MCP server”. Not every ChatGPT plan has it.</p></li>
+<li><p>Name it EVE, choose OAuth, and give this as the server URL:</p>
+<div class="cmd"><pre id="chatgpt-url">{{.PublicURL}}</pre><button type="button" data-copy="chatgpt-url" hidden>Copy</button></div></li>
+<li><p>If it asks how to identify itself, choose CIMD. Create and install it, then choose Connect on this website.</p></li>
+</ol>
+</section>
+<section class="steps">
+<h2>Claude, on the web and phone</h2>
+<ol>
+<li><p>On <a href="https://claude.ai/">claude.ai</a>, open the connectors in the settings and add a custom connector with this URL:</p>
+<div class="cmd"><pre id="claude-url">{{.PublicURL}}</pre><button type="button" data-copy="claude-url" hidden>Copy</button></div></li>
+<li><p>For the sign-in choose OAuth with “Claude's OAuth client (CIMD)”. Then choose Connect on this website.</p></li>
+<li><p>Use the same Claude account on your phone. The connector is there too.</p></li>
 </ol>
 </section>
 </div>

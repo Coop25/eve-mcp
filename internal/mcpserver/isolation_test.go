@@ -194,7 +194,8 @@ func TestPublic_SaysWhereToLogIn(t *testing.T) {
 
 func TestClientName(t *testing.T) {
 	e := newEndpoint(t)
-	for ua, want := range map[string]string{"claude-code/2.1.355 (sdk-cli)": "Claude Code", "codex-mcp-client/0.179.0": "Codex", "<b>curl": "Another MCP client", "": "Another MCP client"} {
+	for ua, want := range map[string]string{"claude-code/2.1.355 (sdk-cli)": "Claude Code", "codex-mcp-client/0.179.0": "Codex",
+		"openai-mcp/1.0.0": "ChatGPT", "Claude-User": "Claude", "<b>curl": "Another MCP client", "": "Another MCP client"} {
 		e.request(listCall, header("User-Agent", ua))
 		if l, err := e.users.Of(e.users.A).Connections(ctx); err != nil || len(l) != 1 || l[0].Client != want {
 			t.Errorf("%q: %+v %v", ua, l, err)

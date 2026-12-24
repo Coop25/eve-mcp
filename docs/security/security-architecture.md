@@ -33,18 +33,28 @@ panel's host serves login, consent, token and revocation. The MCP host serves `/
 
 1. The client calls `/mcp` without a token and gets 401 with the address of a document. That
    names the panel as the place to log in.
-2. The client opens the browser at `/oauth/authorize`. The request must name the client
-   `eve-mcp`, PKCE with S256, this server as `resource`, and a redirect to
-   `http://localhost:<port>/callback` or `http://127.0.0.1:<port>/callback`. Anything else
-   gets an error page, never a redirect. So a website can't receive a login.
+2. The client opens the browser at `/oauth/authorize`. The request must name a known
+   client, PKCE with S256, this server as `resource`, and a redirect that belongs to that
+   client (table below). Anything else gets an error page, never a redirect. So no other
+   website can receive a login.
 3. Whoever is not signed in goes through the Discord login and comes back to the same request.
-4. The page asks whether to connect Claude Code or Codex to this account, by name. It always
+4. The page asks whether to connect the client to this account, by name, and says when it is
+   ChatGPT or Claude on the web. It always
    asks. Otherwise another program on the computer could connect itself unseen.
 5. **Connect** sends a code to the client. The client redeems it at `/oauth/token` from its own
    program, not the browser, with the PKCE verifier.
 
-There is one fixed client without a secret, and no client registration: that would be one
-more thing open to strangers.
+There are three fixed clients without a secret, and no client registration: that would be one
+more thing open to strangers. The last two IDs are addresses of documents (CIMD). The server
+never fetches them; it has their redirects built in.
+
+| Client | Client ID | Its logins go only to |
+| --- | --- | --- |
+| Claude Code, Codex | `eve-mcp` | `http://localhost:<port>/callback`, `http://127.0.0.1:<port>/callback` |
+| ChatGPT | `https://chatgpt.com/oauth/client.json` | `https://chatgpt.com/connector_platform_oauth_redirect` |
+| Claude on the web and phone | `https://claude.ai/oauth/mcp-oauth-client-metadata` | `https://claude.ai/api/mcp/auth_callback` |
+
+A code works only for the client it was made for.
 
 | | Lasts | Used again |
 | --- | --- | --- |
@@ -87,8 +97,15 @@ In this order:
 
 - Cloudflare WAF rate-limit rule on everything that answers before a login: `/mcp`, `/login*`
   and `/oauth/*`. 120 requests per minute per address, or 20 per 10 seconds.
-- Cloudflare WAF custom rule: block both hostnames for every country but the US.
-  The app checks the same thing again.
+- Cloudflare WAF custom rule: block both hostnames for every country but the US,
+  except the paths for programs: `/mcp`, `/oauth/token`, `/oauth/revoke` and `/.well-known/*`.
+  The app checks the country again, on every path.
+- ChatGPT and Claude on the web call from servers of their own, ChatGPT's in many countries. The
+  addresses OpenAI publishes (built in, and read again every day) and Anthropic's (built in) are
+  let through from any country on the MCP listener and on the panel's paths for programs. On
+  every other page they need to be in the US like anybody, so they never help a person in. They
+  are never banned, since many people share them. A list that is broken, or has a network wider
+  than a /16 (IPv6: /32), is ignored and the last one stays.
 - Bans and the country check hold for both listeners.
 - Address ban: 5 failures from one address within 24 hours ban it for good. A failure is a
   made-up MCP token or login code, a Discord account that is not a user, or a made-up Discord
@@ -147,7 +164,7 @@ In this order:
 | --- | --- | --- |
 | `EVE_MCP_SECRET_KEY` | `.env` (mode 600), offline copy in the password manager | In the database, in backups, in git |
 | EVE refresh tokens | In the user's encrypted file, sealed once more with AES-256-GCM under a key per user | Logged, returned by any endpoint, written unsealed |
-| MCP access and refresh tokens | SHA-256 on the server; the client keeps the real ones on the user's computer | On a page, in logs, in clear in the database |
+| MCP access and refresh tokens | SHA-256 on the server; the client keeps the real ones, on the user's computer or, for ChatGPT and Claude on the web, on their servers | On a page, in logs, in clear in the database |
 | Panel sessions | Hash in memory; a cookie in the browser | On disk |
 | EVE and Discord client secrets, tunnel token, webhook | `.env` | Logged |
 
@@ -309,6 +326,7 @@ A second way in for when Cloudflare is down or misconfigured. Off unless
   developer application) and Discord accounts. Members are asked to protect their Discord
   account; the panel can't check it.
 - Claude Code and Codex get their tokens through the browser and keep them on the computer.
+  ChatGPT and Claude on the web keep theirs on OpenAI's and Anthropic's servers.
   Nothing is copied, and no secret goes into their configuration.
 - Malware on that computer can take those tokens. They open that one user's data until
   somebody disconnects them.

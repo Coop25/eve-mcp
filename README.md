@@ -1,13 +1,13 @@
 # eve-mcp
 
-A server you run at home that lets Claude Code and Codex answer questions about your EVE
+A server you run at home that lets Claude, ChatGPT and Codex answer questions about your EVE
 Online characters. It keeps their data up to date from EVE's official API (ESI) and hands it
 over through MCP, the protocol those programs use to reach outside tools. It only reads, unless
 you let it do things in the game for a character; most of those wait for your approval on the
 panel each time.
 
 You are the admin and decide who else may use it. Everybody logs in with Discord, adds their
-own characters, and connects their own Claude Code or Codex. Each person reaches their own
+own characters, and connects their own Claude, ChatGPT or Codex. Each person reaches their own
 characters and nobody else's.
 
 [What it can do](#what-it-can-do) · [Switches](#switches) ·
@@ -16,7 +16,7 @@ characters and nobody else's.
 **Setting up:** [what you need](#what-you-need) ·
 [EVE](#1-eve-application) · [Discord](#2-discord-application) ·
 [Cloudflare](#3-cloudflare) · [start it](#4-start-it) · [first login](#5-first-login) ·
-[connect a client](#6-connect-claude-code-or-codex) · [checklist](#7-checklist)
+[connect a client](#6-connect-claude-chatgpt-or-codex) · [checklist](#7-checklist)
 
 **Running it:** [people](#people) · [what the admin can see](#what-the-admin-can-and-cannot-see) ·
 [backups](#backups) · [upgrading from v0.1.0](#upgrading-from-v010) · [local door](#if-cloudflare-is-down-the-local-door) ·
@@ -24,7 +24,7 @@ characters and nobody else's.
 
 ## What it can do
 
-You ask in your own words, and Claude Code or Codex picks the tool.
+You ask in your own words, and the program you connected picks the tool.
 
 | About | Tools |
 | --- | --- |
@@ -89,6 +89,7 @@ ship.
   gets into your Discord account is the admin here. Turn on two-factor authentication there,
   with a hardware key if you have one. The server doesn't check that you did.
 - To be in the US. Requests from any other country are refused, and the address is banned.
+  Only ChatGPT's and Claude's own servers may call from elsewhere.
 
 Every value you collect goes into one file, `.env`. Start from
 [`.env.example`](.env.example), which has them in the same order as the steps below.
@@ -258,10 +259,12 @@ at Cloudflare. Never forward ports to the server.
    **Block**:
 
    ```
-   (http.host in {"eve.example.com" "eve-mcp.example.com"} and ip.src.country ne "US")
+   (http.host in {"eve.example.com" "eve-mcp.example.com"} and ip.src.country ne "US" and not http.request.uri.path in {"/mcp" "/oauth/token" "/oauth/revoke"} and not starts_with(http.request.uri.path, "/.well-known/"))
    ```
 
-   The server bans those addresses itself. This stops them before they reach your house. Keep
+   The server bans those addresses itself. This stops most before they reach your house. The
+   paths left out are the ones programs use: ChatGPT calls from many countries. There the
+   server itself lets in only the US and the addresses OpenAI and Anthropic publish. Keep
    **Network > IP Geolocation** on: without the country the server refuses everyone.
 
 3. **Rule: not too fast.** Make a rate limiting rule for the paths that answer before anybody
@@ -275,7 +278,7 @@ at Cloudflare. Never forward ports to the server.
    20 there. It also has only one such rule, and it covers the whole domain.
 
 4. **No bot checks on these two hosts.** Cloudflare can ask visitors to prove they are human.
-   Claude Code and Codex are programs and can't. Claude Code even fetches its login from the
+   Claude, ChatGPT and Codex call as programs and can't. Claude Code even fetches its login from the
    *panel's* host with a program and not with your browser (it calls itself `Bun/1.5.0`, in our
    test). With a check in the way, the browser part works and the login still fails. So:
    - Turn **Bot Fight Mode** off, in the security settings under bot traffic. It covers the
@@ -347,7 +350,7 @@ in and to agree. For a character on another EVE account, choose "Log in with a d
 account" there, or use a private window. The Overview page shows how fresh each character's
 data is.
 
-## 6. Connect Claude Code or Codex
+## 6. Connect Claude, ChatGPT or Codex
 
 The Connect page has these commands with your address filled in.
 
@@ -363,6 +366,23 @@ claude mcp login eve
 ```sh
 codex mcp add eve --url https://eve-mcp.example.com/mcp --oauth-client-id eve-mcp
 ```
+
+**ChatGPT, on the web and phone.** Adding it works only on the web:
+
+1. Open <https://chatgpt.com/plugins>, press **+** and choose **Add custom MCP server**. If that
+   is missing, your plan or workspace doesn't allow it.
+2. Give `https://eve-mcp.example.com/mcp` as the server URL and choose **OAuth**. If it asks how
+   to identify itself, choose CIMD. A client ID isn't needed.
+3. Create the plugin, install it, and log in.
+
+OpenAI doesn't say clearly whether such a plugin also works in the phone app and with dots. Look
+for it there under the plugins.
+
+**Claude, on the web and phone:** on <https://claude.ai> add a custom connector in the settings,
+with `https://eve-mcp.example.com/mcp` as the URL, OAuth as the sign-in and "Claude's OAuth client
+(CIMD)". The phone app has it too, with the same account.
+
+What these two read for you goes through OpenAI's or Anthropic's servers and into your chats there.
 
 The browser opens and asks whether to connect the program to your account. Press **Connect**
 only if you just started this yourself. There is no password or token to copy.
@@ -406,7 +426,7 @@ What you can do on the People page:
 
 | Button | What it does | Undo |
 | --- | --- | --- |
-| Disconnect MCP | Their Claude Code and Codex stop at the next request | They log in again |
+| Disconnect MCP | Their programs stop at the next request | They log in again |
 | Disconnect MCP for everyone | The same for all, you included | Each logs in again |
 | Suspend | Stops their website, MCP and syncing. Their data stays | Restore |
 | Cut off everyone | Suspends all members, and closes MCP for you too | Let everyone back in |
@@ -521,6 +541,12 @@ The new version reads much more and has the [switches](#switches). Do these in o
 
 All switches start off. In v0.1.0 EVE was also asked for each character's location, though nothing
 used it. The login the server gets in step 4 no longer includes that, unless you turn on Location.
+
+## Upgrading to ChatGPT and Claude on the web
+
+Change the Cloudflare rule for the US as in [step 3](#3-cloudflare). With the old one ChatGPT is
+blocked whenever it calls from another country. If an address of ChatGPT's was banned before, that
+ban no longer matters for it.
 
 ## If Cloudflare is down: the local door
 

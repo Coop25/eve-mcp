@@ -40,6 +40,7 @@ func (s *userPages) disconnect(w http.ResponseWriter, r *http.Request, sp *accou
 type consentData struct {
 	Problem string // why this cannot be agreed to
 	Name    string
+	Client  string // one on the web, or "" for one on this computer
 	Action  string // where the answer goes
 }
 
@@ -47,8 +48,8 @@ type consentData struct {
 // It always asks: otherwise any program on their computer could connect itself
 // unseen.
 func (s *userPages) consent(w http.ResponseWriter, r *http.Request, _ *accounts.Space) {
-	if _, ok := s.request(w, r); ok {
-		s.render(w, r, "consent", "Connect to your account?", consentData{Name: who(r).Name, Action: r.URL.RequestURI()})
+	if req, ok := s.request(w, r); ok {
+		s.render(w, r, "consent", "Connect to your account?", consentData{Name: who(r).Name, Client: req.WebClient(), Action: r.URL.RequestURI()})
 	}
 }
 

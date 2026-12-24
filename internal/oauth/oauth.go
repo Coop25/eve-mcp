@@ -1,5 +1,5 @@
 // Package oauth is the login for MCP clients: a small OAuth 2.1 server with
-// one fixed public client, as the MCP specification of 2025-11-25 asks for.
+// a few fixed public clients, as the MCP specification of 2025-11-25 asks for.
 // Who the person is, the panel finds out; the tokens are accounts' business.
 package oauth
 
@@ -23,9 +23,15 @@ import (
 )
 
 const (
-	// ClientID is what every MCP client calls itself. It has no secret: what
-	// protects a login is that it is only sent to the person's own computer.
+	// ClientID is what an MCP client on the person's own computer calls
+	// itself. It has no secret: what protects a login is that it is only sent
+	// to that computer.
 	ClientID = "eve-mcp"
+	// ChatGPT and Claude on the web call themselves by the address of a
+	// document about them. It is never fetched: what matters of it is in
+	// clients.
+	chatGPTID = "https://chatgpt.com/oauth/client.json"
+	claudeID  = "https://claude.ai/oauth/mcp-oauth-client-metadata"
 
 	// The paths on the panel's host.
 	AuthorizePath = "/oauth/authorize"
@@ -66,12 +72,41 @@ type login struct {
 }
 
 // Request is a client's checked wish to be connected.
-type Request struct{ RedirectURI, State, Challenge string }
+type Request struct{ ClientID, RedirectURI, State, Challenge string }
+
+// WebClient is the name of a client that runs on the web, or "" for one on the
+// person's own computer.
+func (r Request) WebClient() string { return clients[r.ClientID].name }
 
 // RequestError says what is wrong with an authorization request.
 type RequestError string
 
 func (e RequestError) Error() string { return string(e) }
+
+// client is somebody who may ask for a login.
+type client struct {
+	name     string // of one on the web
+	redirect string // the only address its logins are sent to; "" is this computer
+}
+
+// clients are all there are (SEC-80). There is no registration.
+var clients = map[string]client{
+	ClientID:  {},
+	chatGPTID: {"ChatGPT", "https://chatgpt.com/connector_platform_oauth_redirect"},
+	claudeID:  {"Claude", "https://claude.ai/api/mcp/auth_callback"},
+}
+
+func (c client) mayGoTo(uri string) bool {
+	if c.redirect != "" {
+		return uri == c.redirect
+	}
+	m := loopback.FindStringSubmatch(uri)
+	if m == nil {
+		return false
+	}
+	port, err := strconv.ParseUint(m[1], 10, 16)
+	return err == nil && port != 0
+}
 
 var (
 	loopback  = regexp.MustCompile(`^http://(?:localhost|127\.0\.0\.1):([1-9][0-9]{0,4})/callback$`)
@@ -87,13 +122,13 @@ func (s *Server) Parse(q url.Values) (Request, error) {
 			return Request{}, RequestError(name + " is given twice")
 		}
 	}
-	r := Request{RedirectURI: q.Get("redirect_uri"), State: q.Get("state"), Challenge: q.Get("code_challenge")}
-	m := loopback.FindStringSubmatch(r.RedirectURI)
+	r := Request{ClientID: q.Get("client_id"), RedirectURI: q.Get("redirect_uri"), State: q.Get("state"), Challenge: q.Get("code_challenge")}
+	c, known := clients[r.ClientID]
 	switch {
-	case q.Get("client_id") != ClientID:
-		return Request{}, RequestError("the client ID is not " + ClientID)
-	case m == nil:
-		return Request{}, RequestError("the login would be sent to another address than this computer")
+	case !known:
+		return Request{}, RequestError("the client ID is not " + ClientID + ", ChatGPT's or Claude's")
+	case !c.mayGoTo(r.RedirectURI):
+		return Request{}, RequestError("the login would be sent to an address that does not belong to this program")
 	case q.Get("response_type") != "code":
 		return Request{}, RequestError("response_type is not code")
 	case q.Get("code_challenge_method") != "S256" || !challenge.MatchString(r.Challenge):
@@ -102,9 +137,6 @@ func (s *Server) Parse(q url.Values) (Request, error) {
 		return Request{}, RequestError("the client asks for another server than " + s.Resource)
 	case len(r.State) > maxState:
 		return Request{}, RequestError("state is too long")
-	}
-	if port, err := strconv.ParseUint(m[1], 10, 16); err != nil || port == 0 {
-		return Request{}, RequestError("the port of redirect_uri is not a port")
 	}
 	return r, nil
 }
@@ -163,7 +195,7 @@ func (s *Server) redeem(ctx context.Context, form url.Values) (accounts.Tokens, 
 	sum := sha256.Sum256([]byte(form.Get("code_verifier")))
 	if !verifier.MatchString(form.Get("code_verifier")) ||
 		subtle.ConstantTimeCompare([]byte(base64.RawURLEncoding.EncodeToString(sum[:])), []byte(l.req.Challenge)) != 1 ||
-		form.Get("redirect_uri") != l.req.RedirectURI || form.Get("resource") != s.Resource {
+		form.Get("client_id") != l.req.ClientID || form.Get("redirect_uri") != l.req.RedirectURI || form.Get("resource") != s.Resource {
 		return accounts.Tokens{}, accounts.ErrEnded
 	}
 	t, connID, err := s.Users.Connect(ctx, l.user)
@@ -196,7 +228,8 @@ func form(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
-	if err := r.ParseForm(); err != nil || r.PostForm.Get("client_id") != ClientID {
+	err := r.ParseForm()
+	if _, known := clients[r.PostForm.Get("client_id")]; err != nil || !known {
 		refuse(w, http.StatusBadRequest, "invalid_client")
 		return false
 	}
@@ -262,12 +295,15 @@ func (s *Server) Revoke(w http.ResponseWriter, r *http.Request) {
 // Metadata tells clients where to log in.
 func (s *Server) Metadata(w http.ResponseWriter, _ *http.Request) {
 	answer(w, http.StatusOK, map[string]any{
-		"issuer":                                         s.Issuer,
-		"authorization_endpoint":                         s.Issuer + AuthorizePath,
-		"token_endpoint":                                 s.Issuer + TokenPath,
-		"revocation_endpoint":                            s.Issuer + RevokePath,
-		"response_types_supported":                       []string{"code"},
-		"grant_types_supported":                          []string{"authorization_code", "refresh_token"},
+		"issuer":                   s.Issuer,
+		"authorization_endpoint":   s.Issuer + AuthorizePath,
+		"token_endpoint":           s.Issuer + TokenPath,
+		"revocation_endpoint":      s.Issuer + RevokePath,
+		"response_types_supported": []string{"code"},
+		"grant_types_supported":    []string{"authorization_code", "refresh_token"},
+		// Every login can be renewed. ChatGPT only counts on it when told so.
+		"scopes_supported":                               []string{"offline_access"},
+		"client_id_metadata_document_supported":          true,
 		"code_challenge_methods_supported":               []string{"S256"},
 		"token_endpoint_auth_methods_supported":          []string{"none"},
 		"revocation_endpoint_auth_methods_supported":     []string{"none"},

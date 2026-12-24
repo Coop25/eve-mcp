@@ -279,6 +279,24 @@ func TestBan_OutsideTheUS(t *testing.T) {
 	}
 }
 
+func TestPublic_ChatGPTFromAbroad(t *testing.T) {
+	e := newEndpoint(t)
+	e.sec.Bans.Clouds = security.NewClouds("", nil)
+	from := func(r *http.Request) {
+		r.Header.Set("Cf-Connecting-Ip", "104.210.139.200")
+		r.Header.Set("Cf-Ipcountry", "JP")
+	}
+	if w := e.request(listCall, from); w.Code != 200 {
+		t.Errorf("with a login: %d", w.Code)
+	}
+	if w := e.request(listCall, from, header("Authorization", "")); w.Code != 401 {
+		t.Errorf("without one: %d", w.Code)
+	}
+	if rows := e.auditRows(); len(rows) != 1 || rows[0].Country != "JP" {
+		t.Errorf("audit %+v", rows)
+	}
+}
+
 func TestBan_StoreFailureRefuses(t *testing.T) {
 	e := newEndpoint(t)
 	_ = e.users.Shared().Close()
