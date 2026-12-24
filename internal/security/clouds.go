@@ -115,9 +115,16 @@ func parseRanges(b []byte) ([]netip.Prefix, error) {
 	}
 	var l []netip.Prefix
 	for _, e := range list.Prefixes {
-		p, err := netip.ParsePrefix(e.V4 + e.V6)
+		text := e.V4
+		if text == "" {
+			text = e.V6
+		}
+		p, err := netip.ParsePrefix(text)
 		if err != nil {
 			return nil, err
+		}
+		if (e.V4 != "") == (e.V6 != "") || p.Addr().Is4() != (e.V4 != "") {
+			return nil, fmt.Errorf("%q and %q are not one address range", e.V4, e.V6)
 		}
 		if a := p.Addr(); a.Is4In6() || a.Is4() && p.Bits() < minBits4 || a.Is6() && p.Bits() < minBits6 {
 			return nil, fmt.Errorf("%s is too wide", p)
