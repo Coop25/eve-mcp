@@ -57,6 +57,9 @@ const (
 // ban, so the panel lets its owner in from a banned address.
 type Bans struct {
 	Listed int // how many List returns at most
+	// Clouds are never banned: others share those addresses. They are served
+	// from any country, but only by AdmitProgram.
+	Clouds *Clouds
 
 	st     *store.Shared
 	alerts *Alerter
@@ -95,6 +98,8 @@ func (b *Bans) Admit(ctx context.Context, ip netip.Addr, country string) (Verdic
 	switch {
 	case Served(ip, country):
 		return Admitted, nil
+	case b.Clouds.Has(ip):
+		return Refused, nil
 	case !ip.IsValid() || country == "" || country == "XX": // XX: Cloudflare does not know
 		b.alerts.Notify("unknown_origin", map[string]string{"source_ip": ip.String(), "country": country})
 		return Refused, nil
@@ -105,8 +110,20 @@ func (b *Bans) Admit(ctx context.Context, ip netip.Addr, country string) (Verdic
 	return NewlyBanned, nil
 }
 
+// AdmitProgram is Admit for what only programs ask for, which has a login of
+// its own: ChatGPT and Claude on the web may do so from any country.
+func (b *Bans) AdmitProgram(ctx context.Context, ip netip.Addr, country string) (Verdict, error) {
+	if b.Clouds.Has(ip) {
+		return Admitted, nil
+	}
+	return b.Admit(ctx, ip, country)
+}
+
 // Fail counts a failed sign-in and bans the address at the fifth in a day.
 func (b *Bans) Fail(ctx context.Context, ip netip.Addr, country string) (banned bool, err error) {
+	if b.Clouds.Has(ip) {
+		return false, nil
+	}
 	key, now := banKey(ip), b.now()
 	b.mu.Lock()
 	var recent []time.Time

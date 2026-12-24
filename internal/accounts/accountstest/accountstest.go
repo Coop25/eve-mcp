@@ -101,7 +101,7 @@ func (f *Fixture) Advance(d time.Duration) { f.ahead.Add(int64(d)) }
 // Login connects an MCP client for u as they are now.
 func (f *Fixture) Login(u accounts.User) accounts.Tokens {
 	f.t.Helper()
-	tok, _, err := f.Connect(context.Background(), f.User(u.DiscordID))
+	tok, _, err := f.Connect(context.Background(), f.User(u.DiscordID), accounts.LocalClient)
 	if err != nil {
 		f.t.Fatal(err)
 	}

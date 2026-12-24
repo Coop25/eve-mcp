@@ -89,12 +89,13 @@ func run(ctx context.Context, getenv func(string) string, ready func(panelAddr, 
 
 // options are what tests replace.
 type options struct {
-	logTo    io.Writer
-	ready    func(panelAddr, publicAddr string)
-	esiBase  string
-	sso      sso.Options     // URLs only
-	discord  discord.Options // URLs only
-	doorPoll time.Duration
+	logTo     io.Writer
+	ready     func(panelAddr, publicAddr string)
+	esiBase   string
+	sso       sso.Options     // URLs only
+	discord   discord.Options // URLs only
+	cloudsURL string
+	doorPoll  time.Duration
 }
 
 func serve(ctx context.Context, cfg config.Config, o options) error {
@@ -120,6 +121,7 @@ func serve(ctx context.Context, cfg config.Config, o options) error {
 
 	audit := security.NewAudit(st)
 	bans := security.NewBans(st, alerts, time.Now)
+	bans.Clouds = security.NewClouds(cmp.Or(o.cloudsURL, security.ChatGPTRanges), nil)
 	if cfg.AlertDiscordWebhook == "" {
 		log.Warn("ALERT_DISCORD_WEBHOOK is not set: nobody will hear about an intrusion")
 	}
@@ -183,6 +185,7 @@ func serve(ctx context.Context, cfg config.Config, o options) error {
 	bg.Go(func() { users.Watch(ctx, usersPoll) })
 	bg.Go(func() { _ = worker.Run(ctx) })
 	bg.Go(func() { prune(ctx, users, audit, log) })
+	bg.Go(func() { refreshClouds(ctx, bans.Clouds, log) })
 	if cfg.LocalPanelURL != "" {
 		local := panelDeps
 		local.Local = true
@@ -284,6 +287,20 @@ func prune(ctx context.Context, users *accounts.Registry, audit *security.Audit,
 			log.Error("prune MCP logins", "err", err)
 		}
 		if !sleep(ctx, daily) {
+			return
+		}
+	}
+}
+
+// refreshClouds keeps up with the addresses ChatGPT uses.
+func refreshClouds(ctx context.Context, c *security.Clouds, log *slog.Logger) {
+	for {
+		wait := daily
+		if err := c.Refresh(ctx); err != nil && ctx.Err() == nil {
+			log.Warn("the list of ChatGPT's addresses was not read; the last one stays", "err", err)
+			wait = refRetry
+		}
+		if !sleep(ctx, wait) {
 			return
 		}
 	}

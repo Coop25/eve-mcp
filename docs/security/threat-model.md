@@ -17,7 +17,7 @@ Companion documents: `security-architecture.md` (the controls) and
 | Live location and current ship | The user's encrypted file, MCP responses | Hunters find and kill my ships; the most dangerous leak in practice |
 | Assets, wallet, journal, orders, blueprints, net worth | The user's encrypted file, MCP responses | Reveals wealth and where it is stored; makes me a target |
 | Skills, clones, implants, fittings | The user's encrypted file, MCP responses | Reveals capabilities and doctrine |
-| MCP login of a user (access and refresh token) | Hashes on the home server; the client's own storage on the user's computer | Opens that user's data until it is ended |
+| MCP login of a user (access and refresh token) | Hashes on the home server; the client's own storage: the user's computer, or OpenAI's or Anthropic's servers | Opens that user's data until it is ended |
 | Members' data and trust | One encrypted file per user | They trusted me with it; the same harm as above, to somebody else |
 | EVE app client secret | `.env` | Lets someone impersonate the app at SSO (no data by itself) |
 | The user's name in the game: mail, contacts, fittings, fleets | EVE, through the options `act_*` | Somebody acts as the user: scams their friends, sets a hostile alliance to blue, empties a fleet |
@@ -57,6 +57,7 @@ Internet ──► Cloudflare edge (US only, rate limit) ──► cloudflared (
                          eve.<domain>              └─► 127.0.0.1:8090 panel ─┴─► encrypted SQLite
 eve-mcp sync worker ──► ESI / EVE SSO / EVE Ref (outbound only)
 panel ──► Discord (outbound only)
+eve-mcp ──► openai.com, for ChatGPT's addresses (outbound only)
 ```
 
 Crossing into the panel requires a Discord login as a user I added. Crossing into the MCP
@@ -75,7 +76,7 @@ Each row names the requirement(s) in `security-requirements.md` that close it.
 | T1 | Scanner reaches the panel over the internet | Only the login pages answer; the app bans repeat offenders and serves only the US (SEC-08, SEC-17, SEC-18, SEC-31) |
 | T2 | The tunnel is misrouted, or a Cloudflare rule is switched off | Neither listener takes the other's credentials; the app checks country and bans itself (SEC-01, SEC-03, SEC-18) |
 | T3 | Stranger calls the public `/mcp` | Without a token of this server there is only the address of the login (SEC-02, SEC-11) |
-| T4 | A website or another program gets itself a login | Logins go only to this computer, need PKCE, and the person is always asked by name (SEC-80, SEC-81, SEC-83, SEC-88) |
+| T4 | A website or another program gets itself a login | Logins go only to this computer or to the fixed callback of ChatGPT or Claude, need PKCE, and the person is always asked by name (SEC-80, SEC-81, SEC-83, SEC-88) |
 | T5 | Stolen MCP login | A copied refresh token ends the connection once both sides have used it; the user or I can disconnect it at once (SEC-84, SEC-86) |
 | T6 | Brute force or flooding of `/mcp` and the login | Tokens too long to guess, Cloudflare rate-limit rule, address bans, US only (SEC-17, SEC-18, SEC-31, SEC-85) |
 | T7 | Location leak to a hunter | Live location tools are not served unless that user turns `location` on for a character, and it is never stored (SEC-20) |
@@ -117,6 +118,13 @@ Each row names the requirement(s) in `security-requirements.md` that close it.
   Disconnect, ends it. A copy used within 60 seconds of the real one is not noticed.
 - **Any program on the user's computer can ask to be connected,** since the client has no
   secret. The page can't tell which program asks. The person has to press **Connect**.
+- **Somebody can send a member the start of their own ChatGPT or Claude login.** If the member
+  presses **Connect**, only the check ChatGPT and Claude make, that the login ends in the
+  browser it began in, keeps the member's data out of the other's account. The page names the
+  service and warns of it. The connection shows on the Connect page and can be ended there.
+- **ChatGPT's and Claude's addresses are never banned** and skip the country check on the paths
+  for programs. Anybody with an account there may call from them. They still need a login, and
+  Cloudflare's rate limit holds. OpenAI decides what is on its list.
 - **Members trust the host.** The app doesn't show me their data, but the server holds the key,
   so I could get at it. The log and the alerts also give away a little: character IDs, and when
   a member adds or loses a character. The README tells them.
@@ -150,5 +158,6 @@ Each row names the requirement(s) in `security-requirements.md` that close it.
   in the middle of a fight, the draft of a mail, which still has to be sent by hand.
 - **Names that look alike** (I and l) are not told apart; the page shows the EVE ID.
 - **The AI client sees the data it asks for.** That is the point of the system; the
-  client must be one I trust (Claude Code, Codex), not a web connector mixed with
-  untrusted tools.
+  client must be one I trust. ChatGPT and Claude on the web also keep the login and the
+  chats on their servers, and may use other connectors in the same chat, which could carry
+  EVE data off. Don't mix this one with tools you don't trust.

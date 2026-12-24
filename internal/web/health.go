@@ -340,7 +340,7 @@ func todosOf(chars []characterHealth, connected bool) []todo {
 	}
 	if len(chars) > 0 && !connected {
 		wait = append(wait, todo{Tone: "wait", Action: "connect", Text: "No program is connected",
-			Detail: "Connect Claude Code or Codex so that it can read your data."})
+			Detail: "Connect Claude, ChatGPT or Codex so that it can read your data."})
 	}
 	return slices.Concat(authorize, sync, wait)
 }

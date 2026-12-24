@@ -199,7 +199,7 @@ func newHandler(tools func(*accounts.Space) []tool, sec Security) *handler {
 func PublicMux(mcpHandler http.Handler, sec Security) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ip, country := security.Source(r)
-		verdict, err := sec.Bans.Admit(r.Context(), ip, country)
+		verdict, err := sec.Bans.AdmitProgram(r.Context(), ip, country)
 		if err != nil {
 			sec.Log.Error("ban list not checked", "err", err)
 			http.Error(w, "internal error", http.StatusInternalServerError)
@@ -300,6 +300,10 @@ func clientName(ua string) string {
 		return "Claude Code"
 	case strings.HasPrefix(ua, "codex"):
 		return "Codex"
+	case strings.HasPrefix(ua, "openai-mcp"):
+		return "ChatGPT"
+	case strings.HasPrefix(ua, "claude-user"):
+		return "Claude"
 	}
 	return "Another MCP client"
 }

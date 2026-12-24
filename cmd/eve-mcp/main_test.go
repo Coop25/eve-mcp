@@ -132,6 +132,7 @@ func start(t *testing.T, e map[string]string, o options) *running {
 		o.logTo = io.Discard
 	}
 	o.discord = fakeDiscord(t)
+	o.cloudsURL = "http://127.0.0.1:1" // nobody there; the built-in list serves
 	ctx, cancel := context.WithCancel(context.Background())
 	ready, done := make(chan struct{}), make(chan error, 1)
 	o.ready = func(panel, public string) { r.panel, r.public = panel, public; close(ready) }
@@ -755,7 +756,7 @@ func TestLocalDoor(t *testing.T) {
 	defer cancel()
 	ready, done := make(chan struct{}), make(chan error, 1)
 	go func() {
-		done <- serve(ctx, cfg, options{logTo: io.Discard, discord: fakeDiscord(t), doorPoll: 10 * time.Millisecond, ready: func(string, string) { close(ready) }})
+		done <- serve(ctx, cfg, options{logTo: io.Discard, discord: fakeDiscord(t), cloudsURL: "http://127.0.0.1:1", doorPoll: 10 * time.Millisecond, ready: func(string, string) { close(ready) }})
 	}()
 	select {
 	case <-ready:

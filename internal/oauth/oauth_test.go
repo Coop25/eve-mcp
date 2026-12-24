@@ -135,6 +135,98 @@ func TestParse(t *testing.T) {
 	}
 }
 
+const (
+	chatGPT         = "https://chatgpt.com/oauth/client.json"
+	chatGPTRedirect = "https://chatgpt.com/connector_platform_oauth_redirect"
+	claude          = "https://claude.ai/oauth/mcp-oauth-client-metadata"
+	claudeRedirect  = "https://claude.ai/api/mcp/auth_callback"
+)
+
+// Each client's logins go to its own address and to no other's (SEC-80).
+func TestParse_ClientsOnTheWeb(t *testing.T) {
+	g := newRig(t)
+	for _, c := range []struct{ id, redirect, name string }{
+		{"eve-mcp", redirect, ""}, {chatGPT, chatGPTRedirect, "ChatGPT"}, {claude, claudeRedirect, "Claude"},
+	} {
+		for _, uri := range []string{redirect, chatGPTRedirect, claudeRedirect, chatGPTRedirect + "/", chatGPTRedirect + "?x=1", "https://chatgpt.com/", "https://claude.ai.evil.example/api/mcp/auth_callback", "http://claude.ai/api/mcp/auth_callback", ""} {
+			q := ask("v")
+			q.Set("client_id", c.id)
+			q.Set("redirect_uri", uri)
+			r, err := g.Parse(q)
+			if (err == nil) != (uri == c.redirect) {
+				t.Errorf("%s to %q: %v", c.id, uri, err)
+			}
+			if err == nil && r.WebClient() != c.name {
+				t.Errorf("%s is called %q", c.id, r.WebClient())
+			}
+		}
+	}
+}
+
+func TestToken_ClientsOnTheWeb(t *testing.T) {
+	g := newRig(t)
+	for id, uri := range map[string]string{chatGPT: chatGPTRedirect, claude: claudeRedirect} {
+		code := func() url.Values {
+			v := rand.Text() + rand.Text()
+			q := ask(v)
+			q.Set("client_id", id)
+			q.Set("redirect_uri", uri)
+			r, err := g.Parse(q)
+			if err != nil {
+				t.Fatal(err)
+			}
+			loc, _ := url.Parse(g.Grant(g.f.User(g.f.A.DiscordID), r))
+			if !strings.HasPrefix(loc.String(), uri+"?") || loc.Query().Get("iss") != issuer {
+				t.Fatalf("sent to %s", loc)
+			}
+			return url.Values{"grant_type": {"authorization_code"}, "client_id": {id}, "code": loc.Query()["code"], "code_verifier": {v}, "redirect_uri": {uri}, "resource": {resource}}
+		}
+		a := post(g.Token, code())
+		if a.Status != 200 || g.who(a.Access) != "Anna" {
+			t.Fatalf("%s: %+v", id, a)
+		}
+		for _, other := range []string{"eve-mcp", chatGPT, claude} { // a login belongs to one client
+			if other == id {
+				continue
+			}
+			if b := post(g.Token, url.Values{"grant_type": {"refresh_token"}, "client_id": {other}, "refresh_token": {a.Refresh}}); b.Error != "invalid_grant" {
+				t.Errorf("%s renews the login of %s: %+v", other, id, b)
+			}
+			post(g.Revoke, url.Values{"client_id": {other}, "token": {a.Refresh}})
+			if g.who(a.Access) != "Anna" {
+				t.Fatalf("%s ended the login of %s", other, id)
+			}
+		}
+		if g.forged != 0 {
+			t.Errorf("%d counted as forged", g.forged)
+		}
+		if a = post(g.Token, url.Values{"grant_type": {"refresh_token"}, "client_id": {id}, "refresh_token": {a.Refresh}}); a.Status != 200 {
+			t.Errorf("%s renews: %+v", id, a)
+		}
+		if r := post(g.Revoke, url.Values{"client_id": {id}, "token": {a.Refresh}}); r.Status != 200 {
+			t.Errorf("%s logs out: %+v", id, r)
+		}
+		f := code()
+		f.Set("client_id", "eve-mcp")
+		if a := post(g.Token, f); a.Error != "invalid_grant" {
+			t.Errorf("another client with the code of %s: %+v", id, a)
+		}
+	}
+}
+
+// What ChatGPT and Claude look for before they use their own client IDs.
+func TestMetadata(t *testing.T) {
+	g := newRig(t)
+	w := httptest.NewRecorder()
+	g.Metadata(w, nil)
+	for _, want := range []string{`"issuer":"` + issuer + `"`, `"client_id_metadata_document_supported":true`, `"token_endpoint_auth_methods_supported":["none"]`,
+		`"authorization_response_iss_parameter_supported":true`, `"code_challenge_methods_supported":["S256"]`, `"scopes_supported":["offline_access"]`} {
+		if !strings.Contains(w.Body.String(), want) {
+			t.Errorf("no %s in %s", want, w.Body)
+		}
+	}
+}
+
 func TestToken_CodeAndRenewal(t *testing.T) {
 	g := newRig(t)
 	a := post(g.Token, g.code(g.f.A))

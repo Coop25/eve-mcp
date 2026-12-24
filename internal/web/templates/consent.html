@@ -2,16 +2,17 @@
 <div class="gate">
 {{if .Problem}}<h1>This can't be connected</h1>
 <p class="problem">This login can't go on: {{.Problem}}.</p>
-<p>Nothing was connected. Start again from your program, with the command on the <a href="/connect">Connect page</a>.</p>
+<p>Nothing was connected. Start again from your program, as described on the <a href="/connect">Connect page</a>.</p>
 {{else}}<h1>Connect to your account?</h1>
-<p>Claude Code or Codex on this computer wants to connect to the account of <strong>{{.Name}}</strong>.</p>
+{{if .Client}}<p><strong>{{.Client}}</strong> on the web wants to connect to the account of <strong>{{.Name}}</strong>. It will work wherever you use your {{.Client}} account, on your phone too.</p>
+{{else}}<p>Claude Code or Codex on this computer wants to connect to the account of <strong>{{.Name}}</strong>.</p>{{end}}
 <ul class="grants">
 <li>It will be able to read the data of your EVE characters.</li>
 <li>It can change something in EVE only if you turned that on in a character's options. What matters waits for your approval on this website.</li>
 <li>It can't change anything here.</li>
 <li>You can disconnect it at any time.</li>
 </ul>
-<p class="caution">{{template "mark" "warn"}}<span>Only go on if you just started this yourself.</span></p>
+<p class="caution">{{template "mark" "warn"}}<span>Only go on if you just started this yourself{{if .Client}}, in your own {{.Client}} account. If somebody sent you here, their account could get your data{{end}}.</span></p>
 <form class="answers" method="post" action="{{.Action}}">
 <button class="main" name="answer" value="connect">Connect</button>
 <button name="answer" value="cancel">Cancel</button>

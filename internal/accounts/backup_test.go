@@ -158,7 +158,7 @@ func TestBackup_RestoreRoundTrip(t *testing.T) {
 	if _, _, err := f.Caller(ctx, login.Access); !errors.Is(err, accounts.ErrEnded) {
 		t.Errorf("an old access token: %v", err)
 	}
-	if _, err := f.Renew(ctx, login.Refresh); !errors.Is(err, accounts.ErrEnded) {
+	if _, err := f.Renew(ctx, login.Refresh, accounts.LocalClient); !errors.Is(err, accounts.ErrEnded) {
 		t.Errorf("an old refresh token: %v", err)
 	}
 	old, _ := filepath.Glob(filepath.Join(f.Options.Dir, "before-restore-*"))

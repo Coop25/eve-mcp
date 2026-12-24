@@ -280,7 +280,11 @@ func (s *server) requireServedAddress(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		verdict, err := s.Bans.Admit(r.Context(), ip, country)
+		admit := s.Bans.Admit
+		if forPrograms(r.URL.Path) {
+			admit = s.Bans.AdmitProgram
+		}
+		verdict, err := admit(r.Context(), ip, country)
 		if err != nil {
 			s.fail(w, "check bans", err)
 			return
@@ -294,6 +298,11 @@ func (s *server) requireServedAddress(next http.Handler) http.Handler {
 		}
 		http.Error(w, "forbidden", http.StatusForbidden)
 	})
+}
+
+// forPrograms reports whether only programs ask for path, not browsers.
+func forPrograms(path string) bool {
+	return path == oauth.TokenPath || path == oauth.RevokePath || strings.HasPrefix(path, "/.well-known/")
 }
 
 func (s *server) requireHost(next http.Handler) http.Handler {
