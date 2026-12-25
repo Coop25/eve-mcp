@@ -117,6 +117,6 @@ interfaces of the plan.
 
 - **Miasmos** with 4 Inertial Stabilizers II, a 10MN Afterburner II, 3 Medium Shield Extender I and a Medium Low
   Friction Nozzle Joints II, simulated in the game on 2026-12-25: hitpoints, EHP, speed, align time, capacitor, CPU,
-  powergrid, targeting and cargo all match to the digits shown. `TestCheck_LikeTheGame` keeps it so. The window
-  didn't show the mining hold, which the engine puts at 46,200 m³ for this pilot (Gallente Hauler 1).
+  powergrid, targeting and cargo all match to the digits shown. `TestCheck_LikeTheGame` keeps it so.
+  The mining hold matches too: 46,200 m³ at Gallente Hauler 1 (`TestCheck_UntrainedSkill`).
 - Still to compare: a mining ship with crystals, and a ship with guns or drones.
