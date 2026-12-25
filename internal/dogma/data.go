@@ -58,7 +58,7 @@ func (e *Engine) Update(ctx context.Context, hc *http.Client, url, userAgent str
 	}
 	e.turn <- struct{}{}
 	old := e.current
-	e.current, e.build, e.version = in, in.build, version
+	e.current, e.build, e.version, e.catalog = in, in.build, version, in.catalog
 	<-e.turn
 	if old != nil {
 		_ = old.module.Close(context.WithoutCancel(ctx))

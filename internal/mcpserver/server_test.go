@@ -320,7 +320,7 @@ func TestNoSecretsInResponses(t *testing.T) {
 	must(t, e.st.UpsertCharacter(ctx, store.Character{ID: 1, Name: "Zed", TokenStatus: store.TokenOK, RefreshTokenEnc: []byte(secrets[0])}))
 	for _, body := range []string{
 		listCall, call("get_skills", map[string]any{"character": "Zed"}), call("get_skill_queue", map[string]any{"character": "Zed"}),
-		call("can_fly", map[string]any{"target": "Guardian"}), call("check_fit", map[string]any{"fit": "[Rifter, x]"}), call("get_skills", map[string]any{"character": "x"}), call("nope", nil),
+		call("can_fly", map[string]any{"target": "Guardian"}), call("check_fit", map[string]any{"fit": "[Rifter, x]"}), call("find_modules", map[string]any{"fit": "[Rifter, x]", "kind": "x", "goal": "tank"}), call("get_skills", map[string]any{"character": "x"}), call("nope", nil),
 		rpc("tools/list", map[string]any{}), "not json",
 		rpc("initialize", map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{}, "clientInfo": map[string]any{"name": "t", "version": "1"}}),
 	} {
@@ -477,6 +477,11 @@ func TestInstructions(t *testing.T) {
 	if !strings.Contains(got.Result.Instructions, "call check_fit") {
 		t.Errorf("instructions %q", got.Result.Instructions)
 	}
+	for _, s := range []string{"find_modules", "[Ship, draft]"} {
+		if !strings.Contains(got.Result.Instructions, s) {
+			t.Errorf("the instructions lack %q", s)
+		}
+	}
 }
 
 func TestFitTools_PointToCheckFit(t *testing.T) {
@@ -493,5 +498,10 @@ func TestFitTools_PointToCheckFit(t *testing.T) {
 	}
 	if seen != 4 {
 		t.Errorf("%d of 4 tools listed", seen)
+	}
+	for _, tool := range res.Tools {
+		if slices.Contains([]string{"check_fit", "save_fitting"}, tool.Name) && !strings.Contains(tool.Description, "find_modules") {
+			t.Errorf("%s says nothing of find_modules", tool.Name)
+		}
 	}
 }

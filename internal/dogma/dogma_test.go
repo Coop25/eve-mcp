@@ -328,3 +328,136 @@ func TestCheck_LikeTheGame(t *testing.T) {
 		near(t, name, r.Ship.Stats[name], w[0], w[1])
 	}
 }
+
+func byName(t *testing.T, e *Engine) map[string]Type {
+	t.Helper()
+	all, err := e.Catalog(t.Context())
+	must(t, err)
+	out := map[string]Type{}
+	for _, v := range all {
+		out[v.Name] = v
+	}
+	return out
+}
+
+func TestCatalog(t *testing.T) {
+	t.Parallel()
+	e := withData(t)
+	all, err := e.Catalog(t.Context())
+	must(t, err)
+	fitted := 0
+	for _, v := range all {
+		if v.Tier == "Abyssal" || !slices.Contains([]int32{7, 8, 18, 32}, v.Category) || (v.Slot == "") != (v.Category == 8) {
+			t.Errorf("should not be there: %+v", v)
+		}
+		if v.Category != 8 {
+			fitted++
+		}
+	}
+	if fitted < 4000 {
+		t.Errorf("only %d to fit", fitted)
+	}
+	named := byName(t, e)
+	for _, want := range []struct {
+		name, group, slot, tier string
+		mines                   bool
+		skill                   int32
+	}{
+		{"Mining Laser Upgrade II", "Mining Upgrade", "low", "Tech II", false, 0},
+		{"Ice Harvester II", "Strip Miner", "high", "Tech II", true, 16281},
+		{"Modulated Strip Miner II", "Frequency Mining Laser", "high", "Tech II", true, 3386},
+		{"Hobgoblin II", "Combat Drone", "drone_bay", "Tech II", false, 0},
+	} {
+		v := named[want.name]
+		if v.Group != want.group || v.Slot != want.slot || v.Tier != want.tier || v.Mines != want.mines || want.skill != 0 && !slices.Contains(v.Skills, want.skill) {
+			t.Errorf("%s: %+v", want.name, v)
+		}
+	}
+	gun, ammo := named["Light Neutron Blaster II"], named["Antimatter Charge S"]
+	if !slices.Contains(gun.Charges, ammo.GroupID) || gun.ChargeSize != 1 || ammo.ChargeSize != 1 || ammo.Damage != 12 || ammo.Volume <= 0 || gun.Capacity < ammo.Volume {
+		t.Errorf("gun %+v, ammunition %+v", gun, ammo)
+	}
+}
+
+func TestCatalog_NoData(t *testing.T) {
+	t.Parallel()
+	if _, err := open(t, t.TempDir()).Catalog(t.Context()); !errors.Is(err, ErrNoData) {
+		t.Errorf("got %v", err)
+	}
+}
+
+func TestCheck_Try(t *testing.T) {
+	t.Parallel()
+	e := withData(t)
+	named := byName(t, e)
+	id := func(name string) int32 {
+		v, ok := named[name]
+		if !ok {
+			t.Fatalf("no %q", name)
+		}
+		return v.ID
+	}
+	check := func(fit string, try *Try) (Result, error) {
+		return e.Check(t.Context(), Request{Fit: fit, Skills: allV(), Try: try, ItemStats: []string{"miningAmount", "duration"},
+			ShipStats: []string{"ehp", "cpuLoad", "powerLoad", "maxVelocity", "damagePerSecondWithoutReload"}})
+	}
+	const (
+		mlu   = "Mining Laser Upgrade II"
+		aoede = "'Aoede' Mining Laser Upgrade"
+		strip = "[Retriever, x]\n" + mlu + "\n\nStrip Miner I\nStrip Miner I\n"
+	)
+	for _, c := range []struct {
+		name, fit string
+		try       Try
+		same      string
+	}{
+		{"add", strip, Try{TypeID: id(mlu)}, "[Retriever, x]\n" + mlu + "\n" + mlu + "\n\nStrip Miner I\nStrip Miner I\n"},
+		{"replace", strip, Try{TypeID: id(aoede), Replace: id(mlu)}, strings.Replace(strip, mlu, aoede, 1)},
+		{"remove", strip, Try{Replace: id(mlu)}, "[Retriever, x]\n\nStrip Miner I\nStrip Miner I\n"},
+		{"drones", "[Vexor, x]\n", Try{TypeID: id("Hobgoblin II"), Quantity: 5}, "[Vexor, x]\n\nHobgoblin II x5\n"},
+		{"replace drones", "[Vexor, x]\n\nHobgoblin I x5\n", Try{TypeID: id("Hobgoblin II"), Quantity: 5, Replace: id("Hobgoblin I")}, "[Vexor, x]\n\nHobgoblin II x5\n"},
+	} {
+		got, err := check(c.fit, &c.try)
+		must(t, err)
+		want, err := check(c.same, nil)
+		must(t, err)
+		sum := func(r Result) (s string) {
+			var items []string
+			for _, i := range r.Items {
+				items = append(items, fmt.Sprint(i))
+			}
+			slices.Sort(items)
+			for _, k := range slices.Sorted(maps.Keys(r.Ship.Stats)) { // the order of items changes the last digits
+				s += fmt.Sprintf("%s %.6f ", k, r.Ship.Stats[k])
+			}
+			return fmt.Sprint(s, items, len(r.Violations))
+		}
+		if sum(got) != sum(want) {
+			t.Errorf("%s:\n%s\nwant\n%s", c.name, sum(got), sum(want))
+		}
+	}
+
+	var unreadable FitError
+	if _, err := check(strip, &Try{TypeID: id(mlu), Replace: id(aoede)}); !errors.As(err, &unreadable) || !strings.Contains(err.Error(), "not in the fit") {
+		t.Errorf("replaced what isn't there: %v", err)
+	}
+
+	r, err := check("[Rifter, x]\n", &Try{TypeID: id("Light Neutron Blaster II"), Charge: id("Antimatter Charge S")})
+	must(t, err)
+	if len(r.Items) != 1 || r.Items[0].Charge != id("Antimatter Charge S") || r.Items[0].Hardpoint != "turret" || r.Ship.Stats["damagePerSecondWithoutReload"] <= 0 {
+		t.Errorf("gun: %+v", r)
+	}
+
+	r, err = check("[Vexor, x]\n", &Try{TypeID: id("10MN Afterburner II"), Idle: true})
+	must(t, err)
+	if len(r.Items) != 1 || r.Items[0].Active || r.Ship.Stats["maxVelocity"] > 300 {
+		t.Errorf("idle: %+v", r)
+	}
+
+	// The microwarpdrive stands still beside the afterburner, not without it.
+	r, err = check("[Vexor, x]\n\n10MN Afterburner II\n50MN Microwarpdrive II\n", &Try{Replace: id("10MN Afterburner II")})
+	must(t, err)
+	if len(r.Items) != 1 || !r.Items[0].Active {
+		t.Errorf("microwarpdrive: %+v", r.Items)
+	}
+}

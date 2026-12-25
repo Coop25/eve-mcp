@@ -78,6 +78,9 @@ type fakeMarket struct {
 	jita     map[int32]market.Quote
 	adjusted map[int32]float64
 	indices  map[int64]market.CostIndex
+
+	averagesErr, jitaErr error
+	jitaAsked            [][]int32
 }
 
 func (f *fakeMarket) Adjusted(context.Context) (map[int32]float64, error) { return f.adjusted, nil }
@@ -86,9 +89,15 @@ func (f *fakeMarket) CostIndices(context.Context) (map[int64]market.CostIndex, e
 	return f.indices, nil
 }
 
-func (f *fakeMarket) Averages(context.Context) (map[int32]float64, error) { return f.averages, nil }
+func (f *fakeMarket) Averages(context.Context) (map[int32]float64, error) {
+	return f.averages, f.averagesErr
+}
 
 func (f *fakeMarket) Jita(_ context.Context, types []int32) (map[int32]market.Quote, error) {
+	f.jitaAsked = append(f.jitaAsked, types)
+	if f.jitaErr != nil {
+		return nil, f.jitaErr
+	}
 	out := map[int32]market.Quote{}
 	for _, id := range types {
 		if q, ok := f.jita[id]; ok {

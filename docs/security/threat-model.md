@@ -58,7 +58,7 @@ Internet ──► Cloudflare edge (US only, rate limit) ──► cloudflared (
 eve-mcp sync worker ──► ESI / EVE SSO / EVE Ref (outbound only)
 panel ──► Discord (outbound only)
 eve-mcp ──► openai.com, for ChatGPT's addresses (outbound only)
-eve-mcp ──► registry.npmjs.org, for the ship data of `check_fit` (outbound only)
+eve-mcp ──► registry.npmjs.org, for the ship data of `check_fit` and `find_modules` (outbound only)
 ```
 
 Crossing into the panel requires a Discord login as a user I added. Crossing into the MCP

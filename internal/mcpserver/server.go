@@ -114,7 +114,10 @@ const (
 // instructions are what clients tell their model about this server.
 const instructions = "This server knows the user's own EVE Online characters. Use its tools instead of what you remember about EVE: " +
 	"prices, skills and ship attributes change. For anything about how a ship or fit performs, call check_fit, and check every fit with it " +
-	"before you recommend or save it. If it reports problems or missing skills, say so. Tell the user what a calculation leaves out when it matters."
+	"before you recommend or save it. If it reports problems or missing skills, say so. Tell the user what a calculation leaves out when it matters. " +
+	"To make a fit, ask what it is for and the budget if that isn't clear. Start from the empty ship, [Ship, draft], fill the slots that matter most for the purpose " +
+	"with find_modules, then the others, one kind at a time, adding what you chose to the fit each time. Check the whole with check_fit, compare it with one or two others, " +
+	"and show it with what it gives up."
 
 // buildServer offers the tools that may be served to somebody whose characters
 // have these options.
