@@ -56,6 +56,14 @@ func slotWords(slot string, n float64) string {
 func problems(r dogma.Result, typeName func(int32) string) (says []string, missing []planSkill) {
 	says, missing = []string{}, []planSkill{}
 	need := map[int32]planSkill{}
+	for _, i := range r.Items {
+		if i.NoRolls {
+			s := typeName(i.TypeID) + " counts as nothing here, since the fit lacks its rolled values; the numbers are wrong without them"
+			if !slices.Contains(says, s) {
+				says = append(says, s)
+			}
+		}
+	}
 	for _, v := range r.Violations {
 		u, what := v.Rule, typeName(r.Ship.TypeID)
 		if i := v.Target.Index; v.Target.Type != "ship" && i >= 0 && i < len(r.Items) {

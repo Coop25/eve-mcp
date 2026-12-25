@@ -61,7 +61,7 @@ func pilot(out map[string]any, fit int) map[string]any { return list(fits(out)[f
 
 func TestCheckFit_Pasted(t *testing.T) {
 	c, f := fitSetup(t)
-	f.answer = result(map[string]float64{"ehp": 3623.456, "maxVelocity": 1048.361, "capacitorDepletesIn": -1, "capacitorStablePercentage": 41})
+	f.answer = result(map[string]float64{"ehp": 3623.456, "maxVelocity": 1048.361, "capacitorDepletesIn": -1, "capacitorStablePercentage": 41}, dogma.Item{Part: dogma.Part{TypeID: ocular}, Slot: "implant", Quantity: 1})
 	out := c.ok("check_fit", map[string]any{"fit": rifterFit})
 	if len(f.asked) != 1 {
 		t.Fatalf("asked %d times", len(f.asked))
@@ -279,13 +279,69 @@ func TestCheckFit_Sanitized(t *testing.T) {
 	}
 }
 
-// The names of the stats are only right if the engine knows them.
-func TestCheckFit_RealEngine(t *testing.T) {
+func TestCheckFit_CapKinds(t *testing.T) {
+	c, f := fitSetup(t)
+	f.answer = func(r dogma.Request) (dogma.Result, error) {
+		s := map[string]float64{"ehp": 1, "capacitorDepletesIn": -1, "capacitorStablePercentage": 41}
+		if strings.Contains(r.Fit, "Other") {
+			s = map[string]float64{"ehp": 2, "capacitorDepletesIn": 95}
+		}
+		return dogma.Result{Ship: dogma.Part{TypeID: rifter, Stats: s}}, nil
+	}
+	p := pilot(c.ok("check_fit", map[string]any{"fit": rifterFit, "compare_with": "[Rifter, Other]\n"}), 1)
+	if s := fmt.Sprint(p["change_from_first"]); s != "map[ehp:1]" {
+		t.Errorf("change %s", s)
+	}
+}
+
+// Mining is with the mining drones out, damage with the others.
+func TestCheckFit_MixedDrones(t *testing.T) {
+	c, f := fitSetup(t)
+	f.answer = func(r dogma.Request) (dogma.Result, error) {
+		mining := dogma.Item{Part: dogma.Part{TypeID: guardian, Stats: map[string]float64{mined: 10, cycle: 60000}}, Slot: "drone_bay", Quantity: 5, Active: r.MiningDrones, Idle: !r.MiningDrones}
+		combat := dogma.Item{Part: dogma.Part{TypeID: rifter}, Slot: "drone_bay", Quantity: 5, Active: !r.MiningDrones, Idle: r.MiningDrones}
+		dps := 100.0
+		if r.MiningDrones {
+			dps = 0
+		}
+		return dogma.Result{Ship: dogma.Part{TypeID: rifter, Stats: map[string]float64{"damagePerSecondWithoutReload": dps}}, Items: []dogma.Item{mining, combat}}, nil
+	}
+	out := c.ok("check_fit", map[string]any{"fit": rifterFit})
+	if s := fmt.Sprint(pilot(out, 0)["stats"], pilot(out, 0)["not_running"]); s != "map[dps:100 mining_m3_per_hour:3000] <nil>" {
+		t.Errorf("got %s", s)
+	}
+	if !strings.Contains(fmt.Sprint(out["assumptions"]), "not both at once") {
+		t.Errorf("assumptions %v", out["assumptions"])
+	}
+}
+
+func TestCheckFit_NotCounted(t *testing.T) {
+	c, f := fitSetup(t)
+	f.answer = func(dogma.Request) (dogma.Result, error) {
+		idle := dogma.Item{Part: dogma.Part{TypeID: remoteArmorII}, Slot: "high", Quantity: 1, Idle: true}
+		drones := dogma.Item{Part: dogma.Part{TypeID: guardian}, Slot: "drone_bay", Quantity: 3, Idle: true}
+		mutated := dogma.Item{Part: dogma.Part{TypeID: remoteArmorII}, Slot: "medium", Quantity: 1, Active: true, NoRolls: true}
+		return dogma.Result{Ship: dogma.Part{TypeID: rifter}, Items: []dogma.Item{idle, idle, drones, mutated}, Mode: guardian}, nil
+	}
+	out := c.ok("check_fit", map[string]any{"fit": rifterFit})
+	p := pilot(out, 0)
+	if s := fmt.Sprint(p["not_running"]); s != "[2 x Large Remote Armor Repairer II 3 x Guardian]" {
+		t.Errorf("not running %s", s)
+	}
+	if s := fmt.Sprint(p["problems"]); p["works"] != false || s != "[Large Remote Armor Repairer II counts as nothing here, since the fit lacks its rolled values; the numbers are wrong without them]" {
+		t.Errorf("problems %s", s)
+	}
+	if fits(out)[0]["mode"] != "Guardian" {
+		t.Errorf("mode %v", fits(out)[0]["mode"])
+	}
+}
+
+// realEngine makes the tool calculate for real.
+func realEngine(t *testing.T, c *caller) {
 	file := os.Getenv("DOGMA_TEST_DATA")
 	if file == "" {
 		t.Skip("DOGMA_TEST_DATA is not set to an sde.dat")
 	}
-	c, _ := fitSetup(t)
 	data, err := os.ReadFile(file)
 	must(t, err)
 	dir := t.TempDir()
@@ -294,6 +350,40 @@ func TestCheckFit_RealEngine(t *testing.T) {
 	must(t, err)
 	t.Cleanup(func() { _ = engine.Close() })
 	c.cs = connect(t, buildServer((&deps{st: c.st, ref: c.ref, esi: c.f, market: c.m, fits: engine, now: func() time.Time { return t0 }}).tools(), perms.Options))
+}
+
+// What people paste is not as tidy as what the game exports.
+func TestCheckFit_Untidy(t *testing.T) {
+	c, _ := fitSetup(t)
+	realEngine(t, c)
+	want := fmt.Sprint(pilot(c.ok("check_fit", map[string]any{"fit": "[Rifter, x]\nDamage Control II /offline\n\n1MN Afterburner II\n"}), 0)["stats"])
+	for _, text := range []string{
+		"[Rifter, x]\nDamage Control II /OFFLINE\n\n1MN Afterburner II\n",
+		"\n [Rifter, x] \r\nDamage Control II /offline \r\n \r\n  1MN Afterburner II\t\r\n",
+	} {
+		if got := fmt.Sprint(pilot(c.ok("check_fit", map[string]any{"fit": text}), 0)["stats"]); got != want {
+			t.Errorf("%q: %s, want %s", text, got, want)
+		}
+	}
+}
+
+// The fit's own implant goes before the character's in the same slot.
+func TestCheckFit_ImplantsCounted(t *testing.T) {
+	c, _ := fitSetup(t)
+	realEngine(t, c)
+	c.put(1, "implants", `[22534]`) // Highwall MX-1003
+	const fit = "[Venture, x]\n\n\nMiner II\n\n\n\nInherent Implants 'Highwall' Mining MX-1005\n"
+	for _, v := range []bool{false, true} {
+		if s := fmt.Sprint(pilot(c.ok("check_fit", map[string]any{"fit": fit, "all_skills_5": v}), 0)["implants_counted"]); s != "[type 22535]" {
+			t.Errorf("all skills %v: counted %s", v, s)
+		}
+	}
+}
+
+// The names of the stats are only right if the engine knows them.
+func TestCheckFit_RealEngine(t *testing.T) {
+	c, _ := fitSetup(t)
+	realEngine(t, c)
 	out := c.ok("check_fit", map[string]any{"fit": "[Venture, V]\nMining Laser Upgrade I\n\n1MN Afterburner I\n\nMiner II\nMiner II\n125mm Railgun I, Antimatter Charge S\n\nSmall Cargohold Optimization I\n\nMining Drone I x2\n",
 		"compare_with": "[Venture, W]\n\n\nMiner II\n125mm Railgun I\n"})
 	stats := pilot(out, 0)["stats"].(map[string]any)

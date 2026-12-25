@@ -3,6 +3,7 @@ package dogma
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -238,4 +239,53 @@ func TestCheck_AtOnce(t *testing.T) {
 		})
 	}
 	wg.Wait()
+}
+
+// Both kinds of drones don't fit in space at once.
+func TestCheck_Drones(t *testing.T) {
+	const miningDrone, hobgoblin = 10246, 2454
+	e := withData(t)
+	for _, mining := range []bool{false, true} {
+		r, err := e.Check(t.Context(), Request{Fit: "[Retriever, x]\n\n\nStrip Miner I\n\n\nMining Drone I x5\nHobgoblin I x5\n", Skills: allV(), ItemStats: []string{"miningAmount"}, MiningDrones: mining})
+		must(t, err)
+		out := map[int32]int64{}
+		for _, i := range r.Items {
+			if i.Slot != "drone_bay" {
+				continue
+			}
+			if i.Active == i.Idle {
+				t.Errorf("mining %v: active and idle are both %v: %+v", mining, i.Idle, i)
+			}
+			if i.TypeID == miningDrone && i.Stats["miningAmount"] <= 0 {
+				t.Errorf("mining drones without a yield: %+v", i)
+			}
+			if i.Active {
+				out[i.TypeID] += i.Quantity
+			}
+		}
+		if want := map[bool]int32{false: hobgoblin, true: miningDrone}[mining]; len(out) != 1 || out[want] != 5 {
+			t.Errorf("mining %v: in space %v", mining, out)
+		}
+	}
+}
+
+func TestCheck_NotCounted(t *testing.T) {
+	e := withData(t)
+	r, err := e.Check(t.Context(), Request{Fit: "[Svipul, x]\nDamage Control II\n\n5MN Abyssal Microwarpdrive\n1MN Afterburner II\n1MN Afterburner II\n\nPrototype Cloaking Device I\n\n\n\nNanite Repair Paste x5\n", Skills: allV()})
+	must(t, err)
+	if r.Mode == 0 {
+		t.Error("no mode")
+	}
+	var idle, rolls []int
+	for n, i := range r.Items {
+		if i.Idle {
+			idle = append(idle, n)
+		}
+		if i.NoRolls {
+			rolls = append(rolls, n)
+		}
+	}
+	if fmt.Sprint(idle, rolls) != "[2 3 4] [1]" { // one propulsion module runs, and the first is the mutated one
+		t.Errorf("idle %v, without rolls %v of %+v", idle, rolls, r.Items)
+	}
 }

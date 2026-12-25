@@ -97,3 +97,13 @@ release.
 
 Names inside the packages, the wording of problems, and how the wrapper passes data, within the
 interfaces of the plan.
+
+## Added after the final review
+
+- Pasted text is tidied first: spaces around lines, and `/OFFLINE` in any case.
+- `not_running` names the modules and drones the numbers leave out: a cloak, a second propulsion module, drones that stay in the bay.
+- With mining and combat drones in one bay, mining is calculated with the mining drones in space and damage with the most damaging ones. The assumptions say that both don't happen at once.
+- A mutated module without its rolled values is a problem, so the fit doesn't count as working.
+- `implants_counted` is what the engine used: the fit's own implants and boosters too, and not one of the pilot's that the fit replaces.
+- `mode` names the tactical mode of a tactical destroyer that was counted (its first).
+- A comparison leaves out capacitor time, stable capacitor and minutes to fill unless both fits have them.

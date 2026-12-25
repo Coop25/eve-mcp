@@ -45,6 +45,8 @@ type Request struct {
 	Implants  []int32       `json:"implants,omitempty"` // one the fit has in the same slot goes first
 	ShipStats []string      `json:"ship_stats,omitempty"`
 	ItemStats []string      `json:"item_stats,omitempty"`
+	// MiningDrones launches the mining drones; else the most damaging ones go first.
+	MiningDrones bool `json:"mining_drones,omitempty"`
 }
 
 // Result has the stats asked for, as far as the engine gives them.
@@ -52,6 +54,7 @@ type Result struct {
 	Ship       Part        `json:"ship"`
 	Items      []Item      `json:"items"`
 	Violations []Violation `json:"violations"`
+	Mode       int32       `json:"mode"` // the tactical destroyer mode counted, 0 for none
 }
 
 // Part is the ship or an item of the fit.
@@ -68,6 +71,8 @@ type Item struct {
 	Quantity    int64  `json:"quantity"`
 	Active      bool   `json:"active"` // running, or in space
 	TakesCharge bool   `json:"takes_charge"`
+	Idle        bool   `json:"idle"`     // could be active and is not, so its effect is missing
+	NoRolls     bool   `json:"no_rolls"` // mutated, but the fit lacks the rolled values: it counts as nothing
 }
 
 // Violation is a rule of EVE's that the fit breaks. Only what belongs to its

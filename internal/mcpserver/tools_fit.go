@@ -3,7 +3,9 @@ package mcpserver
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -34,7 +36,7 @@ type checkFitIn struct {
 	Fit         string `json:"fit" jsonschema:"a whole fit in EFT format, or the name of a fit saved in the game"`
 	CompareWith string `json:"compare_with,omitempty" jsonschema:"a second fit, given the same way, to compare with the first"`
 	Characters  string `json:"characters,omitempty" jsonschema:"whose skills and implants: a character name, an account label, or all (the default)"`
-	AllSkillsV  bool   `json:"all_skills_5,omitempty" jsonschema:"calculate for a pilot with every skill at 5 and no implants instead of my characters"`
+	AllSkillsV  bool   `json:"all_skills_5,omitempty" jsonschema:"calculate for a pilot with every skill at 5 and only the implants in the fit, instead of my characters"`
 }
 
 type checkFitOut struct {
@@ -48,6 +50,7 @@ type checkFitOut struct {
 type fitOut struct {
 	Name     string     `json:"name"`
 	Ship     string     `json:"ship"`
+	Mode     string     `json:"mode,omitempty" jsonschema:"the tactical mode the numbers are for; the other modes differ"`
 	NoCharge []string   `json:"without_charge,omitempty" jsonschema:"modules that could be loaded and are not, so their damage or yield is missing or too low; saved fits never have charges loaded"`
 	Pilots   []pilotOut `json:"pilots"`
 }
@@ -57,7 +60,8 @@ type pilotOut struct {
 	Works         bool               `json:"works" jsonschema:"no problems and no missing skills"`
 	Problems      []string           `json:"problems"`
 	MissingSkills []planSkill        `json:"missing_skills"`
-	Implants      []string           `json:"implants_counted,omitempty"`
+	Implants      []string           `json:"implants_counted,omitempty" jsonschema:"implants and boosters, the pilot's own and those in the fit"`
+	NotRunning    []string           `json:"not_running,omitempty" jsonschema:"modules and drones that are off or stay in the bay, so the numbers leave out what they do"`
 	Stats         map[string]float64 `json:"stats" jsonschema:"the unit is in the name; ehp is effective hitpoints, dps damage per second. What does not apply is left out"`
 	Change        map[string]float64 `json:"change_from_first,omitempty" jsonschema:"stats of this fit minus those of the first, where they differ"`
 }
@@ -84,7 +88,8 @@ var (
 	askItem = []string{mined, cycle}
 )
 
-func statsOf(r dogma.Result) map[string]float64 {
+// statsOf takes the mining from its own result, with the mining drones out.
+func statsOf(r, mining dogma.Result) map[string]float64 {
 	out := map[string]float64{}
 	for from, to := range fitStats {
 		if v, ok := r.Ship.Stats[from]; ok {
@@ -97,7 +102,7 @@ func statsOf(r dogma.Result) map[string]float64 {
 		out["cap_stable_percent"] = at
 	}
 	var hour float64
-	for _, i := range r.Items {
+	for _, i := range mining.Items {
 		if i.Active && i.Stats[mined] > 0 && i.Stats[cycle] > 0 {
 			hour += i.Stats[mined] / i.Stats[cycle] * 3_600_000 * float64(i.Quantity)
 		}
@@ -114,11 +119,19 @@ func statsOf(r dogma.Result) map[string]float64 {
 	return out
 }
 
+// bothOnly are stats that say nothing when compared with not having them.
+var bothOnly = []string{"cap_lasts_seconds", "cap_stable_percent", "minutes_to_fill"}
+
 // change is b minus a; what one of them lacks counts as 0.
 func change(a, b map[string]float64) map[string]float64 {
 	out := map[string]float64{}
 	for _, m := range []map[string]float64{a, b} {
 		for k := range m {
+			_, inA := a[k]
+			_, inB := b[k]
+			if slices.Contains(bothOnly, k) && !(inA && inB) {
+				continue
+			}
 			if v := round2(b[k] - a[k]); v != 0 {
 				out[k] = v
 			}
@@ -127,13 +140,25 @@ func change(a, b map[string]float64) map[string]float64 {
 	return out
 }
 
+var offline = regexp.MustCompile(`(?i)\s*/offline$`)
+
+// tidyFit makes text that people paste readable for the engine, which is
+// strict about spaces and case.
+func tidyFit(text string) string {
+	lines := strings.Split(strings.TrimSpace(text), "\n")
+	for i, l := range lines {
+		lines[i] = offline.ReplaceAllString(strings.TrimSpace(l), " /offline")
+	}
+	return strings.Join(lines, "\n") + "\n"
+}
+
 // fitText is the EFT text an argument means: itself, or that of a saved fit.
 func (d *deps) fitText(ctx context.Context, arg string) (string, error) {
 	if len(arg) > maxFitBytes {
 		return "", userErrorf("that fit is too long; at most %d bytes", maxFitBytes)
 	}
 	if _, ok := skilltrain.ParseEFT(arg); ok {
-		return arg, nil
+		return tidyFit(arg), nil
 	}
 	name := strings.TrimSpace(arg)
 	found, err := d.getFittings(ctx, fittingsIn{Name: name})
@@ -144,7 +169,7 @@ func (d *deps) fitText(ctx context.Context, arg string) (string, error) {
 	case 0:
 		return "", userErrorf("%q is neither a fit in EFT format nor the name of a saved one; get_fittings lists those", security.Sanitize(name))
 	case 1:
-		return found.Fittings[0].EFT, nil
+		return tidyFit(found.Fittings[0].EFT), nil
 	}
 	return "", userErrorf("more than one saved fit has the name %q; get them with get_fittings and give the one you mean in EFT format", security.Sanitize(name))
 }
@@ -219,6 +244,7 @@ func (d *deps) checkFit(ctx context.Context, in checkFitIn) (checkFitOut, error)
 	out := checkFitOut{Fits: []fitOut{}, DataAsOf: never, Assumptions: []string{
 		"all modules that can be active are running, and nobody boosts or attacks the ship",
 		"EHP is against equal damage of all four types",
+		"weapons whose damage grows while they fire are at their highest, except in volley",
 		"security status 0, in high security space",
 	}}
 	if d.fits == nil {
@@ -242,12 +268,18 @@ func (d *deps) checkFit(ctx context.Context, in checkFitIn) (checkFitOut, error)
 	if err != nil {
 		return out, err
 	}
-	mines := false
+	mines, mixed := false, false
 	for n, text := range texts {
 		parsed, _ := skilltrain.ParseEFT(text)
 		fit := fitOut{Name: security.Sanitize(parsed.Name), Ship: security.Sanitize(parsed.Ship), Pilots: []pilotOut{}}
 		for i, p := range pilots {
-			r, err := d.fits.Check(ctx, dogma.Request{Fit: text, Skills: p.skills, Implants: p.implants, ShipStats: askShip, ItemStats: askItem})
+			ask := dogma.Request{Fit: text, Skills: p.skills, Implants: p.implants, ShipStats: askShip, ItemStats: askItem}
+			r, err := d.fits.Check(ctx, ask)
+			mining := r
+			if err == nil && slices.ContainsFunc(r.Items, func(i dogma.Item) bool { return i.Idle && minesInBay(i) }) {
+				mixed, ask.MiningDrones = true, true
+				mining, err = d.fits.Check(ctx, ask)
+			}
 			var unreadable dogma.FitError
 			switch {
 			case errors.Is(err, dogma.ErrNoData):
@@ -257,7 +289,7 @@ func (d *deps) checkFit(ctx context.Context, in checkFitIn) (checkFitOut, error)
 			case err != nil:
 				return out, err
 			}
-			ids := append([]int32{r.Ship.TypeID}, p.implants...)
+			ids := []int32{r.Ship.TypeID, r.Mode}
 			for _, item := range r.Items {
 				ids = append(ids, item.TypeID)
 			}
@@ -268,17 +300,22 @@ func (d *deps) checkFit(ctx context.Context, in checkFitIn) (checkFitOut, error)
 			if err != nil {
 				return out, err
 			}
-			o := pilotOut{Character: p.name, Stats: statsOf(r)}
+			o := pilotOut{Character: p.name, Stats: statsOf(r, mining), NotRunning: notRunning(r, mining, typeName)}
 			o.Problems, o.MissingSkills = problems(r, typeName)
 			o.Works = len(o.Problems)+len(o.MissingSkills) == 0
-			for _, id := range p.implants {
-				o.Implants = append(o.Implants, typeName(id))
+			for _, item := range r.Items {
+				if item.Slot == "implant" || item.Slot == "booster" {
+					o.Implants = append(o.Implants, typeName(item.TypeID))
+				}
 			}
 			if n > 0 {
 				o.Change = change(out.Fits[0].Pilots[i].Stats, o.Stats)
 			}
 			if i == 0 {
 				fit.Ship, fit.NoCharge = typeName(r.Ship.TypeID), unloaded(r, typeName)
+				if r.Mode != 0 {
+					fit.Mode = typeName(r.Mode)
+				}
 			}
 			mines = mines || o.Stats[minedHour] > 0
 			fit.Pilots = append(fit.Pilots, o)
@@ -288,8 +325,40 @@ func (d *deps) checkFit(ctx context.Context, in checkFitIn) (checkFitOut, error)
 	if mines {
 		out.Assumptions = append(out.Assumptions, "mining leaves out critical hits, waste, gaps between cycles and the flight of drones; a mining crystal counts as if it matches the ore")
 	}
+	if mixed {
+		out.Assumptions = append(out.Assumptions, "mining is with the mining drones in space, damage with the most damaging drones; not both at once")
+	}
 	out.DataBuild = d.fits.Build()
 	return out, nil
+}
+
+func minesInBay(i dogma.Item) bool { return i.Slot == "drone_bay" && i.Stats[mined] > 0 }
+
+// notRunning are the items no number counts: mining drones go by the result
+// with those in space, all else by the other one.
+func notRunning(r, mining dogma.Result, typeName func(int32) string) (says []string) {
+	count := map[int32]int64{}
+	var order []int32
+	add := func(i dogma.Item) {
+		if count[i.TypeID] == 0 {
+			order = append(order, i.TypeID)
+		}
+		count[i.TypeID] += i.Quantity
+	}
+	for _, i := range r.Items {
+		if i.Idle && !minesInBay(i) {
+			add(i)
+		}
+	}
+	for _, i := range mining.Items {
+		if i.Idle && minesInBay(i) {
+			add(i)
+		}
+	}
+	for _, id := range order {
+		says = append(says, fmt.Sprintf("%d x %s", count[id], typeName(id)))
+	}
+	return says
 }
 
 // unloaded are the modules that take a charge and have none, each once.

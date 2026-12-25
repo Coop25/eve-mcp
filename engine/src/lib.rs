@@ -7,9 +7,12 @@ use std::sync::OnceLock;
 
 use esf_data::{Info, InfoNameSde, Sde};
 use esf_dogma_engine::{
-    Character, FitItem, ItemResult, Options, Slot, State, Violation, calculate,
+    Character, Fit, FitItem, ItemResult, Options, Slot, State, Violation, calculate,
 };
 use serde::{Deserialize, Serialize};
+
+/// Of the types that only exist as what a mutaplasmid made.
+const META_GROUP_ABYSSAL: i32 = 15;
 
 static SDE: OnceLock<Sde> = OnceLock::new();
 
@@ -24,6 +27,8 @@ struct Request {
     ship_stats: Vec<String>,
     #[serde(default)]
     item_stats: Vec<String>,
+    #[serde(default)]
+    mining_drones: bool,
 }
 
 type Stats = BTreeMap<String, f64>;
@@ -43,6 +48,8 @@ struct Item {
     quantity: u32,
     active: bool,
     takes_charge: bool,
+    idle: bool,
+    no_rolls: bool,
     stats: Stats,
 }
 
@@ -51,6 +58,7 @@ struct Answer {
     ship: Ship,
     items: Vec<Item>,
     violations: Vec<Violation>,
+    mode: Option<i32>,
 }
 
 #[derive(Serialize)]
@@ -95,6 +103,22 @@ fn base(sde: &Sde, type_id: i32, attribute: &str) -> Option<f64> {
         .map(|a| f64::from(a.value()))
 }
 
+/// Whether an item in this slot does something by being active.
+fn runs(slot: Slot) -> bool {
+    !matches!(slot, Slot::Cargo | Slot::Implant(_) | Slot::Booster(_))
+}
+
+/// Launches the mining drones in place of the others.
+fn launch_mining_drones(sde: &Sde, fit: &mut Fit) {
+    for item in &mut fit.items {
+        if item.slot == Slot::DroneBay {
+            let mines = base(sde, item.type_id, "miningAmount").is_some_and(|v| v > 0.0);
+            item.state = if mines { State::Active } else { State::Offline };
+        }
+    }
+    esf_format::post_load(sde, fit); // keeps those in the bay that are too many
+}
+
 fn answer(input: &[u8]) -> Result<Answer, String> {
     let sde = SDE.get().ok_or("no data")?;
     let request: Request = serde_json::from_slice(input).map_err(|e| e.to_string())?;
@@ -126,6 +150,9 @@ fn answer(input: &[u8]) -> Result<Answer, String> {
             spool: None,
         });
     }
+    if request.mining_drones {
+        launch_mining_drones(sde, &mut fit);
+    }
     let options = Options {
         validate: true,
         ..Default::default()
@@ -142,6 +169,12 @@ fn answer(input: &[u8]) -> Result<Answer, String> {
             quantity: item.quantity,
             active: result.state >= State::Active,
             takes_charge: base(sde, item.type_id, "chargeGroup1").is_some(),
+            idle: runs(item.slot)
+                && result.max_state >= State::Active
+                && result.state < State::Active,
+            no_rolls: item.mutation.is_none()
+                && Info::get_type(sde, item.type_id)
+                    .is_some_and(|t| t.meta_group_id() == META_GROUP_ABYSSAL),
             stats: stats(sde, &request.item_stats, result),
         })
         .collect();
@@ -152,6 +185,7 @@ fn answer(input: &[u8]) -> Result<Answer, String> {
         },
         items,
         violations: calculation.violations.unwrap_or_default(),
+        mode: fit.ship.mode,
     })
 }
 
