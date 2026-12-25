@@ -56,6 +56,7 @@ type Try struct {
 	Charge   int32 `json:"charge,omitempty"`
 	Quantity int64 `json:"quantity,omitempty"` // of drones; 0 is 1
 	Replace  int32 `json:"replace,omitempty"`  // takes out the first module of this type, or all its drones
+	Idle     bool  `json:"idle,omitempty"`     // online, but not running
 }
 
 // Type is something that can be fitted, or loaded into it.

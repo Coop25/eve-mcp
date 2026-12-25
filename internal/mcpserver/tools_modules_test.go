@@ -279,7 +279,7 @@ func realModules(t *testing.T) *caller {
 	for id := int32(3300); id < 3460; id++ { // the engine ignores what is no skill
 		skills = append(skills, store.RefSkill{ID: id})
 	}
-	for _, id := range []int32{3184, 11207, 12095, 12096, 12179, 12180, 12181, 12189, 16281, 17940, 22541, 22551, 22578, 24241, 24613, 25544, 25719, 26252, 26253, 26254, 26255, 26256, 26257, 26258, 26259, 26260, 26261, 32918, 33078, 33699} {
+	for _, id := range []int32{3184, 12093, 33091, 33092, 33093, 33094, 33095, 33096, 33097, 33098, 20209, 20210, 20211, 20212, 20213, 11207, 12095, 12096, 12179, 12180, 12181, 12189, 16281, 17940, 22541, 22551, 22578, 24241, 24613, 25544, 25719, 26252, 26253, 26254, 26255, 26256, 26257, 26258, 26259, 26260, 26261, 32918, 33078, 33699} {
 		skills = append(skills, store.RefSkill{ID: id})
 	}
 	must(t, c.ref.ReplaceRefData(ctx, "b2", []store.RefType{{ID: rifter, Name: "Rifter"}}, skills))
@@ -438,5 +438,136 @@ func TestFindModules_NoPrices(t *testing.T) {
 	}
 	if s := c.fails("find_modules", ask(map[string]any{"max_price": 5})); !strings.Contains(s, "max_price") {
 		t.Errorf("says %s", s)
+	}
+}
+
+func module(t *testing.T, out map[string]any, name string) map[string]any {
+	t.Helper()
+	for _, m := range list(out["modules"]) {
+		if m["name"] == name {
+			return m
+		}
+	}
+	t.Fatalf("no %s in %v, left out %v", name, names(out, "modules"), out["left_out"])
+	return nil
+}
+
+func changeOf(m map[string]any, stat string) float64 {
+	v, _ := m["change"].(map[string]any)[stat].(float64)
+	return v
+}
+
+// All Tech I missiles of a size do the same damage; the ship makes the difference.
+func TestFindModules_AmmunitionForTheShip(t *testing.T) {
+	c := realModules(t)
+	for _, x := range [][4]string{{"Drake", "heavy missile launcher ii", "Heavy Missile Launcher II", "Scourge Heavy Missile"}, {"Purifier", "torpedo launcher ii", "Torpedo Launcher II", "Mjolnir Torpedo"}} {
+		if m := module(t, c.ok("find_modules", five("["+x[0]+", draft]", x[1], "damage")), x[2]); m["charge"] != x[3] {
+			t.Errorf("%s: %v", x[0], m)
+		}
+	}
+}
+
+func TestFindModules_CapacitorBooster(t *testing.T) {
+	c := realModules(t)
+	const fit = "[Vexor, x]\nMedium Armor Repairer II\n\n50MN Microwarpdrive II\n"
+	out := c.ok("find_modules", five(fit, "medium capacitor booster", "capacitor"))
+	if s := fmt.Sprint(out["assumptions"]); !strings.Contains(s, "empty: ") || !strings.Contains(s, "Medium Capacitor Booster II") {
+		t.Errorf("assumptions %s", s)
+	}
+	if n := names(c.ok("find_modules", five(fit, "medium capacitor booster", "capacitor", "charge", "Cap Booster 800")), "modules"); !slices.Contains(n, "Medium Capacitor Booster II") {
+		t.Errorf("loaded %v", n)
+	}
+}
+
+func TestFindModules_ReplaceLoaded(t *testing.T) {
+	c := realModules(t)
+	const gun = "Heavy Neutron Blaster II"
+	out := c.ok("find_modules", five("[Vexor, x]\n\n\n"+gun+", Caldari Navy Antimatter Charge M\n", "heavy neutron blaster", "damage", "replace", gun))
+	if m := module(t, out, gun); m["charge"] != "Caldari Navy Antimatter Charge M" || changeOf(m, "dps") != 0 {
+		t.Errorf("itself %v", m)
+	}
+	if m := module(t, out, "Gara's Modified Heavy Neutron Blaster"); changeOf(m, "dps") <= 0 {
+		t.Errorf("better one %v", m)
+	}
+
+	// A saved fit has no ammunition: its gun counts with some, not as nothing.
+	out = c.ok("find_modules", five("[Vexor, x]\n\n\n"+gun+"\n", "heavy electron blaster", "damage", "replace", gun))
+	if m := module(t, out, "Heavy Electron Blaster I"); changeOf(m, "dps") >= 0 || !strings.Contains(notes(out), gun+" with Antimatter Charge M") {
+		t.Errorf("worse one %v, notes %s", m, notes(out))
+	}
+
+	const miner = "Modulated Strip Miner II"
+	out = c.ok("find_modules", five("[Retriever, x]\n\n\n"+miner+", Simple Asteroid Mining Crystal Type A II\n", "strip miner", "mining", "replace", miner, "resource", "ore"))
+	if m := module(t, out, miner); m["charge"] != "Simple Asteroid Mining Crystal Type A II" || changeOf(m, minedHour) != 0 {
+		t.Errorf("miner %v", m)
+	}
+}
+
+func TestFindModules_CapacitorRunsOut(t *testing.T) {
+	c := realModules(t)
+	runsOut := 0
+	for _, m := range list(c.ok("find_modules", five("[Vexor, draft]", "50mn microwarpdrive", "speed"))["modules"]) {
+		now, _ := m["capacitor_now"].(string)
+		if changeOf(m, "cap_stable_percent") == 0 && now == "" {
+			t.Errorf("nothing about the capacitor: %v", m)
+		}
+		if strings.HasPrefix(now, "lasts ") {
+			runsOut++
+		}
+	}
+	if runsOut == 0 {
+		t.Error("none makes it run out, so nothing is tested")
+	}
+}
+
+// An Assault Damage Control protects for 10 seconds, then not for minutes.
+func TestFindModules_ShortEffect(t *testing.T) {
+	c := realModules(t)
+	out := c.ok("find_modules", five("[Ishtar, draft]", "damage control", "tank"))
+	if n := names(out, "modules"); len(n) == 0 || strings.Contains(n[0], "Assault") {
+		t.Errorf("order %v", n)
+	}
+	if s := fmt.Sprint(out["assumptions"]); !strings.Contains(s, "Assault Damage Control II") {
+		t.Errorf("assumptions %s", s)
+	}
+	fit := c.ok("check_fit", map[string]any{"fit": "[Ishtar, x]\nAssault Damage Control II\n", "all_skills_5": true})
+	if s := fmt.Sprint(fit["assumptions"]); !strings.Contains(s, "only works for 10") {
+		t.Errorf("check_fit assumes %s", s)
+	}
+}
+
+func TestFindModules_SkillsNamed(t *testing.T) {
+	c, _ := moduleSetup(t, []dogma.Type{low(lowID, "Plate A")}, func(id int32, r *dogma.Result) { r.Ship.Stats["ehp"]++ })
+	lacking := c.fits.answer
+	c.fits.answer = func(q dogma.Request) (dogma.Result, error) { // the one in the fit lacks the skill as well
+		r, err := lacking(q)
+		for i := range r.Items {
+			breaks(&r, "skill", func(v *dogma.Violation) { v.Target.Index, v.Rule.TypeID, v.Rule.Required = i, smallHybrid, 3 })
+		}
+		return r, err
+	}
+	need := list(c.ok("find_modules", ask(nil))["better_with_more_skills"])
+	if len(need) != 1 || fmt.Sprint(need[0]["missing_skills"]) != "[map[have:0 need:3 skill:Small Hybrid Turret]]" {
+		t.Errorf("got %v", need)
+	}
+}
+
+func TestFindModules_JitaOverMaxPrice(t *testing.T) {
+	c, _ := moduleSetup(t, plates(2), func(_ int32, r *dogma.Result) { r.Ship.Stats["ehp"]++ })
+	c.m.averages = map[int32]float64{101: 900, 102: 900}
+	c.m.jita = map[int32]market.Quote{101: {Sell: 5000}, 102: {Sell: 950}}
+	out := c.ok("find_modules", ask(map[string]any{"max_price": 1000}))
+	if n := names(out, "modules"); fmt.Sprint(n) != "[Plate 01]" || fmt.Sprint(out["left_out"]) != "map[too_expensive:1]" {
+		t.Errorf("%v, left out %v", n, out["left_out"])
+	}
+}
+
+func TestFindModules_NothingToImproveYet(t *testing.T) {
+	c := realModules(t)
+	if s := notes(c.ok("find_modules", five("[Retriever, draft]", "mining upgrade", "mining"))); !strings.Contains(s, "nothing in the fit mines yet") {
+		t.Errorf("mining: %s", s)
+	}
+	if s := notes(c.ok("find_modules", five("[Vexor, draft]", "drone damage", "damage"))); !strings.Contains(s, "nothing in the fit does damage yet") {
+		t.Errorf("damage: %s", s)
 	}
 }

@@ -72,8 +72,16 @@ and up to 3 better ones that only lack skills, with those skills.
 - **Ore, ice and gas** are never ranked together. If a kind has more than one, the AI has to say which
   with `resource`: the group Strip Miner, for one, has ore and ice miners.
 - **Ammunition.** Without `charge`, a gun or launcher is tried with the Tech I ammunition that
-  does the most damage in it, and the answer names it. Miners are tried without a crystal, and the
-  answer says so.
+  does the most damage in it on that ship, bonuses included, and the answer names it. Miners are
+  tried without a crystal and capacitor boosters without a charge, and the answer says so.
+- **Replacing** compares like with like: the others are tried with the ammunition of the replaced
+  module if they take it, and a gun that is in the fit without any counts with some.
+- **Capacitor.** Each module shows how the capacitor is with it (`capacitor_now`), so that one that
+  makes it run out stands out.
+- **Short effects** that then pause for longer, such as an Assault Damage Control's, don't count
+  for the ranking. `check_fit` says how long they work.
+- **Nothing to improve yet.** If a kind only raises mining or damage that the fit doesn't have yet,
+  the answer says to fit the miners or weapons first.
 - **Holds.** Cargo modules enlarge the regular cargo. In the trial, Expanded Cargohold II and a
   cargo rig left the 42,000 m³ mining hold of a Miasmos as it was. So a goal names one hold, a hold
   the ship doesn't have is an error that lists those it has, and when no module changes the hold
@@ -81,13 +89,15 @@ and up to 3 better ones that only lack skills, with those skills.
 - **Drones** are tried as 5, or as many as the ship can fly.
 - **Equal results** are ordered by price, cheapest first.
 - **Price.** `max_price` uses EVE's average prices, since they come as one list. The Jita price
-  is looked up only for the modules shown. Without a price a module stays in, marked as such;
+  is looked up only for the modules shown, and one that costs more than the limit there is left out
+  as well. Without a price a module stays in, marked as such;
   many officer modules are only sold by contract.
 
 **Inside.** The Rust wrapper gets one more function that lists the modules and charges once, when
 the ship data is loaded. Trying them uses the existing `Check`, one at a time, so that other users
 get their turn in between. A call takes at most 10 seconds, then says that it was too much instead
-of ranking half of the modules.
+of ranking half of the modules. Measured with 512 MB and 2 CPUs: the largest groups take up to
+4 seconds, and the process at most 107 MB.
 
 **`check_fit`** also gets the slots and hardpoints that are used and in total, so that an AI sees
 an empty slot.

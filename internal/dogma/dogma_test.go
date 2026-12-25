@@ -448,6 +448,12 @@ func TestCheck_Try(t *testing.T) {
 		t.Errorf("gun: %+v", r)
 	}
 
+	r, err = check("[Vexor, x]\n", &Try{TypeID: id("10MN Afterburner II"), Idle: true})
+	must(t, err)
+	if len(r.Items) != 1 || r.Items[0].Active || r.Ship.Stats["maxVelocity"] > 300 {
+		t.Errorf("idle: %+v", r)
+	}
+
 	// The microwarpdrive stands still beside the afterburner, not without it.
 	r, err = check("[Vexor, x]\n\n10MN Afterburner II\n50MN Microwarpdrive II\n", &Try{Replace: id("10MN Afterburner II")})
 	must(t, err)

@@ -96,11 +96,12 @@ const (
 	mined     = "miningAmount" // m³ a cycle, with the crystal loaded
 	cycle     = "duration"     // ms
 	minedHour = "mining_m3_per_hour"
+	pause     = "moduleReactivationDelay" // ms, before it can run again
 )
 
 var (
 	askShip = slices.Concat(slices.Sorted(maps.Keys(fitStats)), slices.Sorted(maps.Keys(holdStats)), []string{capLasts, capStable}, askSlots)
-	askItem = []string{mined, cycle}
+	askItem = []string{mined, cycle, pause}
 )
 
 // statsOf takes the mining from its own result, with the mining drones out.
@@ -300,6 +301,11 @@ func (d *deps) calculated(ctx context.Context, ask dogma.Request) (r, mining dog
 	return r, mining, err
 }
 
+// shortLived is whether an item runs for less time than it then has to wait.
+func shortLived(i dogma.Item) bool {
+	return i.Active && i.Stats[cycle] > 0 && i.Stats[pause] > i.Stats[cycle]
+}
+
 func mixedBay(r dogma.Result) bool {
 	return slices.ContainsFunc(r.Items, func(i dogma.Item) bool { return i.Idle && minesInBay(i) })
 }
@@ -329,6 +335,7 @@ func (d *deps) checkFit(ctx context.Context, in checkFitIn) (checkFitOut, error)
 	}
 	out.DataAsOf, out.Notes = asOf, notes
 	mines, mixed := false, false
+	var short []dogma.Item
 	for n, text := range texts {
 		parsed, _ := skilltrain.ParseEFT(text)
 		fit := fitOut{Name: security.Sanitize(parsed.Name), Ship: security.Sanitize(parsed.Ship), Pilots: []pilotOut{}}
@@ -338,6 +345,7 @@ func (d *deps) checkFit(ctx context.Context, in checkFitIn) (checkFitOut, error)
 				return out, err
 			}
 			mixed = mixed || mixedBay(r)
+			short = append(short, slices.DeleteFunc(slices.Clone(r.Items), func(i dogma.Item) bool { return !shortLived(i) })...)
 			ids := []int32{r.Ship.TypeID, r.Mode}
 			for _, item := range r.Items {
 				ids = append(ids, item.TypeID)
@@ -376,6 +384,16 @@ func (d *deps) checkFit(ctx context.Context, in checkFitIn) (checkFitOut, error)
 	}
 	if mixed {
 		out.Assumptions = append(out.Assumptions, mixedAssumption)
+	}
+	name, err := typeNames(ctx, d.ref, short, func(i dogma.Item) int32 { return i.TypeID })
+	if err != nil {
+		return out, err
+	}
+	for _, i := range short {
+		s := fmt.Sprintf("%s counts as running, but only works for %s s and then not for %s s", name(i.TypeID), plain(i.Stats[cycle]/1000), plain(i.Stats[pause]/1000))
+		if !slices.Contains(out.Assumptions, s) {
+			out.Assumptions = append(out.Assumptions, s)
+		}
 	}
 	out.DataBuild = d.fits.Build()
 	return out, nil

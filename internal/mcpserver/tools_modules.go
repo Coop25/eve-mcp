@@ -56,7 +56,8 @@ type moduleOut struct {
 	Charge        string             `json:"charge,omitempty" jsonschema:"loaded for the numbers"`
 	Result        float64            `json:"result" jsonschema:"the number ranked by, with this module"`
 	ResultIs      string             `json:"result_is" jsonschema:"which stat that is"`
-	Change        map[string]float64 `json:"change" jsonschema:"every stat that changes, from the fit as it was given"`
+	Change        map[string]float64 `json:"change" jsonschema:"every stat that changes, from the fit as it was given unless notes say otherwise"`
+	Capacitor     string             `json:"capacitor_now,omitempty" jsonschema:"set when the capacitor was stable and now runs out, or the other way round"`
 	CPULeft       float64            `json:"cpu_left"`
 	PowergridLeft float64            `json:"powergrid_left"`
 	MissingSkills []planSkill        `json:"missing_skills,omitempty"`
@@ -217,6 +218,26 @@ func (d *deps) findModules(ctx context.Context, in findModulesIn) (findModulesOu
 		}
 	}
 
+	trial := &trial{d: d, request: request, catalog: catalog, before: before, empty: empty, replace: replace, given: charge, best: map[string]dogma.Type{}}
+	from := out.Before // what the changes are measured from
+	if replace.ID != 0 && replace.Category != dogma.CategoryDrone {
+		r, err := trial.run(ctx, replace)
+		if err != nil {
+			return out, err
+		}
+		if r.load.ID != trial.old.ID || r.short {
+			from = r.stats
+			with := security.Sanitize(replace.Name)
+			if r.load.ID != 0 {
+				with += " with " + security.Sanitize(r.load.Name)
+			}
+			if r.short {
+				with += " not triggered"
+			}
+			out.Notes.add("changes are measured from %s, to compare like with like, not from the fit as it was given", with)
+		}
+	}
+
 	types = placeable(types, in.Resource, replace, empty, out.LeftOut)
 	if len(types) == 0 && out.LeftOut[outSlot] > 0 {
 		if replace.ID != 0 {
@@ -248,26 +269,15 @@ func (d *deps) findModules(ctx context.Context, in findModulesIn) (findModulesOu
 
 	var usable, needing []moduleOut
 	missing := map[int32]dogma.Result{}
-	var untested []string // tried without the charge they need
+	var untested, short []string // tried without the charge they need, or without a short effect
 	crystals := false
 	err = tryAll(ctx, findTime, len(types), func(ctx context.Context, n int) error {
 		t := types[n]
-		load := charge
-		if in.Charge == "" {
-			load, _ = ammoFor(catalog, t)
-		}
-		if len(t.Charges) == 0 {
-			load = dogma.Type{}
-		}
-		ask := request
-		ask.Try = &dogma.Try{TypeID: t.ID, Charge: load.ID, Replace: replace.ID}
-		if t.Category == dogma.CategoryDrone {
-			ask.Try.Quantity = room(empty, t)
-		}
-		after, mining, err := d.calculated(ctx, ask)
+		tried, err := trial.run(ctx, t)
 		if err != nil {
 			return err
 		}
+		after, mining, load, stats := tried.result, tried.mining, tried.load, tried.stats
 		rules, skills := worse(before, after)
 		if rules {
 			out.LeftOut[outRules]++
@@ -276,13 +286,6 @@ func (d *deps) findModules(ctx context.Context, in findModulesIn) (findModulesOu
 		if skills {
 			out.LeftOut[outTraining]++
 		}
-		stats := statsOf(after, mining)
-		if g.value(stats) <= g.value(emptyStats) {
-			if !skills {
-				out.LeftOut[outNoGain]++
-			}
-			return nil
-		}
 		if len(t.Charges) > 0 && load.ID == 0 {
 			if t.Mines {
 				crystals = true
@@ -290,7 +293,16 @@ func (d *deps) findModules(ctx context.Context, in findModulesIn) (findModulesOu
 				untested = append(untested, security.Sanitize(t.Name))
 			}
 		}
-		m := moduleOut{Name: security.Sanitize(t.Name), Slot: t.Slot, Tier: security.Sanitize(t.Tier), Charge: security.Sanitize(load.Name), Change: change(out.Before, stats),
+		if tried.short {
+			short = append(short, security.Sanitize(t.Name))
+		}
+		if g.value(stats) <= g.value(emptyStats) {
+			if !skills {
+				out.LeftOut[outNoGain]++
+			}
+			return nil
+		}
+		m := moduleOut{Name: security.Sanitize(t.Name), Slot: t.Slot, Tier: security.Sanitize(t.Tier), Charge: security.Sanitize(load.Name), Change: change(from, stats), Capacitor: capacitorNow(from, stats),
 			CPULeft: round2(stats["cpu_total"] - stats["cpu_used"]), PowergridLeft: round2(stats["powergrid_total"] - stats["powergrid_used"]), typeID: t.ID, value: g.value(stats), Price: averages[t.ID]}
 		m.ResultIs, m.Result = g.shown(stats)
 		if t.Category == dogma.CategoryDrone {
@@ -326,11 +338,19 @@ func (d *deps) findModules(ctx context.Context, in findModulesIn) (findModulesOu
 	}
 	out.Modules = append(out.Modules, usable...)
 	for i := range needing {
-		if needing[i].MissingSkills, err = d.newlyMissing(ctx, before, missing[needing[i].typeID]); err != nil {
+		if needing[i].MissingSkills, err = d.lacking(ctx, needing[i].typeID, missing[needing[i].typeID]); err != nil {
 			return out, err
 		}
 	}
 	d.price(ctx, out.Modules, needing)
+	if in.MaxPrice > 0 { // Jita can ask more than the average that was gone by
+		all := len(out.Modules) + len(needing)
+		over := func(m moduleOut) bool { return m.Price > in.MaxPrice }
+		out.Modules, needing = slices.DeleteFunc(out.Modules, over), slices.DeleteFunc(needing, over)
+		if n := all - len(out.Modules) - len(needing); n > 0 {
+			out.LeftOut[outPrice] += n
+		}
+	}
 	out.NeedSkills = needing
 	for _, m := range slices.Concat(out.Modules, needing) {
 		unpriced = unpriced || m.Price == 0
@@ -339,7 +359,13 @@ func (d *deps) findModules(ctx context.Context, in findModulesIn) (findModulesOu
 		out.Notes.add("modules without a price have none that is known; many of those are only sold by contract")
 	}
 
-	if len(usable) == 0 {
+	switch {
+	case len(out.Modules) > 0:
+	case g.stat == minedHour && emptyStats[minedHour] == 0 && len(mines) == 0:
+		out.Notes.add("nothing in the fit mines yet, so nothing can improve it: choose the miners first")
+	case g.stat == "dps" && emptyStats["dps"] == 0 && !damages(catalog, types):
+		out.Notes.add("nothing in the fit does damage yet, so nothing can improve it: choose the weapons or drones first")
+	default:
 		out.Notes.add("nothing of this kind that fits and can be used improves %s on this ship; left_out has the reasons", g.stat)
 	}
 	names, err := typeNames(ctx, d.ref, before.Items, func(i dogma.Item) int32 { return i.TypeID })
@@ -357,6 +383,9 @@ func (d *deps) findModules(ctx context.Context, in findModulesIn) (findModulesOu
 	}
 	if crystals {
 		out.Assumptions = append(out.Assumptions, "miners that take a crystal are tried without a crystal; name one in charge to count it")
+	}
+	if len(short) > 0 {
+		out.Assumptions = append(out.Assumptions, "counted without what they do when triggered, since that lasts far shorter than the wait after it: "+strings.Join(short, ", "))
 	}
 	if len(untested) > 0 {
 		out.Assumptions = append(out.Assumptions, "tried empty: "+strings.Join(untested, ", ")+"; name a charge to count it")
@@ -428,13 +457,37 @@ func inSpace(r dogma.Result, id int32) (n int64) {
 	return n
 }
 
-// newlyMissing are the skills after lacks and before doesn't.
-func (d *deps) newlyMissing(ctx context.Context, before, after dogma.Result) ([]planSkill, error) {
-	name, err := typeNames(ctx, d.ref, after.Violations, func(v dogma.Violation) int32 { return v.Rule.TypeID })
+// lacking are the skills the pilot lacks for one item of the fit.
+func (d *deps) lacking(ctx context.Context, id int32, r dogma.Result) ([]planSkill, error) {
+	r.Violations = slices.DeleteFunc(slices.Clone(r.Violations), func(v dogma.Violation) bool {
+		i := v.Target.Index
+		return v.Target.Type == "ship" || i < 0 || i >= len(r.Items) || r.Items[i].TypeID != id
+	})
+	name, err := typeNames(ctx, d.ref, r.Violations, func(v dogma.Violation) int32 { return v.Rule.TypeID })
 	if err != nil {
 		return nil, err
 	}
-	_, old := problems(before, name)
-	_, now := problems(after, name)
-	return slices.DeleteFunc(now, func(s planSkill) bool { return slices.Contains(old, s) }), nil
+	_, missing := problems(r, name)
+	return missing, nil
+}
+
+// damages is whether any of these can do damage by itself.
+func damages(catalog, types []dogma.Type) bool {
+	return slices.ContainsFunc(types, func(t dogma.Type) bool {
+		return t.Category == dogma.CategoryDrone || len(ammoFor(catalog, t)) > 0
+	})
+}
+
+// capacitorNow says that the capacitor became stable or stopped being so,
+// which no difference of numbers can.
+func capacitorNow(before, after map[string]float64) string {
+	_, was := before["cap_stable_percent"]
+	at, is := after["cap_stable_percent"]
+	switch lasts, runsOut := after["cap_lasts_seconds"]; {
+	case was && runsOut:
+		return "lasts " + plain(lasts) + " s"
+	case !was && is:
+		return "stable at " + plain(at) + "%"
+	}
+	return ""
 }

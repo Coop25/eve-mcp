@@ -81,11 +81,11 @@ func TestAmmoFor(t *testing.T) {
 		charge(10, 87, "Tech I", 0, 1, 0),
 	}
 	gun := dogma.Type{ID: 1, Capacity: 0.4, ChargeSize: 1, Charges: []int32{85}}
-	if got, ok := ammoFor(all, gun); !ok || got.ID != 3 {
-		t.Errorf("got %+v %v", got, ok)
+	if got := ammoFor(all, gun); len(got) != 2 || got[0].ID != 3 || got[1].ID != 9 {
+		t.Errorf("got %+v", got)
 	}
 	for _, v := range []dogma.Type{{ID: 2, Mines: true, Charges: []int32{87}, Capacity: 10}, {ID: 2}} {
-		if got, ok := ammoFor(all, v); ok {
+		if got := ammoFor(all, v); len(got) != 0 {
 			t.Errorf("%+v got %+v", v, got)
 		}
 	}

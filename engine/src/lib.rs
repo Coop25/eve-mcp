@@ -57,6 +57,8 @@ struct Try {
     quantity: u32,
     #[serde(default)]
     replace: i32,
+    #[serde(default)]
+    idle: bool,
 }
 
 type Stats = BTreeMap<String, f64>;
@@ -276,7 +278,11 @@ fn change(sde: &Sde, fit: &mut Fit, change: &Try) -> Result<(), String> {
             type_id: change.type_id,
             slot,
             quantity,
-            state: State::Active,
+            state: if change.idle {
+                State::Online
+            } else {
+                State::Active
+            },
             charge: (change.charge != 0).then_some(Charge {
                 type_id: change.charge,
             }),

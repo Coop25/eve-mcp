@@ -2,6 +2,8 @@ package mcpserver
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"time"
 
 	"github.com/Coop25/eve-mcp/internal/dogma"
@@ -67,4 +69,100 @@ func tryAll(ctx context.Context, limit time.Duration, n int, try func(ctx contex
 		}
 	}
 	return nil
+}
+
+// trial tries modules in a fit, one at a time.
+type trial struct {
+	d             *deps
+	request       dogma.Request
+	catalog       []dogma.Type
+	before, empty dogma.Result
+	replace       dogma.Type            // what they take the place of, if anything
+	given         dogma.Type            // the charge asked for, if any
+	old           dogma.Type            // the charge in what is replaced; set by charge
+	best          map[string]dogma.Type // the best of equally strong charges, by their IDs
+}
+
+type tried struct {
+	result, mining dogma.Result
+	stats          map[string]float64
+	load           dogma.Type
+	short          bool // its effect lasts so short that it isn't counted
+}
+
+func (x *trial) with(ctx context.Context, t, load dogma.Type, idle bool) (r tried, err error) {
+	ask := x.request
+	ask.Try = &dogma.Try{TypeID: t.ID, Charge: load.ID, Replace: x.replace.ID, Idle: idle}
+	if t.Category == dogma.CategoryDrone {
+		ask.Try.Quantity = room(x.empty, t)
+	}
+	r.load, r.short = load, idle
+	if r.result, r.mining, err = x.d.calculated(ctx, ask); err == nil {
+		r.stats = statsOf(r.result, r.mining)
+	}
+	return r, err
+}
+
+// run tries a module with the charge that suits it.
+func (x *trial) run(ctx context.Context, t dogma.Type) (tried, error) {
+	load, err := x.charge(ctx, t)
+	if err != nil {
+		return tried{}, err
+	}
+	r, err := x.with(ctx, t, load, false)
+	if err == nil && slices.ContainsFunc(r.result.Items, func(i dogma.Item) bool { return i.TypeID == t.ID && shortLived(i) }) {
+		return x.with(ctx, t, load, true)
+	}
+	return r, err
+}
+
+// charge is the one asked for, else the one in what is replaced, else the
+// Tech I ammunition that does the most damage on this ship.
+func (x *trial) charge(ctx context.Context, t dogma.Type) (dogma.Type, error) {
+	if x.old.ID == 0 && x.replace.ID != 0 {
+		for _, i := range x.before.Items {
+			if i.TypeID == x.replace.ID && i.Slot != "cargo" {
+				if at := slices.IndexFunc(x.catalog, func(c dogma.Type) bool { return i.Charge != 0 && c.ID == i.Charge }); at >= 0 {
+					x.old = x.catalog[at]
+				}
+				break
+			}
+		}
+	}
+	switch {
+	case len(t.Charges) == 0:
+		return dogma.Type{}, nil
+	case x.given.ID != 0:
+		return x.given, nil
+	case x.old.ID != 0 && takes(t, x.old):
+		return x.old, nil
+	}
+	equal := ammoFor(x.catalog, t)
+	if len(equal) == 0 {
+		return dogma.Type{}, nil
+	}
+	if len(equal) == 1 {
+		return equal[0], nil
+	}
+	var key string
+	for _, c := range equal {
+		key += fmt.Sprint(c.ID, " ")
+	}
+	if c, ok := x.best[key]; ok {
+		return c, nil
+	}
+	best, most := equal[0], 0.0
+	for _, c := range equal {
+		r, err := x.with(ctx, t, c, false)
+		if err != nil {
+			return dogma.Type{}, err
+		}
+		if dps := r.stats["dps"]; dps > most+0.005 {
+			best, most = c, dps
+		}
+	}
+	if most > 0 { // else it doesn't run on this ship, and another one may
+		x.best[key] = best
+	}
+	return best, nil
 }

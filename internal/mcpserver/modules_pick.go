@@ -95,20 +95,30 @@ func minesWhat(t dogma.Type) string {
 	return "ore"
 }
 
-// ammoFor is the Tech I charge of the most damage that a weapon takes. There
-// is none for what isn't a weapon.
-func ammoFor(all []dogma.Type, weapon dogma.Type) (best dogma.Type, ok bool) {
+// takes is whether a charge goes into a module.
+func takes(module, charge dogma.Type) bool {
+	return slices.Contains(module.Charges, charge.GroupID) &&
+		(module.ChargeSize == 0 || charge.ChargeSize == 0 || module.ChargeSize == charge.ChargeSize) &&
+		(module.Capacity <= 0 || charge.Volume <= module.Capacity)
+}
+
+// ammoFor are the Tech I charges of the most damage that a weapon takes, by ID.
+// There are none for what isn't a weapon. Of missiles they are one for each type
+// of damage, and the ship decides which is best.
+func ammoFor(all []dogma.Type, weapon dogma.Type) (best []dogma.Type) {
 	for _, c := range all {
-		if c.Category != dogma.CategoryCharge || c.Damage <= 0 || c.Tier != "Tech I" || !slices.Contains(weapon.Charges, c.GroupID) ||
-			weapon.ChargeSize != 0 && c.ChargeSize != 0 && weapon.ChargeSize != c.ChargeSize ||
-			weapon.Capacity > 0 && c.Volume > weapon.Capacity {
+		if c.Category != dogma.CategoryCharge || c.Damage <= 0 || c.Tier != "Tech I" || !takes(weapon, c) {
 			continue
 		}
-		if !ok || cmp.Or(cmp.Compare(c.Damage, best.Damage), cmp.Compare(best.ID, c.ID)) > 0 {
-			best, ok = c, true
+		switch {
+		case len(best) == 0 || c.Damage > best[0].Damage:
+			best = []dogma.Type{c}
+		case c.Damage == best[0].Damage:
+			best = append(best, c)
 		}
 	}
-	return best, ok
+	slices.SortFunc(best, func(a, b dogma.Type) int { return cmp.Compare(a.ID, b.ID) })
+	return best
 }
 
 // goalStats are the goals that aren't a hold, and their stat.
