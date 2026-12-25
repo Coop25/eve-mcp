@@ -14,7 +14,10 @@ use serde::{Deserialize, Serialize};
 /// Of the types that only exist as what a mutaplasmid made.
 const META_GROUP_ABYSSAL: i32 = 15;
 
+const CATEGORY_SKILL: i32 = 16;
+
 static SDE: OnceLock<Sde> = OnceLock::new();
+static SKILLS: OnceLock<Vec<i32>> = OnceLock::new();
 
 #[derive(Deserialize)]
 struct Request {
@@ -123,8 +126,20 @@ fn answer(input: &[u8]) -> Result<Answer, String> {
     let sde = SDE.get().ok_or("no data")?;
     let request: Request = serde_json::from_slice(input).map_err(|e| e.to_string())?;
     let names = InfoNameSde::new(sde, None).map_err(|e| e.to_string())?;
+    /* A ship's bonus per level counts once when its skill is not listed, so
+     * those the pilot lacks are listed as 0. */
+    let mut skills = request.skills;
+    let all = SKILLS.get_or_init(|| {
+        sde.types()
+            .filter(|t| t.category_id() == CATEGORY_SKILL && t.published())
+            .map(|t| t.id())
+            .collect()
+    });
+    for skill in all {
+        skills.entry(*skill).or_insert(0);
+    }
     let character = Character {
-        skills: request.skills,
+        skills,
         ..Default::default()
     };
     let mut fit = esf_format::import_fit(sde, &names, &request.text, character)

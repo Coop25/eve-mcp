@@ -400,3 +400,24 @@ func TestCheckFit_RealEngine(t *testing.T) {
 	}
 	t.Log(out)
 }
+
+// A hauler's special holds are most of what it carries.
+func TestCheckFit_Holds(t *testing.T) {
+	c, _ := fitSetup(t)
+	realEngine(t, c)
+	for ship, want := range map[string]map[string]float64{
+		"Miasmos": {"cargo_m3": 550, "mining_hold_m3": 42000},
+		"Epithal": {"cargo_m3": 550, "planetary_hold_m3": 45000, "command_center_hold_m3": 6000},
+		"Kryos":   {"cargo_m3": 550, "mineral_hold_m3": 50000, "ice_hold_m3": 30000},
+	} {
+		got := map[string]float64{}
+		for k, v := range pilot(c.ok("check_fit", map[string]any{"fit": "[" + ship + ", x]\n"}), 0)["stats"].(map[string]any) {
+			if strings.HasSuffix(k, "_m3") {
+				got[k] = v.(float64)
+			}
+		}
+		if !maps.Equal(got, want) {
+			t.Errorf("%s: %v, want %v", ship, got, want)
+		}
+	}
+}

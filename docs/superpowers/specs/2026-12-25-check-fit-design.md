@@ -105,5 +105,10 @@ interfaces of the plan.
 - With mining and combat drones in one bay, mining is calculated with the mining drones in space and damage with the most damaging ones. The assumptions say that both don't happen at once.
 - A mutated module without its rolled values is a problem, so the fit doesn't count as working.
 - `implants_counted` is what the engine used: the fit's own implants and boosters too, and not one of the pilot's that the fit replaces.
+- Every special hold of a ship is in the stats (planetary goods, minerals, ice, gas, fuel, fleet hangar and
+  so on), since the regular cargo is the smallest part of what many haulers carry.
 - `mode` names the tactical mode of a tactical destroyer that was counted (its first).
 - A comparison leaves out capacitor time, stable capacitor and minutes to fill unless both fits have them.
+- A skill the pilot never trained is given to the engine as level 0. Left out, the engine counts the ship's
+  bonus per level once, as if it were at 1 (a Miasmos had 46,200 m³ of mining hold, not 42,000). The 201.92 m³
+  of the trial above had that error; it is 196.04.

@@ -160,7 +160,7 @@ func TestCheck_Mining(t *testing.T) {
 		amount, time float64
 	}{
 		{"strip miner", strip, true, 352.25, 45000},
-		{"strip miner without skills", strip, false, 201.92, 45000},
+		{"strip miner without skills", strip, false, 196.04, 45000},
 		{"crystal", "[Retriever, x]\n\nModulated Strip Miner II, Simple Asteroid Mining Crystal Type A II\n", true, 426.94, 45000},
 		{"ice", "[Retriever, x]\n\nIce Harvester II\n", true, 1000, 118120},
 		{"gas", "[Venture, x]\n\nGas Cloud Scoop II\n", true, 40, 30000},
@@ -287,5 +287,19 @@ func TestCheck_NotCounted(t *testing.T) {
 	}
 	if fmt.Sprint(idle, rolls) != "[2 3 4] [1]" { // one propulsion module runs, and the first is the mutated one
 		t.Errorf("idle %v, without rolls %v of %+v", idle, rolls, r.Items)
+	}
+}
+
+// The engine counts a ship's bonus per level once when the skill isn't listed.
+func TestCheck_UntrainedSkill(t *testing.T) {
+	const hauler = 3340
+	e := withData(t)
+	for _, c := range []struct {
+		skills map[int32]int
+		want   float64
+	}{{nil, 42000}, {map[int32]int{hauler: 0}, 42000}, {map[int32]int{hauler: 1}, 46200}, {map[int32]int{hauler: 5}, 63000}} {
+		r, err := e.Check(t.Context(), Request{Fit: "[Miasmos, x]\n", Skills: c.skills, ShipStats: []string{"generalMiningHoldCapacity"}})
+		must(t, err)
+		near(t, fmt.Sprint(c.skills), r.Ship.Stats["generalMiningHoldCapacity"], c.want, 0.01)
 	}
 }

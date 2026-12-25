@@ -28,7 +28,7 @@ type Fits interface {
 }
 
 const checkFitText = "Calculate what a ship fit really does with my characters' own skills and implants: whether it fits, missing skills, mining per hour, " +
-	"tank (EHP), damage, speed, align time, capacitor, cargo, CPU and powergrid. Give a pasted EFT fit or the name of a saved one, and a second one to compare. " +
+	"tank (EHP), damage, speed, align time, capacitor, how much it carries (cargo and special holds such as for ore, gas or planetary goods), CPU and powergrid. Give a pasted EFT fit or the name of a saved one, and a second one to compare. " +
 	"Always use this for questions about how a ship or fit performs, whether a fit is good, or which module, ship or character does better, " +
 	"and before recommending or saving a fit. Never answer those from memory or estimate the numbers."
 
@@ -62,7 +62,7 @@ type pilotOut struct {
 	MissingSkills []planSkill        `json:"missing_skills"`
 	Implants      []string           `json:"implants_counted,omitempty" jsonschema:"implants and boosters, the pilot's own and those in the fit"`
 	NotRunning    []string           `json:"not_running,omitempty" jsonschema:"modules and drones that are off or stay in the bay, so the numbers leave out what they do"`
-	Stats         map[string]float64 `json:"stats" jsonschema:"the unit is in the name; ehp is effective hitpoints, dps damage per second. What does not apply is left out"`
+	Stats         map[string]float64 `json:"stats" jsonschema:"the unit is in the name; ehp is effective hitpoints, dps damage per second. cargo_m3 is the regular cargo only, the special holds are apart. What does not apply is left out"`
 	Change        map[string]float64 `json:"change_from_first,omitempty" jsonschema:"stats of this fit minus those of the first, where they differ"`
 }
 
@@ -75,6 +75,19 @@ var fitStats = map[string]string{
 	"upgradeLoad": "calibration_used", "upgradeCapacity": "calibration_total",
 }
 
+// holdStats are the holds only some ships have, each for one kind of cargo.
+var holdStats = map[string]string{
+	"fleetHangarCapacity": "fleet_hangar_m3", "shipMaintenanceBayCapacity": "ship_maintenance_bay_m3",
+	"specialAmmoHoldCapacity": "ammo_hold_m3", "specialAsteroidHoldCapacity": "asteroid_hold_m3", "specialBoosterHoldCapacity": "booster_hold_m3",
+	"specialColonyResourcesHoldCapacity": "colony_resources_hold_m3", "specialCommandCenterHoldCapacity": "command_center_hold_m3",
+	"specialCorpseHoldCapacity": "corpse_hold_m3", "specialExpeditionHoldCapacity": "expedition_hold_m3", "specialFuelBayCapacity": "fuel_bay_m3",
+	"specialGasHoldCapacity": "gas_hold_m3", "specialIceHoldCapacity": "ice_hold_m3", "specialIndustrialShipHoldCapacity": "industrial_ship_hold_m3",
+	"specialLargeShipHoldCapacity": "large_ship_hold_m3", "specialMaterialBayCapacity": "material_bay_m3", "specialMediumShipHoldCapacity": "medium_ship_hold_m3",
+	"specialMineralHoldCapacity": "mineral_hold_m3", "specialMobileDepotHoldCapacity": "mobile_depot_hold_m3",
+	"specialPlanetaryCommoditiesHoldCapacity": "planetary_hold_m3", "specialQuafeHoldCapacity": "quafe_hold_m3", "specialSalvageHoldCapacity": "salvage_hold_m3",
+	"specialShipHoldCapacity": "ship_hold_m3", "specialSmallShipHoldCapacity": "small_ship_hold_m3", "specialSubsystemHoldCapacity": "subsystem_hold_m3",
+}
+
 const (
 	capLasts  = "capacitorDepletesIn" // seconds, below 0 when it is stable
 	capStable = "capacitorStablePercentage"
@@ -84,7 +97,7 @@ const (
 )
 
 var (
-	askShip = append(slices.Sorted(maps.Keys(fitStats)), capLasts, capStable)
+	askShip = slices.Concat(slices.Sorted(maps.Keys(fitStats)), slices.Sorted(maps.Keys(holdStats)), []string{capLasts, capStable})
 	askItem = []string{mined, cycle}
 )
 
@@ -93,6 +106,11 @@ func statsOf(r, mining dogma.Result) map[string]float64 {
 	out := map[string]float64{}
 	for from, to := range fitStats {
 		if v, ok := r.Ship.Stats[from]; ok {
+			out[to] = v
+		}
+	}
+	for from, to := range holdStats {
+		if v := r.Ship.Stats[from]; v > 0 {
 			out[to] = v
 		}
 	}
