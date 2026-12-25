@@ -321,7 +321,7 @@ A second way in for when Cloudflare is down or misconfigured. Off unless
 - Dependencies limited to: MCP Go SDK, `modernc.org/sqlite`, `ulikunitz/xz`,
   `golang.org/x/sync`, `tetratelabs/wazero` (runs the fitting engine). Adding one needs a line in the PR saying why.
 
-- The fitting engine (`check_fit`) is other people's Rust code: `esf-dogma-engine`, `esf-data` and
+- The fitting engine (`check_fit`, `find_modules`) is other people's Rust code: `esf-dogma-engine`, `esf-data` and
   `esf-format`, pinned with everything they need in `engine/Cargo.lock`. It runs as WebAssembly
   without imports, so it can neither read files or secrets nor reach the network, whatever is in
   it. It gets fits, skill levels and implants, and no names of characters. `engine.wasm` is in the

@@ -31,7 +31,7 @@ type Fits interface {
 const checkFitText = "Calculate what a ship fit really does with my characters' own skills and implants: whether it fits, missing skills, mining per hour, " +
 	"tank (EHP), damage, speed, align time, capacitor, how much it carries (cargo and special holds such as for ore, gas or planetary goods), CPU and powergrid. Give a pasted EFT fit or the name of a saved one, and a second one to compare. " +
 	"Always use this for questions about how a ship or fit performs, whether a fit is good, or which module, ship or character does better, " +
-	"and before recommending or saving a fit. Never answer those from memory or estimate the numbers."
+	"and before recommending or saving a fit. Never answer those from memory or estimate the numbers. To choose modules, use find_modules."
 
 type checkFitIn struct {
 	Fit         string `json:"fit" jsonschema:"a whole fit in EFT format, or the name of a fit saved in the game"`

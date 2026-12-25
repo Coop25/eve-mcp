@@ -603,7 +603,7 @@ pipx install pre-commit && pre-commit install          # secret scan on every co
 go vet ./... && go test -race ./...
 ```
 
-`check_fit` calculates with [EVEShip.fit's dogma engine](https://github.com/EVEShipFit/dogma-engine),
+`check_fit` and `find_modules` calculate with [EVEShip.fit's dogma engine](https://github.com/EVEShipFit/dogma-engine),
 built from `engine/` into `internal/dogma/engine.wasm`. After changing anything in `engine/`, run
 `sh engine/build.sh` (it needs Docker) and commit the new file with it. The tests of the engine need
 `DOGMA_TEST_DATA`, the path of an `sde.dat` from the npm package `@eveshipfit/sde`, and are skipped

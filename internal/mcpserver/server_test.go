@@ -477,6 +477,11 @@ func TestInstructions(t *testing.T) {
 	if !strings.Contains(got.Result.Instructions, "call check_fit") {
 		t.Errorf("instructions %q", got.Result.Instructions)
 	}
+	for _, s := range []string{"find_modules", "[Ship, draft]"} {
+		if !strings.Contains(got.Result.Instructions, s) {
+			t.Errorf("the instructions lack %q", s)
+		}
+	}
 }
 
 func TestFitTools_PointToCheckFit(t *testing.T) {
@@ -493,5 +498,10 @@ func TestFitTools_PointToCheckFit(t *testing.T) {
 	}
 	if seen != 4 {
 		t.Errorf("%d of 4 tools listed", seen)
+	}
+	for _, tool := range res.Tools {
+		if slices.Contains([]string{"check_fit", "save_fitting"}, tool.Name) && !strings.Contains(tool.Description, "find_modules") {
+			t.Errorf("%s says nothing of find_modules", tool.Name)
+		}
 	}
 }
