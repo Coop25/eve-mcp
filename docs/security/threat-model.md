@@ -58,6 +58,7 @@ Internet ──► Cloudflare edge (US only, rate limit) ──► cloudflared (
 eve-mcp sync worker ──► ESI / EVE SSO / EVE Ref (outbound only)
 panel ──► Discord (outbound only)
 eve-mcp ──► openai.com, for ChatGPT's addresses (outbound only)
+eve-mcp ──► registry.npmjs.org, for the ship data of `check_fit` (outbound only)
 ```
 
 Crossing into the panel requires a Discord login as a user I added. Crossing into the MCP
@@ -104,6 +105,7 @@ Each row names the requirement(s) in `security-requirements.md` that close it.
 | T29 | A request looks harmless but isn't: invisible or reversed text, a hidden end, a name like another, a link that says something else | Such text is refused; the page shows all of it, escaped, with the kind and ID of every recipient, and warns of formatting codes and groups (SEC-92, SEC-93, SEC-97) |
 | T30 | An approval is used twice, late, or for something else | One claim per action in the database, void after an hour and in a restored backup, the stored body is what is sent, never tried again (SEC-92, SEC-94, SEC-95) |
 | T31 | Another site, a member or somebody on the LAN approves | Session, `Origin`, own file per user; not on the local door (SEC-91, SEC-95) |
+| T32 | The fitting engine or its ship data is poisoned at its source | The engine has no way out of its own memory and gets no secrets; it is built from pinned source, and CI checks that. New data has to match its checksum and work. What is left is wrong numbers (SEC-54) |
 
 ## Accepted risks
 

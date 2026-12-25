@@ -111,10 +111,15 @@ const (
 	Public           // served, when it needs an option to a user with a character that has it
 )
 
+// instructions are what clients tell their model about this server.
+const instructions = "This server knows the user's own EVE Online characters. Use its tools instead of what you remember about EVE: " +
+	"prices, skills and ship attributes change. For anything about how a ship or fit performs, call check_fit, and check every fit with it " +
+	"before you recommend or save it. If it reports problems or missing skills, say so. Tell the user what a calculation leaves out when it matters."
+
 // buildServer offers the tools that may be served to somebody whose characters
 // have these options.
 func buildServer(tools []tool, options []string) *mcp.Server {
-	srv := mcp.NewServer(&mcp.Implementation{Name: "eve-mcp", Version: config.Version}, nil)
+	srv := mcp.NewServer(&mcp.Implementation{Name: "eve-mcp", Version: config.Version}, &mcp.ServerOptions{Instructions: instructions})
 	srv.AddReceivingMiddleware(recordCalls(tools))
 	for _, t := range tools {
 		if t.exposure == Public && (len(t.options) == 0 || slices.ContainsFunc(t.options, func(o string) bool { return slices.Contains(options, o) })) {
@@ -148,13 +153,13 @@ type spaceKey struct{}
 // PublicMux. In order: request limits (SEC-15), the access token (SEC-11),
 // whose it is and whether they are stopped, the call itself, whether they are
 // stopped or disconnected by now, audit log (SEC-16).
-func Handler(ref RefData, e ESI, m Market, sec Security) http.Handler {
+func Handler(ref RefData, e ESI, m Market, f Fits, sec Security) http.Handler {
 	if sec.Limits == nil {
 		sec.Limits = newLimits()
 	}
 	lim := sec.Limits
 	return newHandler(func(sp *accounts.Space) []tool {
-		return (&deps{st: sp.Store, ref: ref, esi: boundESI{e, sp, lim, sec.Now}, market: m, now: sec.Now, log: sec.Log}).tools()
+		return (&deps{st: sp.Store, ref: ref, esi: boundESI{e, sp, lim, sec.Now}, market: m, fits: f, now: sec.Now, log: sec.Log}).tools()
 	}, sec)
 }
 

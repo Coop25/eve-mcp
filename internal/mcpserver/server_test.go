@@ -78,7 +78,7 @@ func newEndpoint(t *testing.T, extra ...tool) *endpoint {
 // serve sets the handler up with extra tools beside the real ones.
 func (e *endpoint) serve(f userESI, extra func(*accounts.Space) []tool) *handler {
 	h := newHandler(func(sp *accounts.Space) []tool {
-		d := &deps{st: sp.Store, ref: e.ref, esi: f, market: &fakeMarket{averages: map[int32]float64{gunnery: 1}}, now: e.sec.Now, log: e.sec.Log}
+		d := &deps{st: sp.Store, ref: e.ref, esi: f, market: &fakeMarket{averages: map[int32]float64{gunnery: 1}}, fits: &fakeFits{}, now: e.sec.Now, log: e.sec.Log}
 		return append(d.tools(), extra(sp)...)
 	}, e.sec)
 	e.h = PublicMux(h, e.sec)
@@ -320,7 +320,7 @@ func TestNoSecretsInResponses(t *testing.T) {
 	must(t, e.st.UpsertCharacter(ctx, store.Character{ID: 1, Name: "Zed", TokenStatus: store.TokenOK, RefreshTokenEnc: []byte(secrets[0])}))
 	for _, body := range []string{
 		listCall, call("get_skills", map[string]any{"character": "Zed"}), call("get_skill_queue", map[string]any{"character": "Zed"}),
-		call("can_fly", map[string]any{"target": "Guardian"}), call("get_skills", map[string]any{"character": "x"}), call("nope", nil),
+		call("can_fly", map[string]any{"target": "Guardian"}), call("check_fit", map[string]any{"fit": "[Rifter, x]"}), call("get_skills", map[string]any{"character": "x"}), call("nope", nil),
 		rpc("tools/list", map[string]any{}), "not json",
 		rpc("initialize", map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{}, "clientInfo": map[string]any{"name": "t", "version": "1"}}),
 	} {
@@ -463,7 +463,35 @@ func TestHandler_NeedsEveryCheck(t *testing.T) {
 					t.Errorf("built without %s", name)
 				}
 			}()
-			Handler(e.ref, nil, nil, sec)
+			Handler(e.ref, nil, nil, nil, sec)
 		}()
+	}
+}
+
+// Clients pass the instructions on to their model.
+func TestInstructions(t *testing.T) {
+	e := newEndpoint(t)
+	var got struct{ Result struct{ Instructions string } }
+	w := e.request(rpc("initialize", map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{}, "clientInfo": map[string]any{"name": "t", "version": "1"}}))
+	must(t, json.Unmarshal(w.Body.Bytes(), &got))
+	if !strings.Contains(got.Result.Instructions, "call check_fit") {
+		t.Errorf("instructions %q", got.Result.Instructions)
+	}
+}
+
+func TestFitTools_PointToCheckFit(t *testing.T) {
+	c := setup(t)
+	res, err := c.cs.ListTools(ctx, nil)
+	must(t, err)
+	seen := 0
+	for _, tool := range res.Tools {
+		if slices.Contains([]string{"get_fittings", "can_fly", "plan_skills", "save_fitting"}, tool.Name) {
+			if seen++; !strings.Contains(tool.Description, "check_fit") {
+				t.Errorf("%s says nothing of check_fit", tool.Name)
+			}
+		}
+	}
+	if seen != 4 {
+		t.Errorf("%d of 4 tools listed", seen)
 	}
 }

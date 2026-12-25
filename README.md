@@ -28,7 +28,7 @@ You ask in your own words, and the program you connected picks the tool.
 
 | About | Tools |
 | --- | --- |
-| Characters and skills | `list_characters`, `get_character_sheet`, `get_skills`, `get_skill_queue`, `can_fly`, `plan_skills`, `get_fittings`, `get_standing_and_loyalty`, `get_kills`, `get_activities`, `plan_route` |
+| Characters and skills | `list_characters`, `get_character_sheet`, `get_skills`, `get_skill_queue`, `can_fly`, `plan_skills`, `check_fit`, `get_fittings`, `get_standing_and_loyalty`, `get_kills`, `get_activities`, `plan_route` |
 | Money and belongings | `get_net_worth`, `search_assets`, `get_asset_summary`, `get_wallet`, `get_market_activity`, `get_contracts`, `get_prices` |
 | Industry | `get_industry_jobs`, `get_blueprints`, `get_planets`, `get_mining`, `blueprint_profits`, `build_plan` |
 | Everything at a glance | `daily_brief` |
@@ -602,6 +602,12 @@ Go 1.26; the right toolchain downloads itself.
 pipx install pre-commit && pre-commit install          # secret scan on every commit
 go vet ./... && go test -race ./...
 ```
+
+`check_fit` calculates with [EVEShip.fit's dogma engine](https://github.com/EVEShipFit/dogma-engine),
+built from `engine/` into `internal/dogma/engine.wasm`. After changing anything in `engine/`, run
+`sh engine/build.sh` (it needs Docker) and commit the new file with it. The tests of the engine need
+`DOGMA_TEST_DATA`, the path of an `sde.dat` from the npm package `@eveshipfit/sde`, and are skipped
+without it; CI has it.
 
 Tests generate every key at run time. Never put a real secret in the repository, not
 even in a test. New MCP tools are not served until they are tagged `Public` after a

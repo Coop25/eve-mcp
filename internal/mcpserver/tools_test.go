@@ -166,6 +166,8 @@ type caller struct {
 	f   *fakeESI
 	m   *fakeMarket
 	cs  *mcp.ClientSession
+
+	fits *fakeFits
 }
 
 func setup(t *testing.T) *caller {
@@ -173,8 +175,8 @@ func setup(t *testing.T) *caller {
 	ref, err := store.OpenRef(filepath.Join(t.TempDir(), "r.db"))
 	must(t, err)
 	t.Cleanup(func() { _ = ref.Close() })
-	c := &caller{t: t, st: users.Of(users.A).Store, ref: ref, f: &fakeESI{names: map[int64]store.Name{}}, m: &fakeMarket{}}
-	c.cs = connect(t, buildServer((&deps{st: c.st, ref: c.ref, esi: c.f, market: c.m, now: func() time.Time { return t0 }}).tools(), perms.Options))
+	c := &caller{t: t, st: users.Of(users.A).Store, ref: ref, f: &fakeESI{names: map[int64]store.Name{}}, m: &fakeMarket{}, fits: &fakeFits{}}
+	c.cs = connect(t, buildServer((&deps{st: c.st, ref: c.ref, esi: c.f, market: c.m, fits: c.fits, now: func() time.Time { return t0 }}).tools(), perms.Options))
 	return c
 }
 

@@ -173,7 +173,7 @@ func serve(ctx context.Context, cfg config.Config, o options) error {
 		return err
 	}
 	publicSec := mcpserver.Security{Users: users, Resource: resource, Bans: bans, Audit: audit, Log: log, Now: time.Now, Limits: limits}
-	public := mcpserver.PublicMux(mcpserver.Handler(ref, worker, prices, publicSec), publicSec)
+	public := mcpserver.PublicMux(mcpserver.Handler(ref, worker, prices, fits, publicSec), publicSec)
 
 	panelLn, err := net.Listen("tcp", cfg.PanelListenAddr)
 	if err != nil {

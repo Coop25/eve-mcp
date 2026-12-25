@@ -35,6 +35,7 @@ type deps struct {
 	ref    RefData
 	esi    userESI
 	market Market
+	fits   Fits // nil without the engine
 	now    func() time.Time
 	log    *slog.Logger
 }
@@ -95,7 +96,8 @@ func (d *deps) basicTools() []tool {
 		newTool("get_skill_queue", "Get one character's skill training queue and when it ends. Flags: queue_empty, paused, ends_within_24h.",
 			Public, guarded(d, "get_skill_queue", d.getSkillQueue)),
 		newTool("can_fly", "Check which characters can fly a ship, use an item, or fly a whole EFT-format fit, and what each still has to train. "+
-			"Names in unknown_items were not recognised and are not part of the check. alpha_limited means the skill is trained but a clone in Alpha state cannot use it.",
+			"Names in unknown_items were not recognised and are not part of the check. alpha_limited means the skill is trained but a clone in Alpha state cannot use it. "+
+			"It looks at skills only; whether a fit works and what it does, check_fit tells.",
 			Public, guarded(d, "can_fly", d.canFly)),
 	}
 }

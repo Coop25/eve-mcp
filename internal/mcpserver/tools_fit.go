@@ -1,0 +1,303 @@
+package mcpserver
+
+import (
+	"context"
+	"errors"
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/Coop25/eve-mcp/internal/dogma"
+	"github.com/Coop25/eve-mcp/internal/security"
+	"github.com/Coop25/eve-mcp/internal/skilltrain"
+)
+
+const (
+	maxFitBytes  = 8000
+	maxFitPilots = 10
+	allSkills    = "all skills at 5"
+	noShipData   = userError("ship data not loaded yet; try again in a few minutes")
+)
+
+// Fits calculates ship fits: *dogma.Engine.
+type Fits interface {
+	Check(ctx context.Context, r dogma.Request) (dogma.Result, error)
+	Build() int32 // of the ship data
+}
+
+const checkFitText = "Calculate what a ship fit really does with my characters' own skills and implants: whether it fits, missing skills, mining per hour, " +
+	"tank (EHP), damage, speed, align time, capacitor, cargo, CPU and powergrid. Give a pasted EFT fit or the name of a saved one, and a second one to compare. " +
+	"Always use this for questions about how a ship or fit performs, whether a fit is good, or which module, ship or character does better, " +
+	"and before recommending or saving a fit. Never answer those from memory or estimate the numbers."
+
+type checkFitIn struct {
+	Fit         string `json:"fit" jsonschema:"a whole fit in EFT format, or the name of a fit saved in the game"`
+	CompareWith string `json:"compare_with,omitempty" jsonschema:"a second fit, given the same way, to compare with the first"`
+	Characters  string `json:"characters,omitempty" jsonschema:"whose skills and implants: a character name, an account label, or all (the default)"`
+	AllSkillsV  bool   `json:"all_skills_5,omitempty" jsonschema:"calculate for a pilot with every skill at 5 and no implants instead of my characters"`
+}
+
+type checkFitOut struct {
+	Fits        []fitOut  `json:"fits" jsonschema:"the fit, and the one to compare it with"`
+	Assumptions []string  `json:"assumptions" jsonschema:"what the numbers take for granted or leave out"`
+	Notes       charNotes `json:"notes,omitempty" jsonschema:"what is missing and why"`
+	DataBuild   int32     `json:"ship_data_build" jsonschema:"EVE's build the ship data is from"`
+	DataAsOf    string    `json:"data_as_of" jsonschema:"age of the oldest skills or implants used"`
+}
+
+type fitOut struct {
+	Name     string     `json:"name"`
+	Ship     string     `json:"ship"`
+	NoCharge []string   `json:"without_charge,omitempty" jsonschema:"modules that could be loaded and are not, so their damage or yield is missing or too low; saved fits never have charges loaded"`
+	Pilots   []pilotOut `json:"pilots"`
+}
+
+type pilotOut struct {
+	Character     string             `json:"character"`
+	Works         bool               `json:"works" jsonschema:"no problems and no missing skills"`
+	Problems      []string           `json:"problems"`
+	MissingSkills []planSkill        `json:"missing_skills"`
+	Implants      []string           `json:"implants_counted,omitempty"`
+	Stats         map[string]float64 `json:"stats" jsonschema:"the unit is in the name; ehp is effective hitpoints, dps damage per second. What does not apply is left out"`
+	Change        map[string]float64 `json:"change_from_first,omitempty" jsonschema:"stats of this fit minus those of the first, where they differ"`
+}
+
+// fitStats are the engine's names of what is passed on as it is.
+var fitStats = map[string]string{
+	"ehp": "ehp", "shieldEhp": "ehp_shield", "armorEhp": "ehp_armor", "hullEhp": "ehp_hull",
+	"damagePerSecondWithoutReload": "dps", "damagePerSecondWithReload": "dps_with_reload", "damageAlpha": "volley",
+	"maxVelocity": "speed_m_s", "alignTime": "align_seconds", "capacity": "cargo_m3", "generalMiningHoldCapacity": "mining_hold_m3",
+	"cpuLoad": "cpu_used", "cpuOutput": "cpu_total", "powerLoad": "powergrid_used", "powerOutput": "powergrid_total",
+	"upgradeLoad": "calibration_used", "upgradeCapacity": "calibration_total",
+}
+
+const (
+	capLasts  = "capacitorDepletesIn" // seconds, below 0 when it is stable
+	capStable = "capacitorStablePercentage"
+	mined     = "miningAmount" // m³ a cycle, with the crystal loaded
+	cycle     = "duration"     // ms
+	minedHour = "mining_m3_per_hour"
+)
+
+var (
+	askShip = append(slices.Sorted(maps.Keys(fitStats)), capLasts, capStable)
+	askItem = []string{mined, cycle}
+)
+
+func statsOf(r dogma.Result) map[string]float64 {
+	out := map[string]float64{}
+	for from, to := range fitStats {
+		if v, ok := r.Ship.Stats[from]; ok {
+			out[to] = v
+		}
+	}
+	if lasts, ok := r.Ship.Stats[capLasts]; ok && lasts >= 0 {
+		out["cap_lasts_seconds"] = lasts
+	} else if at, known := r.Ship.Stats[capStable]; ok && known {
+		out["cap_stable_percent"] = at
+	}
+	var hour float64
+	for _, i := range r.Items {
+		if i.Active && i.Stats[mined] > 0 && i.Stats[cycle] > 0 {
+			hour += i.Stats[mined] / i.Stats[cycle] * 3_600_000 * float64(i.Quantity)
+		}
+	}
+	if hour > 0 {
+		out[minedHour] = hour
+		if hold := out["mining_hold_m3"]; hold > 0 {
+			out["minutes_to_fill"] = hold / hour * 60
+		}
+	}
+	for k, v := range out {
+		out[k] = round2(v)
+	}
+	return out
+}
+
+// change is b minus a; what one of them lacks counts as 0.
+func change(a, b map[string]float64) map[string]float64 {
+	out := map[string]float64{}
+	for _, m := range []map[string]float64{a, b} {
+		for k := range m {
+			if v := round2(b[k] - a[k]); v != 0 {
+				out[k] = v
+			}
+		}
+	}
+	return out
+}
+
+// fitText is the EFT text an argument means: itself, or that of a saved fit.
+func (d *deps) fitText(ctx context.Context, arg string) (string, error) {
+	if len(arg) > maxFitBytes {
+		return "", userErrorf("that fit is too long; at most %d bytes", maxFitBytes)
+	}
+	if _, ok := skilltrain.ParseEFT(arg); ok {
+		return arg, nil
+	}
+	name := strings.TrimSpace(arg)
+	found, err := d.getFittings(ctx, fittingsIn{Name: name})
+	if err != nil {
+		return "", err
+	}
+	switch len(found.Fittings) {
+	case 0:
+		return "", userErrorf("%q is neither a fit in EFT format nor the name of a saved one; get_fittings lists those", security.Sanitize(name))
+	case 1:
+		return found.Fittings[0].EFT, nil
+	}
+	return "", userErrorf("more than one saved fit has the name %q; get them with get_fittings and give the one you mean in EFT format", security.Sanitize(name))
+}
+
+// fitPilot is who flies a fit.
+type fitPilot struct {
+	name     string
+	skills   map[int32]int
+	implants []int32
+}
+
+func (d *deps) fitPilots(ctx context.Context, in checkFitIn, out *checkFitOut) ([]fitPilot, error) {
+	if in.AllSkillsV {
+		known, err := d.ref.RefSkills(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if len(known) == 0 {
+			return nil, userError("reference data not loaded yet; try again in a few minutes")
+		}
+		p := fitPilot{name: allSkills, skills: map[int32]int{}}
+		for id := range known {
+			p.skills[id] = 5
+		}
+		out.DataAsOf = rfc3339(d.now())
+		return []fitPilot{p}, nil
+	}
+	chars, err := d.resolve(ctx, in.Characters)
+	if err != nil {
+		return nil, err
+	}
+	if len(chars) == 0 {
+		return nil, userError("no characters are signed in yet; set all_skills_5 to calculate without one")
+	}
+	if len(chars) > maxFitPilots {
+		return nil, userErrorf("at most %d characters at once; name one, or an account label", maxFitPilots)
+	}
+	d.charFresh(ctx, chars, "skills", "implants")
+	if out.DataAsOf, err = d.charAsOf(ctx, chars, "skills", "implants"); err != nil {
+		return nil, err
+	}
+	var pilots []fitPilot
+	for _, c := range chars {
+		if _, err := d.synced(ctx, c, "skills"); err != nil {
+			if err := out.Notes.take(err); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		set, err := d.st.Skills(ctx, c.ID)
+		if err != nil {
+			return nil, err
+		}
+		p := fitPilot{name: security.Sanitize(c.Name), skills: map[int32]int{}}
+		for _, r := range set.Rows {
+			if r.ActiveLevel > 0 { // what an Alpha clone can use of it
+				p.skills[r.SkillID] = r.ActiveLevel
+			}
+		}
+		if p.implants, err = charDoc[[]int32](ctx, d, c, "implants"); err != nil {
+			if err := out.Notes.take(err); err != nil {
+				return nil, err
+			}
+			out.Notes.add("%s is calculated without implants", p.name)
+		}
+		pilots = append(pilots, p)
+	}
+	return pilots, nil
+}
+
+func (d *deps) checkFit(ctx context.Context, in checkFitIn) (checkFitOut, error) {
+	out := checkFitOut{Fits: []fitOut{}, DataAsOf: never, Assumptions: []string{
+		"all modules that can be active are running, and nobody boosts or attacks the ship",
+		"EHP is against equal damage of all four types",
+		"security status 0, in high security space",
+	}}
+	if d.fits == nil {
+		return out, noShipData
+	}
+	if strings.TrimSpace(in.Fit) == "" {
+		return out, userError("fit is empty; give a fit in EFT format or the name of a saved one")
+	}
+	var texts []string
+	for _, arg := range []string{in.Fit, in.CompareWith} {
+		if strings.TrimSpace(arg) == "" {
+			continue
+		}
+		text, err := d.fitText(ctx, arg)
+		if err != nil {
+			return out, err
+		}
+		texts = append(texts, text)
+	}
+	pilots, err := d.fitPilots(ctx, in, &out)
+	if err != nil {
+		return out, err
+	}
+	mines := false
+	for n, text := range texts {
+		parsed, _ := skilltrain.ParseEFT(text)
+		fit := fitOut{Name: security.Sanitize(parsed.Name), Ship: security.Sanitize(parsed.Ship), Pilots: []pilotOut{}}
+		for i, p := range pilots {
+			r, err := d.fits.Check(ctx, dogma.Request{Fit: text, Skills: p.skills, Implants: p.implants, ShipStats: askShip, ItemStats: askItem})
+			var unreadable dogma.FitError
+			switch {
+			case errors.Is(err, dogma.ErrNoData):
+				return out, noShipData
+			case errors.As(err, &unreadable):
+				return out, userErrorf("the fit can't be read: %s", security.Sanitize(unreadable.Error()))
+			case err != nil:
+				return out, err
+			}
+			ids := append([]int32{r.Ship.TypeID}, p.implants...)
+			for _, item := range r.Items {
+				ids = append(ids, item.TypeID)
+			}
+			for _, v := range r.Violations {
+				ids = append(ids, v.Rule.TypeID)
+			}
+			typeName, err := typeNames(ctx, d.ref, ids, func(id int32) int32 { return id })
+			if err != nil {
+				return out, err
+			}
+			o := pilotOut{Character: p.name, Stats: statsOf(r)}
+			o.Problems, o.MissingSkills = problems(r, typeName)
+			o.Works = len(o.Problems)+len(o.MissingSkills) == 0
+			for _, id := range p.implants {
+				o.Implants = append(o.Implants, typeName(id))
+			}
+			if n > 0 {
+				o.Change = change(out.Fits[0].Pilots[i].Stats, o.Stats)
+			}
+			if i == 0 {
+				fit.Ship, fit.NoCharge = typeName(r.Ship.TypeID), unloaded(r, typeName)
+			}
+			mines = mines || o.Stats[minedHour] > 0
+			fit.Pilots = append(fit.Pilots, o)
+		}
+		out.Fits = append(out.Fits, fit)
+	}
+	if mines {
+		out.Assumptions = append(out.Assumptions, "mining leaves out critical hits, waste, gaps between cycles and the flight of drones; a mining crystal counts as if it matches the ore")
+	}
+	out.DataBuild = d.fits.Build()
+	return out, nil
+}
+
+// unloaded are the modules that take a charge and have none, each once.
+func unloaded(r dogma.Result, typeName func(int32) string) (names []string) {
+	for _, i := range r.Items {
+		if n := typeName(i.TypeID); i.TakesCharge && i.Charge == 0 && slices.Contains([]string{"high", "medium", "low"}, i.Slot) && !slices.Contains(names, n) {
+			names = append(names, n)
+		}
+	}
+	return names
+}
