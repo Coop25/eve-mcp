@@ -23,14 +23,15 @@ const findModulesText = "Find the best modules, rigs or drones for a ship or fit
 	"start with only the ship, as [Retriever, draft], and fill one kind of slot at a time. Never pick modules from memory. Check the finished fit with check_fit."
 
 type findModulesIn struct {
-	Fit        string `json:"fit" jsonschema:"a fit in EFT format, the name of a saved one, or only [Retriever, draft] for an empty ship"`
-	Kind       string `json:"kind" jsonschema:"what to try, by group or name, such as: mining upgrade, shield hardener, hobgoblin"`
-	Goal       string `json:"goal" jsonschema:"rank by: mining, tank, damage, speed, align time, capacitor, or a hold as check_fit names it, such as cargo_m3 or mining_hold_m3"`
-	Replace    string `json:"replace,omitempty" jsonschema:"a module or drone in the fit to try the others in place of; else a free slot is used"`
-	Charge     string `json:"charge,omitempty" jsonschema:"ammunition or crystal to try them with; else weapons get the Tech I ammunition of the most damage"`
-	Resource   string `json:"resource,omitempty" jsonschema:"ore, ice or gas, for a kind with miners of more than one"`
-	Character  string `json:"character,omitempty" jsonschema:"whose skills and implants; may be left out when only one is signed in"`
-	AllSkillsV bool   `json:"all_skills_5,omitempty" jsonschema:"for a pilot with every skill at 5, instead of a character"`
+	Fit        string  `json:"fit" jsonschema:"a fit in EFT format, the name of a saved one, or only [Retriever, draft] for an empty ship"`
+	Kind       string  `json:"kind" jsonschema:"what to try, by group or name, such as: mining upgrade, shield hardener, hobgoblin"`
+	Goal       string  `json:"goal" jsonschema:"rank by: mining, tank, damage, speed, align time, capacitor, or a hold as check_fit names it, such as cargo_m3 or mining_hold_m3"`
+	Replace    string  `json:"replace,omitempty" jsonschema:"a module or drone in the fit to try the others in place of; else a free slot is used"`
+	Charge     string  `json:"charge,omitempty" jsonschema:"ammunition or crystal to try them with; else weapons get the Tech I ammunition of the most damage"`
+	Resource   string  `json:"resource,omitempty" jsonschema:"ore, ice or gas, for a kind with miners of more than one"`
+	Character  string  `json:"character,omitempty" jsonschema:"whose skills and implants; may be left out when only one is signed in"`
+	AllSkillsV bool    `json:"all_skills_5,omitempty" jsonschema:"for a pilot with every skill at 5, instead of a character"`
+	MaxPrice   float64 `json:"max_price,omitempty" jsonschema:"leave out what costs more ISK than this, for one"`
 }
 
 type findModulesOut struct {
@@ -59,6 +60,8 @@ type moduleOut struct {
 	CPULeft       float64            `json:"cpu_left"`
 	PowergridLeft float64            `json:"powergrid_left"`
 	MissingSkills []planSkill        `json:"missing_skills,omitempty"`
+	Price         float64            `json:"price,omitempty" jsonschema:"ISK for one; left out when unknown"`
+	PriceFrom     string             `json:"price_from,omitempty" jsonschema:"Jita sell, or EVE average when nobody sells it there"`
 
 	typeID int32
 	value  float64
@@ -71,6 +74,7 @@ const (
 	outSlot     = "no_free_slot"
 	outResource = "other_resource"
 	outNoGain   = "no_gain"
+	outPrice    = "too_expensive"
 	outNotShown = "not_shown"
 )
 
@@ -114,6 +118,9 @@ func (d *deps) findModules(ctx context.Context, in findModulesIn) (findModulesOu
 	in.Resource = strings.ToLower(strings.TrimSpace(in.Resource))
 	if !slices.Contains([]string{"", "ore", "ice", "gas"}, in.Resource) {
 		return out, userError("resource must be ore, ice or gas")
+	}
+	if in.MaxPrice < 0 {
+		return out, userError("max_price can't be negative")
 	}
 	text, err := d.fitText(ctx, in.Fit)
 	if err != nil {
@@ -221,6 +228,24 @@ func (d *deps) findModules(ctx context.Context, in findModulesIn) (findModulesOu
 		return out, userError("the ship has no free slot or room in the drone bay for this kind; to try them in place of something, name it in replace")
 	}
 
+	averages, err := d.market.Averages(ctx)
+	if err != nil {
+		if in.MaxPrice > 0 {
+			return out, userError("there are no prices right now, so max_price can't be kept; try again later or leave it out")
+		}
+		out.Notes.add("there are no average prices right now")
+	}
+	unpriced := false
+	if in.MaxPrice > 0 {
+		types = slices.DeleteFunc(types, func(t dogma.Type) bool {
+			if averages[t.ID] > in.MaxPrice {
+				out.LeftOut[outPrice]++
+				return true
+			}
+			return false
+		})
+	}
+
 	var usable, needing []moduleOut
 	missing := map[int32]dogma.Result{}
 	var untested []string // tried without the charge they need
@@ -266,7 +291,7 @@ func (d *deps) findModules(ctx context.Context, in findModulesIn) (findModulesOu
 			}
 		}
 		m := moduleOut{Name: security.Sanitize(t.Name), Slot: t.Slot, Tier: security.Sanitize(t.Tier), Charge: security.Sanitize(load.Name), Change: change(out.Before, stats),
-			CPULeft: round2(stats["cpu_total"] - stats["cpu_used"]), PowergridLeft: round2(stats["powergrid_total"] - stats["powergrid_used"]), typeID: t.ID, value: g.value(stats)}
+			CPULeft: round2(stats["cpu_total"] - stats["cpu_used"]), PowergridLeft: round2(stats["powergrid_total"] - stats["powergrid_used"]), typeID: t.ID, value: g.value(stats), Price: averages[t.ID]}
 		m.ResultIs, m.Result = g.shown(stats)
 		if t.Category == dogma.CategoryDrone {
 			m.Quantity = max(inSpace(after, t.ID), inSpace(mining, t.ID))
@@ -284,7 +309,11 @@ func (d *deps) findModules(ctx context.Context, in findModulesIn) (findModulesOu
 	}
 
 	best := func(a, b moduleOut) int {
-		return cmp.Or(cmp.Compare(b.value, a.value), cmp.Compare(a.Name, b.Name))
+		byPrice := cmp.Compare(a.Price, b.Price)
+		if a.Price == 0 || b.Price == 0 { // unknown ones last
+			byPrice = -byPrice
+		}
+		return cmp.Or(cmp.Compare(b.value, a.value), byPrice, cmp.Compare(a.Name, b.Name))
 	}
 	slices.SortFunc(usable, best)
 	slices.SortFunc(needing, best)
@@ -301,7 +330,14 @@ func (d *deps) findModules(ctx context.Context, in findModulesIn) (findModulesOu
 			return out, err
 		}
 	}
+	d.price(ctx, out.Modules, needing)
 	out.NeedSkills = needing
+	for _, m := range slices.Concat(out.Modules, needing) {
+		unpriced = unpriced || m.Price == 0
+	}
+	if unpriced && averages != nil {
+		out.Notes.add("modules without a price have none that is known; many of those are only sold by contract")
+	}
 
 	if len(usable) == 0 {
 		out.Notes.add("nothing of this kind that fits and can be used improves %s on this ship; left_out has the reasons", g.stat)
@@ -327,6 +363,31 @@ func (d *deps) findModules(ctx context.Context, in findModulesIn) (findModulesOu
 	}
 	out.Assumptions = append(out.Assumptions, "this is the best next module; two that are only good together can be missed")
 	return out, nil
+}
+
+// price puts Jita's prices in place of the averages, as far as there are any.
+func (d *deps) price(ctx context.Context, lists ...[]moduleOut) {
+	var ids []int32
+	for _, l := range lists {
+		for _, m := range l {
+			ids = append(ids, m.typeID)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	jita, _ := d.market.Jita(ctx, ids) // without them the averages stay
+	for _, l := range lists {
+		for i := range l {
+			m := &l[i]
+			if q := jita[m.typeID]; q.Sell > 0 {
+				m.Price, m.PriceFrom = q.Sell, "Jita sell"
+			} else if m.Price > 0 {
+				m.PriceFrom = "EVE average"
+			}
+			m.Price = isk(m.Price)
+		}
+	}
 }
 
 // placeable are the types there is a place for in empty. It counts the others.

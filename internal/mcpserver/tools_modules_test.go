@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Coop25/eve-mcp/internal/dogma"
+	"github.com/Coop25/eve-mcp/internal/market"
 	"github.com/Coop25/eve-mcp/internal/store"
 )
 
@@ -366,6 +367,76 @@ func TestFindModules_Drones(t *testing.T) {
 		t.Errorf("heavy: %v", got)
 	}
 	if s := c.fails("find_modules", five("[Rifter, draft]", "hobgoblin", "damage")); !strings.Contains(s, "drone bay") {
+		t.Errorf("says %s", s)
+	}
+}
+
+func plates(n int) (types []dogma.Type) {
+	for i := range n {
+		types = append(types, low(int32(101+i), fmt.Sprintf("Plate %02d", i)))
+	}
+	return types
+}
+
+func TestFindModules_MaxPrice(t *testing.T) {
+	c, f := moduleSetup(t, plates(3), func(id int32, r *dogma.Result) { r.Ship.Stats["ehp"] += float64(id) })
+	c.m.averages = map[int32]float64{101: 900000, 102: 2000000}
+	out := c.ok("find_modules", ask(map[string]any{"max_price": 1000000}))
+	if n := names(out, "modules"); fmt.Sprint(n) != "[Plate 02 Plate 00]" || fmt.Sprint(out["left_out"]) != "map[too_expensive:1]" || !strings.Contains(notes(out), "contract") {
+		t.Errorf("%v, left out %v, notes %s", n, out["left_out"], notes(out))
+	}
+	if m := list(out["modules"]); m[0]["price"] != nil || m[1]["price"] != 900000.0 || m[1]["price_from"] != "EVE average" {
+		t.Errorf("prices %v", m)
+	}
+	for _, q := range f.asked {
+		if q.Try != nil && q.Try.TypeID == 102 {
+			t.Error("tried what is too expensive")
+		}
+	}
+	if s := c.fails("find_modules", ask(map[string]any{"max_price": -1})); !strings.Contains(s, "max_price") {
+		t.Errorf("says %s", s)
+	}
+}
+
+func TestFindModules_EqualByPrice(t *testing.T) {
+	c, _ := moduleSetup(t, plates(3), func(_ int32, r *dogma.Result) { r.Ship.Stats["ehp"]++ })
+	c.m.averages = map[int32]float64{102: 500, 103: 100}
+	if n := names(c.ok("find_modules", ask(nil)), "modules"); fmt.Sprint(n) != "[Plate 02 Plate 01 Plate 00]" {
+		t.Errorf("order %v", n)
+	}
+}
+
+func TestFindModules_JitaOnlyShown(t *testing.T) {
+	c, _ := moduleSetup(t, plates(20), func(id int32, r *dogma.Result) {
+		r.Ship.Stats["ehp"] += float64(id)
+		if id > 115 {
+			breaks(r, "skill", func(v *dogma.Violation) { v.Rule.TypeID, v.Rule.Required = smallHybrid, 3 })
+		}
+	})
+	c.m.jita = map[int32]market.Quote{115: {Buy: 5, Sell: 7}, 114: {Buy: 5}, 120: {Sell: 9}}
+	c.m.averages = map[int32]float64{114: 6, 115: 1}
+	out := c.ok("find_modules", ask(nil))
+	if len(c.m.jitaAsked) != 1 || len(c.m.jitaAsked[0]) != 13 {
+		t.Errorf("asked %v", c.m.jitaAsked)
+	}
+	m := list(out["modules"])
+	if m[0]["price"] != 7.0 || m[0]["price_from"] != "Jita sell" || m[1]["price"] != 6.0 || m[1]["price_from"] != "EVE average" || list(out["better_with_more_skills"])[0]["price"] != 9.0 {
+		t.Errorf("prices %v", out)
+	}
+}
+
+func TestFindModules_NoPrices(t *testing.T) {
+	c, _ := moduleSetup(t, plates(1), func(_ int32, r *dogma.Result) { r.Ship.Stats["ehp"]++ })
+	c.m.averages, c.m.jitaErr = map[int32]float64{101: 5}, context.DeadlineExceeded
+	if m := list(c.ok("find_modules", ask(nil))["modules"])[0]; m["price"] != 5.0 || m["price_from"] != "EVE average" {
+		t.Errorf("got %v", m)
+	}
+	c.m.averages, c.m.averagesErr = nil, context.DeadlineExceeded
+	out := c.ok("find_modules", ask(nil))
+	if m := list(out["modules"]); len(m) != 1 || m[0]["price"] != nil || !strings.Contains(notes(out), "prices") {
+		t.Errorf("got %v", out)
+	}
+	if s := c.fails("find_modules", ask(map[string]any{"max_price": 5})); !strings.Contains(s, "max_price") {
 		t.Errorf("says %s", s)
 	}
 }
