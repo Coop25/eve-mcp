@@ -12,7 +12,7 @@ import (
 )
 
 // Version is the released version; release builds set it with -ldflags.
-var Version = "0.2.2"
+var Version = "0.2.3"
 
 // UserAgent is sent on every outbound request.
 func UserAgent() string {
