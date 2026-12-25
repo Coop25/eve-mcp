@@ -8,4 +8,4 @@ COPY src ./src
 RUN cargo build --release --locked --target wasm32-unknown-unknown
 
 FROM scratch
-COPY --from=build /engine/target/wasm32-unknown-unknown/release/eve_mcp_engine.wasm /engine.wasm
+COPY --chmod=644 --from=build /engine/target/wasm32-unknown-unknown/release/eve_mcp_engine.wasm /engine.wasm
