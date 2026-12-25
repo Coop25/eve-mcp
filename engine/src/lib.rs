@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
-use esf_data::{Info, InfoNameSde, Sde};
+use esf_data::{Info, InfoNameSde, Sde, eve};
 use esf_dogma_engine::{
     Character, Charge, Fit, FitItem, ItemResult, Options, Slot, State, Violation, calculate,
 };
@@ -28,7 +28,7 @@ const DAMAGE: [&str; 4] = [
 ];
 
 static SDE: OnceLock<Sde> = OnceLock::new();
-static SKILLS: OnceLock<Vec<i32>> = OnceLock::new();
+static LEVEL_SKILLS: OnceLock<Vec<i32>> = OnceLock::new();
 
 #[derive(Deserialize)]
 struct Request {
@@ -305,20 +305,34 @@ fn launch_mining_drones(sde: &Sde, fit: &mut Fit) {
     esf_format::post_load(sde, fit); // keeps those in the bay that are too many
 }
 
+/// The skills whose level itself changes something else, such as a bonus of the
+/// ship. The others only change a bonus of their own by it, and do nothing
+/// when they are missing.
+fn level_skills(sde: &Sde) -> Vec<i32> {
+    let level = Info::attribute_name_to_id(sde, "skillLevel");
+    sde.types()
+        .filter(|t| t.category_id() == CATEGORY_SKILL && t.published())
+        .map(|t| t.id())
+        .filter(|skill| {
+            effects(sde, *skill)
+                .filter_map(|effect| Info::get_dogma_effect(sde, effect)?.modifiers())
+                .flatten()
+                .any(|m| {
+                    Some(m.modifying_attribute_id()) == level
+                        && m.domain() != eve::ModifierDomain::ItemID
+                })
+        })
+        .collect()
+}
+
 fn answer(input: &[u8]) -> Result<Answer, String> {
     let sde = SDE.get().ok_or("no data")?;
     let request: Request = serde_json::from_slice(input).map_err(|e| e.to_string())?;
     let names = InfoNameSde::new(sde, None).map_err(|e| e.to_string())?;
     /* A ship's bonus per level counts once when its skill is not listed, so
-     * those the pilot lacks are listed as 0. */
+     * those the pilot lacks are listed as 0. Not all skills: each costs time. */
     let mut skills = request.skills;
-    let all = SKILLS.get_or_init(|| {
-        sde.types()
-            .filter(|t| t.category_id() == CATEGORY_SKILL && t.published())
-            .map(|t| t.id())
-            .collect()
-    });
-    for skill in all {
+    for skill in LEVEL_SKILLS.get_or_init(|| level_skills(sde)) {
         skills.entry(*skill).or_insert(0);
     }
     let character = Character {
