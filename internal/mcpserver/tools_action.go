@@ -60,7 +60,7 @@ func (d *deps) actionTools() []tool {
 		newActionTool("open_in_game", "Open a window in the game client of a character who is in the game right now: information about a character, corporation or alliance, "+
 			"an item in the market, a contract, or the draft of a new mail, which the user can then change and send or not."+atOnce,
 			false, nil, guarded(d, "open_in_game", d.openInGame)).needs(perms.ActUI),
-		newActionTool("save_fitting", "Save a fitting, given in EFT format, to a character's own fittings in the game. Loaded charges are left out."+atOnce,
+		newActionTool("save_fitting", "Save a fitting, given in EFT format, to a character's own fittings in the game. Loaded charges are left out. Check it with check_fit first."+atOnce,
 			false, nil, guarded(d, "save_fitting", d.saveFitting)).needs(perms.ActFittings),
 		newActionTool("request_fitting_deletion", "Ask to delete one of a character's own saved fittings."+waits,
 			true, nil, guarded(d, "request_fitting_deletion", d.requestFittingDeletion)).needs(perms.ActFittings),

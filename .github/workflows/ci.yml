@@ -31,11 +31,29 @@ jobs:
         run: test -z "$(gofmt -l . | tee /dev/stderr)"
       - run: go vet ./...
       - run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+      # What the fitting engine calculates with, one fixed version of it.
+      - name: Ship data for the tests
+        run: |
+          curl -sSfLo "$RUNNER_TEMP/sde.tgz" https://registry.npmjs.org/@eveshipfit/sde/-/sde-14.3857798.0.tgz
+          test "$(openssl dgst -sha512 -binary "$RUNNER_TEMP/sde.tgz" | base64 -w0)" = \
+            4TJlgqcIaqw/ZEh72SeA4kunttES3/hAmjMfy4k2iOG8ppnpxf4O7FTp5Z/ABC8cdv8FIDZWvXPf7C6jWme97A==
+          tar xzf "$RUNNER_TEMP/sde.tgz" -C "$RUNNER_TEMP" package/dist/sde.dat
+          echo "DOGMA_TEST_DATA=$RUNNER_TEMP/package/dist/sde.dat" >> "$GITHUB_ENV"
       - run: go test -race ./...
       - name: Back up and restore
         run: docker run --rm -v "$PWD/scripts:/s:ro" alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6 sh /s/restore_test.sh
       - name: Build without cgo
         run: CGO_ENABLED=0 go build -o /dev/null ./cmd/eve-mcp
+
+  # The engine in the repository has to be what its source gives (SEC-54).
+  engine:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sh engine/build.sh
+      - run: git diff --exit-code -- internal/dogma/engine.wasm
 
   vuln:
     runs-on: ubuntu-latest

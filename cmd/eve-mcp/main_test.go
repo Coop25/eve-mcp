@@ -48,7 +48,7 @@ func env(t *testing.T) map[string]string {
 		"EVE_MCP_SECRET_KEY": hex.EncodeToString(key), "PANEL_HOST": "eve.test",
 		"PANEL_LISTEN_ADDR": "127.0.0.1:0", "MCP_LISTEN_ADDR": "127.0.0.1:0",
 		"DISCORD_CLIENT_ID": "1", "DISCORD_CLIENT_SECRET": "discord-s3cret-seed", "DISCORD_OWNER_ID": owner,
-		"PUBLIC_MCP_URL": "https://eve-mcp.test/mcp", "DATA_DIR": t.TempDir(), "REFDATA_URL": down.URL,
+		"PUBLIC_MCP_URL": "https://eve-mcp.test/mcp", "DATA_DIR": t.TempDir(), "REFDATA_URL": down.URL, "DOGMA_DATA_URL": down.URL,
 	}
 }
 

@@ -14,6 +14,7 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"sync"
 	"syscall"
 	"time"
@@ -21,6 +22,7 @@ import (
 	"github.com/Coop25/eve-mcp/internal/accounts"
 	"github.com/Coop25/eve-mcp/internal/config"
 	"github.com/Coop25/eve-mcp/internal/discord"
+	"github.com/Coop25/eve-mcp/internal/dogma"
 	"github.com/Coop25/eve-mcp/internal/esi"
 	"github.com/Coop25/eve-mcp/internal/market"
 	"github.com/Coop25/eve-mcp/internal/mcpserver"
@@ -118,6 +120,11 @@ func serve(ctx context.Context, cfg config.Config, o options) error {
 		return err
 	}
 	defer ref.Close()
+	fits, err := dogma.Open(ctx, filepath.Join(cfg.DataDir, "dogma"))
+	if err != nil {
+		return err
+	}
+	defer fits.Close()
 
 	audit := security.NewAudit(st)
 	bans := security.NewBans(st, alerts, time.Now)
@@ -166,7 +173,7 @@ func serve(ctx context.Context, cfg config.Config, o options) error {
 		return err
 	}
 	publicSec := mcpserver.Security{Users: users, Resource: resource, Bans: bans, Audit: audit, Log: log, Now: time.Now, Limits: limits}
-	public := mcpserver.PublicMux(mcpserver.Handler(ref, worker, prices, publicSec), publicSec)
+	public := mcpserver.PublicMux(mcpserver.Handler(ref, worker, prices, fits, publicSec), publicSec)
 
 	panelLn, err := net.Listen("tcp", cfg.PanelListenAddr)
 	if err != nil {
@@ -182,6 +189,7 @@ func serve(ctx context.Context, cfg config.Config, o options) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	bg.Go(func() { loadRefData(ctx, cfg.RefDataURL, ref, log) })
+	bg.Go(func() { loadDogma(ctx, cfg.DogmaDataURL, fits, log) })
 	bg.Go(func() { users.Watch(ctx, usersPoll) })
 	bg.Go(func() { _ = worker.Run(ctx) })
 	bg.Go(func() { prune(ctx, users, audit, log) })
@@ -270,6 +278,28 @@ func loadRefData(ctx context.Context, url string, st *store.Ref, log *slog.Logge
 			wait = refRetry
 		case loaded:
 			log.Info("reference data loaded")
+		}
+		if !sleep(ctx, wait) {
+			return
+		}
+	}
+}
+
+// loadDogma keeps the ship data of the fitting engine up to date like
+// loadRefData does the reference data.
+func loadDogma(ctx context.Context, url string, fits *dogma.Engine, log *slog.Logger) {
+	hc := &http.Client{Timeout: refTimeout}
+	for {
+		wait := daily
+		loaded, err := fits.Update(ctx, hc, url, config.UserAgent())
+		switch {
+		case ctx.Err() != nil:
+			return
+		case err != nil:
+			log.Warn("ship data not loaded", "err", err)
+			wait = refRetry
+		case loaded:
+			log.Info("ship data loaded", "build", fits.Build())
 		}
 		if !sleep(ctx, wait) {
 			return

@@ -176,7 +176,7 @@ In this order:
   `modernc.org/sqlite/vfs/xts`, part of the SQLite library in use.
 - Each file has a key of its own, derived from `EVE_MCP_SECRET_KEY` with HKDF. The sealed EVE
   tokens and the checksum of MCP tokens use other derived keys.
-- Only `eve-items.db` is not encrypted. It is EVE's public item and skill list.
+- Only `eve-items.db` and the ship data in `dogma/` are not encrypted. They are public.
 
 What it protects: a stolen disk, a copied data folder, a backup in the wrong hands. Without
 the key nobody can read a name, an ID or a time in them.
@@ -319,7 +319,16 @@ A second way in for when Cloudflare is down or misconfigured. Off unless
   `ghcr.io/coop25/eve-mcp`, with a record of how it was built (provenance). Only that job may
   write packages.
 - Dependencies limited to: MCP Go SDK, `modernc.org/sqlite`, `ulikunitz/xz`,
-  `golang.org/x/sync`. Adding one needs a line in the PR saying why.
+  `golang.org/x/sync`, `tetratelabs/wazero` (runs the fitting engine). Adding one needs a line in the PR saying why.
+
+- The fitting engine (`check_fit`) is other people's Rust code: `esf-dogma-engine`, `esf-data` and
+  `esf-format`, pinned with everything they need in `engine/Cargo.lock`. It runs as WebAssembly
+  without imports, so it can neither read files or secrets nor reach the network, whatever is in
+  it. It gets fits, skill levels and implants, and no names of characters. `engine.wasm` is in the
+  repository; CI builds it again and fails if it differs.
+- Its ship data comes from npm (`@eveshipfit/sde`) daily, is checked against the SHA-512 the
+  registry gives and tried before use, and is kept in `/data/dogma`. It is public, like EVE's item
+  list, so it is neither encrypted nor in a backup. Wrong data could at worst give wrong numbers.
 
 ## 10. Accounts and desktop
 

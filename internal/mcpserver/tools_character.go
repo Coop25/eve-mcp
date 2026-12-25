@@ -23,8 +23,9 @@ func (d *deps) characterTools() []tool {
 		newTool("get_character_sheet", "Get the whole picture of one character: age, security status, corporation history, titles, home station, jump clones and implants, "+
 			"clone jump and jump fatigue timers, attributes, remaps and unallocated skill points. For the skills themselves use get_skills.",
 			Public, guarded(d, "get_character_sheet", d.getCharacterSheet)),
-		newTool("get_fittings", "List the ship fits saved in the game, or with name get one of them as EFT text, ready for can_fly or plan_skills.",
+		newTool("get_fittings", "List the ship fits saved in the game, or with name get one of them as EFT text, ready for can_fly or plan_skills. To know how good one is, use check_fit.",
 			Public, guarded(d, "get_fittings", d.getFittings)),
+		newTool("check_fit", checkFitText, Public, guarded(d, "check_fit", d.checkFit)),
 		newTool("get_standing_and_loyalty", "Get loyalty points per corporation and the standings of factions, corporations and agents towards my characters, "+
 			"optionally only those whose name contains a filter.",
 			Public, guarded(d, "get_standing_and_loyalty", d.getStandingAndLoyalty)),
@@ -35,7 +36,8 @@ func (d *deps) characterTools() []tool {
 			"Name one of these in about to get more of it.",
 			Public, guarded(d, "get_activities", d.getActivities)),
 		newTool("plan_skills", "Make a training plan for a ship, an item, a whole EFT fit or a list of skills: every level in order with its time, the total, "+
-			"the best attribute remap for it and how many skill injectors would do instead. Times are for an Omega clone. To only check who can use something, use can_fly.",
+			"the best attribute remap for it and how many skill injectors would do instead. Times are for an Omega clone. To only check who can use something, use can_fly. "+
+			"What a skill would change about a fit, check_fit with all_skills_5 gives an upper limit for.",
 			Public, guarded(d, "plan_skills", d.planSkills)),
 		newTool("where_is_everyone", "See where my characters are right now: system, station or structure, ship, and whether they are online. Only for characters with the location option on.",
 			Public, guarded(d, "where_is_everyone", d.whereIsEveryone)).needs(perms.Location),
