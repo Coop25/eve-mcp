@@ -56,14 +56,15 @@ type fitOut struct {
 }
 
 type pilotOut struct {
-	Character     string             `json:"character"`
-	Works         bool               `json:"works" jsonschema:"no problems and no missing skills"`
-	Problems      []string           `json:"problems"`
-	MissingSkills []planSkill        `json:"missing_skills"`
-	Implants      []string           `json:"implants_counted,omitempty" jsonschema:"implants and boosters, the pilot's own and those in the fit"`
-	NotRunning    []string           `json:"not_running,omitempty" jsonschema:"modules and drones that are off or stay in the bay, so the numbers leave out what they do"`
-	Stats         map[string]float64 `json:"stats" jsonschema:"the unit is in the name; ehp is effective hitpoints, dps damage per second. cargo_m3 is the regular cargo only, the special holds are apart. What does not apply is left out"`
-	Change        map[string]float64 `json:"change_from_first,omitempty" jsonschema:"stats of this fit minus those of the first, where they differ"`
+	Character     string               `json:"character"`
+	Works         bool                 `json:"works" jsonschema:"no problems and no missing skills"`
+	Problems      []string             `json:"problems"`
+	MissingSkills []planSkill          `json:"missing_skills"`
+	Implants      []string             `json:"implants_counted,omitempty" jsonschema:"implants and boosters, the pilot's own and those in the fit"`
+	NotRunning    []string             `json:"not_running,omitempty" jsonschema:"modules and drones that are off or stay in the bay, so the numbers leave out what they do"`
+	Stats         map[string]float64   `json:"stats" jsonschema:"the unit is in the name; ehp is effective hitpoints, dps damage per second. cargo_m3 is the regular cargo only, the special holds are apart. What does not apply is left out"`
+	Slots         map[string]slotCount `json:"slots" jsonschema:"slots and hardpoints used and in total; a weapon takes a high slot and a hardpoint"`
+	Change        map[string]float64   `json:"change_from_first,omitempty" jsonschema:"stats of this fit minus those of the first, where they differ"`
 }
 
 // fitStats are the engine's names of what is passed on as it is.
@@ -97,7 +98,7 @@ const (
 )
 
 var (
-	askShip = slices.Concat(slices.Sorted(maps.Keys(fitStats)), slices.Sorted(maps.Keys(holdStats)), []string{capLasts, capStable})
+	askShip = slices.Concat(slices.Sorted(maps.Keys(fitStats)), slices.Sorted(maps.Keys(holdStats)), []string{capLasts, capStable}, askSlots)
 	askItem = []string{mined, cycle}
 )
 
@@ -318,7 +319,7 @@ func (d *deps) checkFit(ctx context.Context, in checkFitIn) (checkFitOut, error)
 			if err != nil {
 				return out, err
 			}
-			o := pilotOut{Character: p.name, Stats: statsOf(r, mining), NotRunning: notRunning(r, mining, typeName)}
+			o := pilotOut{Character: p.name, Stats: statsOf(r, mining), Slots: slotsOf(r), NotRunning: notRunning(r, mining, typeName)}
 			o.Problems, o.MissingSkills = problems(r, typeName)
 			o.Works = len(o.Problems)+len(o.MissingSkills) == 0
 			for _, item := range r.Items {

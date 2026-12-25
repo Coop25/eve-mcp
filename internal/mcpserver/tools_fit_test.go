@@ -421,3 +421,27 @@ func TestCheckFit_Holds(t *testing.T) {
 		}
 	}
 }
+
+// As the game shows it for this fit.
+func TestCheckFit_Slots(t *testing.T) {
+	c, _ := fitSetup(t)
+	realEngine(t, c)
+	const fit = "[Miasmos, x]\nInertial Stabilizers II\nInertial Stabilizers II\nInertial Stabilizers II\nInertial Stabilizers II\n\n" +
+		"10MN Afterburner II\nMedium Shield Extender I\nMedium Shield Extender I\nMedium Shield Extender I\n\n\n" +
+		"[Empty Rig slot]\n[Empty Rig slot]\nMedium Low Friction Nozzle Joints II\n"
+	slots := pilot(c.ok("check_fit", map[string]any{"fit": fit, "all_skills_5": true}), 0)["slots"].(map[string]any)
+	for slot, want := range map[string]string{"low": "map[total:4 used:4]", "medium": "map[total:4 used:4]", "rig": "map[total:3 used:1]"} {
+		if got := fmt.Sprint(slots[slot]); got != want {
+			t.Errorf("%s is %s, want %s", slot, got, want)
+		}
+	}
+	if slots["subsystem"] != nil {
+		t.Errorf("slots %v", slots)
+	}
+	slots = pilot(c.ok("check_fit", map[string]any{"fit": "[Rifter, x]\n\n\n200mm AutoCannon I\nRocket Launcher I\n", "all_skills_5": true}), 0)["slots"].(map[string]any)
+	for slot, used := range map[string]float64{"high": 2, "turret": 1, "launcher": 1} {
+		if s, _ := slots[slot].(map[string]any); s["used"] != used || s["total"].(float64) < used {
+			t.Errorf("%s is %v", slot, s)
+		}
+	}
+}
