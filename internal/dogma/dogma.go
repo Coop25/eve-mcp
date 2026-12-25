@@ -47,7 +47,42 @@ type Request struct {
 	ItemStats []string      `json:"item_stats,omitempty"`
 	// MiningDrones launches the mining drones; else the most damaging ones go first.
 	MiningDrones bool `json:"mining_drones,omitempty"`
+	Try          *Try `json:"try,omitempty"`
 }
+
+// Try changes the fit before it is calculated. Without TypeID it only removes.
+type Try struct {
+	TypeID   int32 `json:"type_id,omitempty"`
+	Charge   int32 `json:"charge,omitempty"`
+	Quantity int64 `json:"quantity,omitempty"` // of drones; 0 is 1
+	Replace  int32 `json:"replace,omitempty"`  // takes out the first module of this type, or all its drones
+}
+
+// Type is something that can be fitted, or loaded into it.
+type Type struct {
+	ID         int32   `json:"type_id"`
+	Name       string  `json:"name"`
+	Group      string  `json:"group"`
+	GroupID    int32   `json:"group_id"`
+	Category   int32   `json:"category"` // CategoryCharge and so on
+	Slot       string  `json:"slot"`     // high, medium, low, rig, subsystem, drone_bay; "" for a charge
+	Tier       string  `json:"tier"`     // Tech I, Faction and so on; "" when EVE names none
+	Skills     []int32 `json:"skills"`   // it requires, at any level
+	Mines      bool    `json:"mines"`
+	Damage     float64 `json:"damage"` // of a charge: all four types together, before bonuses
+	Volume     float64 `json:"volume"`
+	Capacity   float64 `json:"capacity"`
+	ChargeSize float64 `json:"charge_size"` // 0 for none
+	Charges    []int32 `json:"charges"`     // the group IDs it can be loaded with
+}
+
+// Categories of what the catalog has. Rigs are modules.
+const (
+	CategoryModule    = 7
+	CategoryCharge    = 8
+	CategoryDrone     = 18
+	CategorySubsystem = 32
+)
 
 // Result has the stats asked for, as far as the engine gives them.
 type Result struct {
@@ -71,8 +106,9 @@ type Item struct {
 	Quantity    int64  `json:"quantity"`
 	Active      bool   `json:"active"` // running, or in space
 	TakesCharge bool   `json:"takes_charge"`
-	Idle        bool   `json:"idle"`     // could be active and is not, so its effect is missing
-	NoRolls     bool   `json:"no_rolls"` // mutated, but the fit lacks the rolled values: it counts as nothing
+	Hardpoint   string `json:"hardpoint"` // turret, launcher or ""
+	Idle        bool   `json:"idle"`      // could be active and is not, so its effect is missing
+	NoRolls     bool   `json:"no_rolls"`  // mutated, but the fit lacks the rolled values: it counts as nothing
 }
 
 // Violation is a rule of EVE's that the fit breaks. Only what belongs to its
@@ -107,6 +143,7 @@ type Engine struct {
 	current *instance     // nil without data, or after a crash
 	build   int32
 	version string // of the npm package the data is from
+	catalog []Type
 }
 
 // Open starts the engine with the data kept in dir, if there is any.
@@ -133,7 +170,7 @@ func Open(ctx context.Context, dir string) (*Engine, error) {
 	if data, err := os.ReadFile(e.file(dataFile)); err == nil {
 		if in, err := e.instance(ctx, data); err == nil {
 			version, _ := os.ReadFile(e.file(versionFile))
-			e.current, e.build, e.version = in, in.build, string(version)
+			e.current, e.build, e.version, e.catalog = in, in.build, string(version), in.catalog
 		}
 	}
 	return e, nil
@@ -149,6 +186,21 @@ func (e *Engine) Build() int32 {
 	e.turn <- struct{}{}
 	defer func() { <-e.turn }()
 	return e.build
+}
+
+// Catalog is everything players can fit or load, without mutated items. Don't
+// change it.
+func (e *Engine) Catalog(ctx context.Context) ([]Type, error) {
+	select {
+	case e.turn <- struct{}{}:
+		defer func() { <-e.turn }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	if e.build == 0 {
+		return nil, ErrNoData
+	}
+	return e.catalog, nil
 }
 
 // Check calculates a fit.
@@ -204,8 +256,9 @@ func parse(out []byte) (Result, error) {
 
 // instance is the engine with ship data loaded, in memory of its own.
 type instance struct {
-	module api.Module
-	build  int32
+	module  api.Module
+	build   int32
+	catalog []Type
 }
 
 func (e *Engine) instance(ctx context.Context, data []byte) (*instance, error) {
@@ -221,6 +274,9 @@ func (e *Engine) instance(ctx context.Context, data []byte) (*instance, error) {
 		if in.build = api.DecodeI32(res); in.build <= 0 {
 			err = errors.New("dogma: this is not ship data")
 		}
+	}
+	if err == nil {
+		in.catalog, err = in.list(ctx)
 	}
 	if err != nil {
 		return nil, errors.Join(err, m.Close(context.WithoutCancel(ctx)))
@@ -252,6 +308,26 @@ func (in *instance) check(ctx context.Context, input []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	return in.output(ctx, res)
+}
+
+func (in *instance) list(ctx context.Context) (all []Type, err error) {
+	res, err := in.module.ExportedFunction("list").Call(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("dogma: list: %w", err)
+	}
+	out, err := in.output(ctx, res[0])
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(out, &all); err != nil {
+		return nil, fmt.Errorf("dogma: read the list: %w", err)
+	}
+	return all, nil
+}
+
+// output copies what a function gave out, and frees it.
+func (in *instance) output(ctx context.Context, res uint64) ([]byte, error) {
 	ptr, size := res>>32, res&0xffffffff
 	view, ok := in.module.Memory().Read(uint32(ptr), uint32(size))
 	if !ok {
