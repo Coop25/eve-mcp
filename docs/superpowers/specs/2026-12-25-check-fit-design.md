@@ -46,7 +46,7 @@ or is missing is in the answer.
 - A loaded mining crystal is counted in the mining amount already. Ice, gas and mining drones use
   the same two attributes.
 
-Nothing has been compared with the game yet. That is part of the plan.
+Nothing had been compared with the game when this was written; see "Compared with the game".
 
 ## Constraints
 
@@ -112,3 +112,11 @@ interfaces of the plan.
 - A skill the pilot never trained is given to the engine as level 0. Left out, the engine counts the ship's
   bonus per level once, as if it were at 1 (a Miasmos had 46,200 m³ of mining hold, not 42,000). The 201.92 m³
   of the trial above had that error; it is 196.04.
+
+## Compared with the game
+
+- **Miasmos** with 4 Inertial Stabilizers II, a 10MN Afterburner II, 3 Medium Shield Extender I and a Medium Low
+  Friction Nozzle Joints II, simulated in the game on 2026-12-25: hitpoints, EHP, speed, align time, capacitor, CPU,
+  powergrid, targeting and cargo all match to the digits shown. `TestCheck_LikeTheGame` keeps it so. The window
+  didn't show the mining hold, which the engine puts at 46,200 m³ for this pilot (Gallente Hauler 1).
+- Still to compare: a mining ship with crystals, and a ship with guns or drones.

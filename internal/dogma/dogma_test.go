@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -301,5 +303,28 @@ func TestCheck_UntrainedSkill(t *testing.T) {
 		r, err := e.Check(t.Context(), Request{Fit: "[Miasmos, x]\n", Skills: c.skills, ShipStats: []string{"generalMiningHoldCapacity"}})
 		must(t, err)
 		near(t, fmt.Sprint(c.skills), r.Ship.Stats["generalMiningHoldCapacity"], c.want, 0.01)
+	}
+}
+
+// What the game's own simulation showed for this fit and these skills on 2026-12-25.
+func TestCheck_LikeTheGame(t *testing.T) {
+	e := withData(t)
+	const fit = "[Miasmos, x]\nInertial Stabilizers II\nInertial Stabilizers II\nInertial Stabilizers II\nInertial Stabilizers II\n\n" +
+		"10MN Afterburner II\nMedium Shield Extender I\nMedium Shield Extender I\nMedium Shield Extender I\n\n\n" +
+		"[Empty Rig slot]\n[Empty Rig slot]\nMedium Low Friction Nozzle Joints II\n"
+	skills := map[int32]int{3327: 4, 3340: 1, 3341: 4, 3342: 1, 3380: 5, 3386: 5, 3392: 4, 3394: 4, 3402: 4, 3411: 5, 3412: 5, 3413: 5, 3416: 3,
+		3417: 3, 3418: 4, 3420: 4, 3424: 5, 3425: 4, 3426: 5, 3427: 4, 3428: 4, 3429: 3, 3432: 5, 3435: 2, 3436: 5, 3437: 2, 3438: 5, 3449: 4,
+		3450: 4, 3453: 4, 3454: 2, 3455: 4, 3551: 5, 11579: 4, 12486: 1, 22541: 1, 23566: 1, 24241: 5, 26252: 3, 33699: 2}
+	want := map[string][2]float64{ // the value and half of the last digit shown
+		"ehp": {6961, 1}, "shieldCapacity": {2990, .5}, "armorHP": {766, 1}, "hp": {1140, .5}, "shieldRechargeRate": {531000, 500},
+		"maxVelocity": {321.5, .05}, "alignTime": {9.38, .005}, "agility": {.3765, .00005}, "mass": {17975000, 5}, "capacity": {550, .05},
+		"cpuOutput": {325, .05}, "cpuLoad": {325 - 216, .05}, "powerOutput": {150, .05}, "powerLoad": {150 - 27.8, .05},
+		"capacitorCapacity": {696, .05}, "rechargeRate": {235000, 1000}, "capacitorPeakDelta": {.6, .05}, "capacitorDepletesIn": {-1, 0},
+		"maxTargetRange": {58500, 5}, "scanResolution": {65, .5}, "signatureRadius": {301, .5}, "scanMagnetometricStrength": {11, .005}, "maxLockedTargets": {2, 0},
+	}
+	r, err := e.Check(t.Context(), Request{Fit: fit, Skills: skills, ShipStats: slices.Sorted(maps.Keys(want))})
+	must(t, err)
+	for name, w := range want {
+		near(t, name, r.Ship.Stats[name], w[0], w[1])
 	}
 }
