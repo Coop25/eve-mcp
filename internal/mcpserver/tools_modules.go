@@ -1,0 +1,379 @@
+package mcpserver
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"math"
+	"slices"
+	"strings"
+
+	"github.com/Coop25/eve-mcp/internal/dogma"
+	"github.com/Coop25/eve-mcp/internal/security"
+)
+
+const (
+	maxModules = 10
+	maxNeeding = 3 // modules shown that lack only skills
+	maxDrones  = 5
+)
+
+const findModulesText = "Find the best modules, rigs or drones for a ship or fit: tries every one of a kind in it with a character's own skills and ranks them by " +
+	"mining, tank, damage, speed, align time, capacitor or a cargo hold. Always use this to choose modules, and to make a fit from nothing: " +
+	"start with only the ship, as [Retriever, draft], and fill one kind of slot at a time. Never pick modules from memory. Check the finished fit with check_fit."
+
+type findModulesIn struct {
+	Fit        string `json:"fit" jsonschema:"a fit in EFT format, the name of a saved one, or only [Retriever, draft] for an empty ship"`
+	Kind       string `json:"kind" jsonschema:"what to try, by group or name, such as: mining upgrade, shield hardener, hobgoblin"`
+	Goal       string `json:"goal" jsonschema:"rank by: mining, tank, damage, speed, align time, capacitor, or a hold as check_fit names it, such as cargo_m3 or mining_hold_m3"`
+	Replace    string `json:"replace,omitempty" jsonschema:"a module or drone in the fit to try the others in place of; else a free slot is used"`
+	Charge     string `json:"charge,omitempty" jsonschema:"ammunition or crystal to try them with; else weapons get the Tech I ammunition of the most damage"`
+	Resource   string `json:"resource,omitempty" jsonschema:"ore, ice or gas, for a kind with miners of more than one"`
+	Character  string `json:"character,omitempty" jsonschema:"whose skills and implants; may be left out when only one is signed in"`
+	AllSkillsV bool   `json:"all_skills_5,omitempty" jsonschema:"for a pilot with every skill at 5, instead of a character"`
+}
+
+type findModulesOut struct {
+	Modules     []moduleOut          `json:"modules" jsonschema:"the best first"`
+	NeedSkills  []moduleOut          `json:"better_with_more_skills,omitempty" jsonschema:"better ones the character can't use yet"`
+	Groups      []string             `json:"groups,omitempty" jsonschema:"set when the kind is unknown or too broad: ask again with one of these as kind"`
+	LeftOut     map[string]int       `json:"left_out,omitempty" jsonschema:"how many modules of the kind are not in the list, by reason"`
+	Before      map[string]float64   `json:"stats_before,omitempty" jsonschema:"of the fit as it was given"`
+	Slots       map[string]slotCount `json:"slots_before,omitempty"`
+	Character   string               `json:"character"`
+	Assumptions []string             `json:"assumptions" jsonschema:"what the numbers take for granted or leave out"`
+	Notes       charNotes            `json:"notes,omitempty"`
+	DataBuild   int32                `json:"ship_data_build"`
+	DataAsOf    string               `json:"data_as_of"`
+}
+
+type moduleOut struct {
+	Name          string             `json:"name"`
+	Slot          string             `json:"slot"`
+	Tier          string             `json:"tier,omitempty"`
+	Quantity      int64              `json:"quantity,omitempty" jsonschema:"how many drones the ship can have in space"`
+	Charge        string             `json:"charge,omitempty" jsonschema:"loaded for the numbers"`
+	Result        float64            `json:"result" jsonschema:"the number ranked by, with this module"`
+	ResultIs      string             `json:"result_is" jsonschema:"which stat that is"`
+	Change        map[string]float64 `json:"change" jsonschema:"every stat that changes, from the fit as it was given"`
+	CPULeft       float64            `json:"cpu_left"`
+	PowergridLeft float64            `json:"powergrid_left"`
+	MissingSkills []planSkill        `json:"missing_skills,omitempty"`
+
+	typeID int32
+	value  float64
+}
+
+// Reasons in left_out.
+const (
+	outTraining = "more_training"
+	outRules    = "does_not_fit"
+	outSlot     = "no_free_slot"
+	outResource = "other_resource"
+	outNoGain   = "no_gain"
+	outNotShown = "not_shown"
+)
+
+// Stats of the drone bay, to know how many go in.
+const (
+	bayRoom = "droneCapacity"
+	bayUsed = "droneCapacityLoad"
+)
+
+func byTypeName(all []dogma.Type, name string, charge bool) (dogma.Type, bool) {
+	i := slices.IndexFunc(all, func(t dogma.Type) bool {
+		return typed(t.Name) == typed(name) && (t.Category == dogma.CategoryCharge) == charge
+	})
+	if i < 0 {
+		return dogma.Type{}, false
+	}
+	return all[i], true
+}
+
+// minedBy are the kinds of resources these mine.
+func minedBy(types []dogma.Type) (what []string) {
+	for _, t := range types {
+		if w := minesWhat(t); w != "" && !slices.Contains(what, w) {
+			what = append(what, w)
+		}
+	}
+	slices.Sort(what)
+	return what
+}
+
+func (d *deps) findModules(ctx context.Context, in findModulesIn) (findModulesOut, error) {
+	out := findModulesOut{Modules: []moduleOut{}, LeftOut: map[string]int{}, DataAsOf: never, Assumptions: slices.Clone(fitAssumptions)}
+	if d.fits == nil {
+		return out, noShipData
+	}
+	for _, v := range []struct{ name, value string }{{"fit", in.Fit}, {"kind", in.Kind}, {"goal", in.Goal}} {
+		if strings.TrimSpace(v.value) == "" {
+			return out, userErrorf("%s is empty", v.name)
+		}
+	}
+	in.Resource = strings.ToLower(strings.TrimSpace(in.Resource))
+	if !slices.Contains([]string{"", "ore", "ice", "gas"}, in.Resource) {
+		return out, userError("resource must be ore, ice or gas")
+	}
+	text, err := d.fitText(ctx, in.Fit)
+	if err != nil {
+		return out, err
+	}
+	who := ""
+	if !in.AllSkillsV {
+		c, err := d.resolveOne(ctx, in.Character)
+		if err != nil {
+			return out, err
+		}
+		who = c.Name
+	}
+	pilots, asOf, notes, err := d.fitPilots(ctx, who, in.AllSkillsV)
+	if err != nil {
+		return out, err
+	}
+	if len(pilots) == 0 {
+		return out, userError(strings.Join(notes, "; "))
+	}
+	pilot := pilots[0]
+	out.Character, out.DataAsOf, out.Notes = pilot.name, asOf, notes
+
+	catalog, err := d.fits.Catalog(ctx)
+	if errors.Is(err, dogma.ErrNoData) {
+		return out, noShipData
+	} else if err != nil {
+		return out, err
+	}
+	out.DataBuild = d.fits.Build()
+	var replace, charge dogma.Type
+	var ok bool
+	if in.Replace != "" {
+		if replace, ok = byTypeName(catalog, in.Replace, false); !ok {
+			return out, userErrorf("replace: there is no module or drone %q", security.Sanitize(in.Replace))
+		}
+	}
+	if in.Charge != "" {
+		if charge, ok = byTypeName(catalog, in.Charge, true); !ok {
+			return out, userErrorf("charge: there is no ammunition or crystal %q", security.Sanitize(in.Charge))
+		}
+	}
+	types, groups := modulesOf(catalog, in.Kind)
+	if len(types) == 0 {
+		for _, g := range groups {
+			out.Groups = append(out.Groups, security.Sanitize(g))
+		}
+		out.Notes.add("nothing was tried: the kind is unknown or has more than %d modules; ask again with one of groups, or part of a module's name", maxKind)
+		return out, nil
+	}
+	mines := minedBy(types)
+	if len(mines) > 1 && in.Resource == "" {
+		return out, userErrorf("this kind has miners for %s, which can't be compared; set resource to one of them", strings.Join(mines, ", "))
+	}
+
+	// before is the fit as it is, empty has the slot free that is to be filled.
+	request := dogma.Request{Fit: text, Skills: pilot.skills, Implants: pilot.implants, ShipStats: slices.Concat(askShip, []string{bayRoom, bayUsed}), ItemStats: askItem}
+	before, mining, err := d.calculated(ctx, request)
+	if err != nil {
+		return out, err
+	}
+	out.Before, out.Slots = statsOf(before, mining), slotsOf(before)
+	g, err := goalOf(in.Goal, out.Before)
+	if err != nil {
+		return out, err
+	}
+	empty, emptyStats := before, out.Before
+	if replace.ID != 0 {
+		if !slices.ContainsFunc(before.Items, func(i dogma.Item) bool { return i.TypeID == replace.ID && i.Slot != "cargo" }) {
+			return out, userErrorf("replace: %s is not in the fit", security.Sanitize(replace.Name))
+		}
+		without := request
+		without.Try = &dogma.Try{Replace: replace.ID}
+		var emptyMining dogma.Result
+		if empty, emptyMining, err = d.calculated(ctx, without); err != nil {
+			return out, err
+		}
+		emptyStats = statsOf(empty, emptyMining)
+	}
+
+	if g.stat == minedHour {
+		var fitted []dogma.Type
+		for _, i := range empty.Items {
+			if at := slices.IndexFunc(catalog, func(t dogma.Type) bool { return t.ID == i.TypeID }); at >= 0 && i.Slot != "cargo" {
+				fitted = append(fitted, catalog[at])
+			}
+		}
+		add := in.Resource
+		if add == "" && len(mines) == 1 {
+			add = mines[0]
+		}
+		if has := minedBy(fitted); add != "" && len(mines) > 0 && len(has) > 0 && !slices.Equal(has, []string{add}) {
+			return out, userErrorf("the fit already mines %s, which can't be added up with %s; take those miners out first", strings.Join(has, ", "), add)
+		}
+	}
+
+	types = placeable(types, in.Resource, replace, empty, out.LeftOut)
+	if len(types) == 0 && out.LeftOut[outSlot] > 0 {
+		if replace.ID != 0 {
+			return out, userErrorf("nothing of this kind goes where %s is", security.Sanitize(replace.Name))
+		}
+		if empty.Ship.Stats[bayRoom] == 0 {
+			return out, userError("the ship has no free slot for this kind, and no drone bay; to try them in place of a module, name it in replace")
+		}
+		return out, userError("the ship has no free slot or room in the drone bay for this kind; to try them in place of something, name it in replace")
+	}
+
+	var usable, needing []moduleOut
+	missing := map[int32]dogma.Result{}
+	var untested []string // tried without the charge they need
+	crystals := false
+	err = tryAll(ctx, findTime, len(types), func(ctx context.Context, n int) error {
+		t := types[n]
+		load := charge
+		if in.Charge == "" {
+			load, _ = ammoFor(catalog, t)
+		}
+		if len(t.Charges) == 0 {
+			load = dogma.Type{}
+		}
+		ask := request
+		ask.Try = &dogma.Try{TypeID: t.ID, Charge: load.ID, Replace: replace.ID}
+		if t.Category == dogma.CategoryDrone {
+			ask.Try.Quantity = room(empty, t)
+		}
+		after, mining, err := d.calculated(ctx, ask)
+		if err != nil {
+			return err
+		}
+		rules, skills := worse(before, after)
+		if rules {
+			out.LeftOut[outRules]++
+			return nil
+		}
+		if skills {
+			out.LeftOut[outTraining]++
+		}
+		stats := statsOf(after, mining)
+		if g.value(stats) <= g.value(emptyStats) {
+			if !skills {
+				out.LeftOut[outNoGain]++
+			}
+			return nil
+		}
+		if len(t.Charges) > 0 && load.ID == 0 {
+			if t.Mines {
+				crystals = true
+			} else {
+				untested = append(untested, security.Sanitize(t.Name))
+			}
+		}
+		m := moduleOut{Name: security.Sanitize(t.Name), Slot: t.Slot, Tier: security.Sanitize(t.Tier), Charge: security.Sanitize(load.Name), Change: change(out.Before, stats),
+			CPULeft: round2(stats["cpu_total"] - stats["cpu_used"]), PowergridLeft: round2(stats["powergrid_total"] - stats["powergrid_used"]), typeID: t.ID, value: g.value(stats)}
+		m.ResultIs, m.Result = g.shown(stats)
+		if t.Category == dogma.CategoryDrone {
+			m.Quantity = max(inSpace(after, t.ID), inSpace(mining, t.ID))
+		}
+		if skills {
+			missing[t.ID] = after
+			needing = append(needing, m)
+		} else {
+			usable = append(usable, m)
+		}
+		return nil
+	})
+	if err != nil {
+		return out, err
+	}
+
+	best := func(a, b moduleOut) int {
+		return cmp.Or(cmp.Compare(b.value, a.value), cmp.Compare(a.Name, b.Name))
+	}
+	slices.SortFunc(usable, best)
+	slices.SortFunc(needing, best)
+	if len(usable) > 0 {
+		needing = slices.DeleteFunc(needing, func(m moduleOut) bool { return m.value <= usable[0].value })
+	}
+	needing = needing[:min(len(needing), maxNeeding)]
+	if more := len(usable) - maxModules; more > 0 {
+		out.LeftOut[outNotShown], usable = more, usable[:maxModules]
+	}
+	out.Modules = append(out.Modules, usable...)
+	for i := range needing {
+		if needing[i].MissingSkills, err = d.newlyMissing(ctx, before, missing[needing[i].typeID]); err != nil {
+			return out, err
+		}
+	}
+	out.NeedSkills = needing
+
+	if len(usable) == 0 {
+		out.Notes.add("nothing of this kind that fits and can be used improves %s on this ship; left_out has the reasons", g.stat)
+	}
+	names, err := typeNames(ctx, d.ref, before.Items, func(i dogma.Item) int32 { return i.TypeID })
+	if err != nil {
+		return out, err
+	}
+	if bare := unloaded(before, names); len(bare) > 0 {
+		out.Notes.add("in the fit without a charge, so without their damage or with too little yield: %s", strings.Join(bare, ", "))
+	}
+	if out.Before[minedHour] > 0 || g.stat == minedHour {
+		out.Assumptions = append(out.Assumptions, miningAssumption)
+	}
+	if mixedBay(before) {
+		out.Assumptions = append(out.Assumptions, mixedAssumption)
+	}
+	if crystals {
+		out.Assumptions = append(out.Assumptions, "miners that take a crystal are tried without a crystal; name one in charge to count it")
+	}
+	if len(untested) > 0 {
+		out.Assumptions = append(out.Assumptions, "tried empty: "+strings.Join(untested, ", ")+"; name a charge to count it")
+	}
+	out.Assumptions = append(out.Assumptions, "this is the best next module; two that are only good together can be missed")
+	return out, nil
+}
+
+// placeable are the types there is a place for in empty. It counts the others.
+func placeable(types []dogma.Type, resource string, replace dogma.Type, empty dogma.Result, leftOut map[string]int) (out []dogma.Type) {
+	slots := slotsOf(empty)
+	for _, t := range types {
+		mines := minesWhat(t)
+		switch {
+		case resource != "" && mines != "" && mines != resource:
+			leftOut[outResource]++
+		case replace.ID != 0 && t.Slot != replace.Slot,
+			t.Category == dogma.CategoryDrone && room(empty, t) == 0,
+			t.Category != dogma.CategoryDrone && slots[t.Slot].free() == 0:
+			leftOut[outSlot]++
+		default:
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// room is how many of a drone still go into the bay, up to maxDrones. How many
+// of them the ship can have in space, the engine tells.
+func room(r dogma.Result, drone dogma.Type) int64 {
+	free := r.Ship.Stats[bayRoom] - r.Ship.Stats[bayUsed]
+	if drone.Volume <= 0 || free <= 0 {
+		return 0
+	}
+	return min(maxDrones, int64(math.Floor(free/drone.Volume+1e-9)))
+}
+
+func inSpace(r dogma.Result, id int32) (n int64) {
+	for _, i := range r.Items {
+		if i.TypeID == id && i.Active {
+			n += i.Quantity
+		}
+	}
+	return n
+}
+
+// newlyMissing are the skills after lacks and before doesn't.
+func (d *deps) newlyMissing(ctx context.Context, before, after dogma.Result) ([]planSkill, error) {
+	name, err := typeNames(ctx, d.ref, after.Violations, func(v dogma.Violation) int32 { return v.Rule.TypeID })
+	if err != nil {
+		return nil, err
+	}
+	_, old := problems(before, name)
+	_, now := problems(after, name)
+	return slices.DeleteFunc(now, func(s planSkill) bool { return slices.Contains(old, s) }), nil
+}

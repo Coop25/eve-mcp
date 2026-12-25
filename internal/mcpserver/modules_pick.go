@@ -18,9 +18,14 @@ const (
 	gasHarvesting = 25544
 )
 
+// typed is a name in the way people type it: EVE has curly apostrophes in some.
+func typed(name string) string {
+	return strings.ToLower(strings.ReplaceAll(strings.TrimSpace(name), "’", "'"))
+}
+
 // kindWords are the words to look for, in lower case and without a plural s.
 func kindWords(s string) (words []string) {
-	for _, w := range strings.Fields(strings.ToLower(s)) {
+	for _, w := range strings.Fields(typed(s)) {
 		if w = strings.TrimSuffix(w, "s"); w != "" {
 			words = append(words, w)
 		}
@@ -34,7 +39,7 @@ func kindWords(s string) (words []string) {
 func modulesOf(all []dogma.Type, kind string) (types []dogma.Type, groups []string) {
 	words := kindWords(kind)
 	has := func(name string) func(string) bool {
-		name = strings.ToLower(name)
+		name = typed(name)
 		return func(w string) bool { return strings.Contains(name, w) }
 	}
 	every := func(name string) bool {

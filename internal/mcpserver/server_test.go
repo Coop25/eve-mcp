@@ -320,7 +320,7 @@ func TestNoSecretsInResponses(t *testing.T) {
 	must(t, e.st.UpsertCharacter(ctx, store.Character{ID: 1, Name: "Zed", TokenStatus: store.TokenOK, RefreshTokenEnc: []byte(secrets[0])}))
 	for _, body := range []string{
 		listCall, call("get_skills", map[string]any{"character": "Zed"}), call("get_skill_queue", map[string]any{"character": "Zed"}),
-		call("can_fly", map[string]any{"target": "Guardian"}), call("check_fit", map[string]any{"fit": "[Rifter, x]"}), call("get_skills", map[string]any{"character": "x"}), call("nope", nil),
+		call("can_fly", map[string]any{"target": "Guardian"}), call("check_fit", map[string]any{"fit": "[Rifter, x]"}), call("find_modules", map[string]any{"fit": "[Rifter, x]", "kind": "x", "goal": "tank"}), call("get_skills", map[string]any{"character": "x"}), call("nope", nil),
 		rpc("tools/list", map[string]any{}), "not json",
 		rpc("initialize", map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{}, "clientInfo": map[string]any{"name": "t", "version": "1"}}),
 	} {

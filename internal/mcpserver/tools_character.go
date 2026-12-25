@@ -26,6 +26,7 @@ func (d *deps) characterTools() []tool {
 		newTool("get_fittings", "List the ship fits saved in the game, or with name get one of them as EFT text, ready for can_fly or plan_skills. To know how good one is, use check_fit.",
 			Public, guarded(d, "get_fittings", d.getFittings)),
 		newTool("check_fit", checkFitText, Public, guarded(d, "check_fit", d.checkFit)),
+		newTool("find_modules", findModulesText, Public, guarded(d, "find_modules", d.findModules)),
 		newTool("get_standing_and_loyalty", "Get loyalty points per corporation and the standings of factions, corporations and agents towards my characters, "+
 			"optionally only those whose name contains a filter.",
 			Public, guarded(d, "get_standing_and_loyalty", d.getStandingAndLoyalty)),

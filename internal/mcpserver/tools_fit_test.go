@@ -23,7 +23,10 @@ type fakeFits struct {
 	mu     sync.Mutex
 	asked  []dogma.Request
 	answer func(dogma.Request) (dogma.Result, error)
+	types  []dogma.Type
 }
+
+func (f *fakeFits) Catalog(context.Context) ([]dogma.Type, error) { return f.types, nil }
 
 func (f *fakeFits) Build() int32 { return 77 }
 

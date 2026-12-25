@@ -15,12 +15,13 @@ import (
 )
 
 // characterToolNames are the tools of tools_character.go that TestPublic_ToolSet expects.
-var characterToolNames = []string{"check_fit", "get_activities", "get_character_sheet", "get_fittings", "get_fleet", "get_kills",
+var characterToolNames = []string{"check_fit", "find_modules", "get_activities", "get_character_sheet", "get_fittings", "get_fleet", "get_kills",
 	"get_standing_and_loyalty", "plan_route", "plan_skills", "where_is_everyone"}
 
 // characterToolCases are calls that work for Zed, for TestIsolation_Tools.
 var characterToolCases = map[string]map[string]any{
 	"check_fit":      {"fit": "[Rifter, x]", "compare_with": "[Rifter, y]"},
+	"find_modules":   {"fit": "[Rifter, x]", "kind": "armor plate", "goal": "tank"},
 	"get_activities": {}, "get_character_sheet": {"character": "Zed"}, "get_fittings": {}, "get_kills": {}, "get_standing_and_loyalty": {},
 	"plan_route": {"from": "Jita", "to": "Amarr"}, "plan_skills": {"target": "Guardian"},
 }

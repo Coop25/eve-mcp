@@ -1,6 +1,11 @@
 package mcpserver
 
-import "github.com/Coop25/eve-mcp/internal/dogma"
+import (
+	"context"
+	"time"
+
+	"github.com/Coop25/eve-mcp/internal/dogma"
+)
 
 // worse is whether after breaks a rule that before didn't, or one by more, and
 // whether it lacks a skill that before didn't.
@@ -41,4 +46,25 @@ func worse(before, after dogma.Result) (rules, skills bool) {
 		}
 	}
 	return rules, skills
+}
+
+// findTime is how long one call tries modules, so that others get a turn.
+const findTime = 10 * time.Second
+
+// tryAll tries n things one by one. It stops between two of them when the time
+// is up: a calculation that is cut off costs the engine its loaded data.
+func tryAll(ctx context.Context, limit time.Duration, n int, try func(ctx context.Context, i int) error) error {
+	began := time.Now()
+	for i := range n {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if i > 0 && time.Since(began) > limit {
+			return userErrorf("trying %d modules takes too long right now; ask for a narrower kind, or try again later", n)
+		}
+		if err := try(ctx, i); err != nil {
+			return err
+		}
+	}
+	return nil
 }

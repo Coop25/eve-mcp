@@ -24,6 +24,7 @@ const (
 // Fits calculates ship fits: *dogma.Engine.
 type Fits interface {
 	Check(ctx context.Context, r dogma.Request) (dogma.Result, error)
+	Catalog(ctx context.Context) ([]dogma.Type, error)
 	Build() int32 // of the ship data
 }
 
@@ -177,7 +178,15 @@ func (d *deps) fitText(ctx context.Context, arg string) (string, error) {
 		return "", userErrorf("that fit is too long; at most %d bytes", maxFitBytes)
 	}
 	if _, ok := skilltrain.ParseEFT(arg); ok {
-		return tidyFit(arg), nil
+		text := tidyFit(arg)
+		if all, err := d.fits.Catalog(ctx); err == nil && strings.Contains(text, "'") {
+			for _, t := range all { // the few names that EVE writes with a curly one
+				if strings.Contains(t.Name, "’") {
+					text = strings.ReplaceAll(text, strings.ReplaceAll(t.Name, "’", "'"), t.Name)
+				}
+			}
+		}
+		return text, nil
 	}
 	name := strings.TrimSpace(arg)
 	found, err := d.getFittings(ctx, fittingsIn{Name: name})
@@ -200,47 +209,47 @@ type fitPilot struct {
 	implants []int32
 }
 
-func (d *deps) fitPilots(ctx context.Context, in checkFitIn, out *checkFitOut) ([]fitPilot, error) {
-	if in.AllSkillsV {
+// fitPilots are the characters who means, or one with all skills at 5. asOf is
+// the age of the oldest skills or implants.
+func (d *deps) fitPilots(ctx context.Context, who string, allSkillsV bool) (pilots []fitPilot, asOf string, notes charNotes, err error) {
+	if allSkillsV {
 		known, err := d.ref.RefSkills(ctx)
 		if err != nil {
-			return nil, err
+			return nil, never, nil, err
 		}
 		if len(known) == 0 {
-			return nil, userError("reference data not loaded yet; try again in a few minutes")
+			return nil, never, nil, userError("reference data not loaded yet; try again in a few minutes")
 		}
 		p := fitPilot{name: allSkills, skills: map[int32]int{}}
 		for id := range known {
 			p.skills[id] = 5
 		}
-		out.DataAsOf = rfc3339(d.now())
-		return []fitPilot{p}, nil
+		return []fitPilot{p}, rfc3339(d.now()), nil, nil
 	}
-	chars, err := d.resolve(ctx, in.Characters)
+	chars, err := d.resolve(ctx, who)
 	if err != nil {
-		return nil, err
+		return nil, never, nil, err
 	}
 	if len(chars) == 0 {
-		return nil, userError("no characters are signed in yet; set all_skills_5 to calculate without one")
+		return nil, never, nil, userError("no characters are signed in yet; set all_skills_5 to calculate without one")
 	}
 	if len(chars) > maxFitPilots {
-		return nil, userErrorf("at most %d characters at once; name one, or an account label", maxFitPilots)
+		return nil, never, nil, userErrorf("at most %d characters at once; name one, or an account label", maxFitPilots)
 	}
 	d.charFresh(ctx, chars, "skills", "implants")
-	if out.DataAsOf, err = d.charAsOf(ctx, chars, "skills", "implants"); err != nil {
-		return nil, err
+	if asOf, err = d.charAsOf(ctx, chars, "skills", "implants"); err != nil {
+		return nil, never, nil, err
 	}
-	var pilots []fitPilot
 	for _, c := range chars {
 		if _, err := d.synced(ctx, c, "skills"); err != nil {
-			if err := out.Notes.take(err); err != nil {
-				return nil, err
+			if err := notes.take(err); err != nil {
+				return nil, never, nil, err
 			}
 			continue
 		}
 		set, err := d.st.Skills(ctx, c.ID)
 		if err != nil {
-			return nil, err
+			return nil, never, nil, err
 		}
 		p := fitPilot{name: security.Sanitize(c.Name), skills: map[int32]int{}}
 		for _, r := range set.Rows {
@@ -249,23 +258,54 @@ func (d *deps) fitPilots(ctx context.Context, in checkFitIn, out *checkFitOut) (
 			}
 		}
 		if p.implants, err = charDoc[[]int32](ctx, d, c, "implants"); err != nil {
-			if err := out.Notes.take(err); err != nil {
-				return nil, err
+			if err := notes.take(err); err != nil {
+				return nil, never, nil, err
 			}
-			out.Notes.add("%s is calculated without implants", p.name)
+			notes.add("%s is calculated without implants", p.name)
 		}
 		pilots = append(pilots, p)
 	}
-	return pilots, nil
+	return pilots, asOf, notes, nil
+}
+
+// fitAssumptions are what every calculation takes for granted.
+var fitAssumptions = []string{
+	"all modules that can be active are running, and nobody boosts or attacks the ship",
+	"EHP is against equal damage of all four types",
+	"weapons whose damage grows while they fire are at their highest, except in volley",
+	"security status 0, in high security space",
+}
+
+const (
+	miningAssumption = "mining leaves out critical hits, waste, gaps between cycles and the flight of drones; a mining crystal counts as if it matches the ore"
+	mixedAssumption  = "mining is with the mining drones in space, damage with the most damaging drones; not both at once"
+)
+
+// calculated is a fit's result, and the one its mining is taken from: with the
+// mining drones in space, when others go first. Errors are for the caller.
+func (d *deps) calculated(ctx context.Context, ask dogma.Request) (r, mining dogma.Result, err error) {
+	r, err = d.fits.Check(ctx, ask)
+	mining = r
+	if err == nil && mixedBay(r) {
+		ask.MiningDrones = true
+		mining, err = d.fits.Check(ctx, ask)
+	}
+	var unreadable dogma.FitError
+	switch {
+	case errors.Is(err, dogma.ErrNoData):
+		err = noShipData
+	case errors.As(err, &unreadable):
+		err = userErrorf("the fit can't be read: %s", security.Sanitize(unreadable.Error()))
+	}
+	return r, mining, err
+}
+
+func mixedBay(r dogma.Result) bool {
+	return slices.ContainsFunc(r.Items, func(i dogma.Item) bool { return i.Idle && minesInBay(i) })
 }
 
 func (d *deps) checkFit(ctx context.Context, in checkFitIn) (checkFitOut, error) {
-	out := checkFitOut{Fits: []fitOut{}, DataAsOf: never, Assumptions: []string{
-		"all modules that can be active are running, and nobody boosts or attacks the ship",
-		"EHP is against equal damage of all four types",
-		"weapons whose damage grows while they fire are at their highest, except in volley",
-		"security status 0, in high security space",
-	}}
+	out := checkFitOut{Fits: []fitOut{}, DataAsOf: never, Assumptions: slices.Clone(fitAssumptions)}
 	if d.fits == nil {
 		return out, noShipData
 	}
@@ -283,31 +323,21 @@ func (d *deps) checkFit(ctx context.Context, in checkFitIn) (checkFitOut, error)
 		}
 		texts = append(texts, text)
 	}
-	pilots, err := d.fitPilots(ctx, in, &out)
+	pilots, asOf, notes, err := d.fitPilots(ctx, in.Characters, in.AllSkillsV)
 	if err != nil {
 		return out, err
 	}
+	out.DataAsOf, out.Notes = asOf, notes
 	mines, mixed := false, false
 	for n, text := range texts {
 		parsed, _ := skilltrain.ParseEFT(text)
 		fit := fitOut{Name: security.Sanitize(parsed.Name), Ship: security.Sanitize(parsed.Ship), Pilots: []pilotOut{}}
 		for i, p := range pilots {
-			ask := dogma.Request{Fit: text, Skills: p.skills, Implants: p.implants, ShipStats: askShip, ItemStats: askItem}
-			r, err := d.fits.Check(ctx, ask)
-			mining := r
-			if err == nil && slices.ContainsFunc(r.Items, func(i dogma.Item) bool { return i.Idle && minesInBay(i) }) {
-				mixed, ask.MiningDrones = true, true
-				mining, err = d.fits.Check(ctx, ask)
-			}
-			var unreadable dogma.FitError
-			switch {
-			case errors.Is(err, dogma.ErrNoData):
-				return out, noShipData
-			case errors.As(err, &unreadable):
-				return out, userErrorf("the fit can't be read: %s", security.Sanitize(unreadable.Error()))
-			case err != nil:
+			r, mining, err := d.calculated(ctx, dogma.Request{Fit: text, Skills: p.skills, Implants: p.implants, ShipStats: askShip, ItemStats: askItem})
+			if err != nil {
 				return out, err
 			}
+			mixed = mixed || mixedBay(r)
 			ids := []int32{r.Ship.TypeID, r.Mode}
 			for _, item := range r.Items {
 				ids = append(ids, item.TypeID)
@@ -342,10 +372,10 @@ func (d *deps) checkFit(ctx context.Context, in checkFitIn) (checkFitOut, error)
 		out.Fits = append(out.Fits, fit)
 	}
 	if mines {
-		out.Assumptions = append(out.Assumptions, "mining leaves out critical hits, waste, gaps between cycles and the flight of drones; a mining crystal counts as if it matches the ore")
+		out.Assumptions = append(out.Assumptions, miningAssumption)
 	}
 	if mixed {
-		out.Assumptions = append(out.Assumptions, "mining is with the mining drones in space, damage with the most damaging drones; not both at once")
+		out.Assumptions = append(out.Assumptions, mixedAssumption)
 	}
 	out.DataBuild = d.fits.Build()
 	return out, nil
