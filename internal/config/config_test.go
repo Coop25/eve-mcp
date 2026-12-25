@@ -36,8 +36,9 @@ func TestLoad_Defaults(t *testing.T) {
 	if c.PanelListenAddr != "127.0.0.1:8090" || c.MCPListenAddr != "127.0.0.1:8091" {
 		t.Errorf("listen addrs %q %q", c.PanelListenAddr, c.MCPListenAddr)
 	}
-	if c.DataDir != "/data" || c.RefDataURL != "https://data.everef.net/reference-data/reference-data-latest.tar.xz" {
-		t.Errorf("DataDir %q RefDataURL %q", c.DataDir, c.RefDataURL)
+	if c.DataDir != "/data" || c.RefDataURL != "https://data.everef.net/reference-data/reference-data-latest.tar.xz" ||
+		c.DogmaDataURL != "https://registry.npmjs.org/@eveshipfit/sde/latest" {
+		t.Errorf("DataDir %q RefDataURL %q DogmaDataURL %q", c.DataDir, c.RefDataURL, c.DogmaDataURL)
 	}
 	if c.SecretKey[0] != 0x0a || c.SecretKey[31] != 0x0a {
 		t.Error("secret key not decoded")

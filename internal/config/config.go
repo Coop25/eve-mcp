@@ -24,6 +24,7 @@ const (
 	defaultMCPAddr    = "127.0.0.1:8091"
 	defaultDataDir    = "/data"
 	defaultRefDataURL = "https://data.everef.net/reference-data/reference-data-latest.tar.xz"
+	defaultDogmaURL   = "https://registry.npmjs.org/@eveshipfit/sde/latest"
 )
 
 // Config is the validated configuration.
@@ -36,7 +37,7 @@ type Config struct {
 	LocalPanelURL                                string // of the local door; "" = there is none
 	PublicMCPURL                                 string // where clients reach /mcp
 	AlertDiscordWebhook                          string
-	DataDir, RefDataURL                          string
+	DataDir, RefDataURL, DogmaDataURL            string
 }
 
 // Load reads the configuration through getenv and reports every problem at
@@ -73,6 +74,7 @@ func Load(getenv func(string) string) (Config, error) {
 		AlertDiscordWebhook: optional("ALERT_DISCORD_WEBHOOK", ""),
 		DataDir:             optional("DATA_DIR", defaultDataDir),
 		RefDataURL:          optional("REFDATA_URL", defaultRefDataURL),
+		DogmaDataURL:        optional("DOGMA_DATA_URL", defaultDogmaURL),
 	}
 
 	if key := required("EVE_MCP_SECRET_KEY"); key != "" {
