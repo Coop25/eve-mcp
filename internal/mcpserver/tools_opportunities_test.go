@@ -490,6 +490,10 @@ func TestOpportunities_MarketNotAsked(t *testing.T) {
 	if s := state("trading,mining"); s != "not_asked_yet" {
 		t.Error(s)
 	}
+	// Places that are the same are refused before anything is asked.
+	if s := c.scan(callTimeout, opportunitiesIn{Activities: "trading", Budget: 1e9, From: "Jita", To: "Jita"}); s.Kinds[0].State != kindInput || s.Providers[0].State != "not_asked_yet" {
+		t.Errorf("%+v %+v", s.Kinds, s.Providers)
+	}
 	if s := state("trading,manufacturing"); s != kindOK {
 		t.Error(s)
 	}

@@ -9,10 +9,12 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Coop25/eve-mcp/internal/esidata"
 	"github.com/Coop25/eve-mcp/internal/intel"
+	"github.com/Coop25/eve-mcp/internal/market"
 	"github.com/Coop25/eve-mcp/internal/security"
 )
 
@@ -202,7 +204,7 @@ func (d *deps) findOpportunities(ctx context.Context, in opportunitiesIn) (oppor
 		pctx, cancel = context.WithTimeout(ctx, time.Until(end)*95/100)
 		defer cancel()
 	}
-	parts, errs := make([]part, len(kinds)), make([]error, len(kinds))
+	parts, errs, asked := make([]part, len(kinds)), make([]error, len(kinds)), make([]atomic.Bool, len(kinds))
 	var all sync.WaitGroup
 	for i, k := range kinds {
 		all.Go(func() {
@@ -215,6 +217,8 @@ func (d *deps) findOpportunities(ctx context.Context, in opportunitiesIn) (oppor
 					d.log.Debug("looked for opportunities", "kind", k, "took", time.Since(began).Round(time.Millisecond))
 				}
 			}()
+			d := *d
+			d.market = watched{d.market, &asked[i]}
 			switch k {
 			case manufacturing, reactions:
 				parts[i], errs[i] = d.makingOnes(pctx, in, k, sellIn)
@@ -249,7 +253,7 @@ func (d *deps) findOpportunities(ctx context.Context, in opportunitiesIn) (oppor
 		}
 		out.Results = append(out.Results, p.found...)
 	}
-	out.Providers = d.providers(out.Kinds, parts)
+	out.Providers = d.providers(out.Kinds, asked)
 	for i := range out.Results {
 		o := &out.Results[i]
 		o.PerDay, o.Profit, o.Capital, o.Stock = isk(o.PerDay), isk(o.Profit), isk(o.Capital), isk(o.Stock)
@@ -294,7 +298,6 @@ type part struct {
 	notes    []string
 	asOf     string
 	noAnswer int    // items a source did not answer for
-	asked    bool   // the market was
 	state    string // when nothing was found, if it is not that nothing earns
 	why      string // nothing was found
 }
@@ -328,16 +331,17 @@ func (d *deps) became(kind string, p part, err error) kindOut {
 
 // providers tells how the outside sources did. That of the market is what this
 // call saw of it.
-func (d *deps) providers(kinds []kindOut, parts []part) []providerOut {
+func (d *deps) providers(kinds []kindOut, asked []atomic.Bool) []providerOut {
 	m := providerOut{Provider: "eve_market", State: "not_asked_yet"}
 	answered := false
 	for i, k := range kinds {
 		switch {
-		case k.State == kindFailed: // whether it got to asking is not known
+		case !asked[i].Load():
+		case k.State == kindFailed: // what the market had to do with it is not known
 			if m.State == "not_asked_yet" {
 				m.State = "unknown"
 			}
-		case parts[i].asked && k.State != kindMissing && k.State != kindLate:
+		case k.State != kindMissing && k.State != kindLate:
 			if answered = true; m.State != "gaps" {
 				m.State = kindOK
 			}
@@ -366,6 +370,47 @@ func (d *deps) providers(kinds []kindOut, parts []part) []providerOut {
 		out = append(out, p)
 	}
 	return out
+}
+
+// watched is the market, and notes that it was asked.
+type watched struct {
+	Market
+	asked *atomic.Bool
+}
+
+func (w watched) Averages(ctx context.Context) (map[int32]float64, error) {
+	w.asked.Store(true)
+	return w.Market.Averages(ctx)
+}
+
+func (w watched) Jita(ctx context.Context, types []int32) (map[int32]market.Quote, error) {
+	w.asked.Store(true)
+	return w.Market.Jita(ctx, types)
+}
+
+func (w watched) Adjusted(ctx context.Context) (map[int32]float64, error) {
+	w.asked.Store(true)
+	return w.Market.Adjusted(ctx)
+}
+
+func (w watched) CostIndices(ctx context.Context) (map[int64]market.CostIndex, error) {
+	w.asked.Store(true)
+	return w.Market.CostIndices(ctx)
+}
+
+func (w watched) Orders(ctx context.Context, region int64, types []int32) (map[int32]market.Book, error) {
+	w.asked.Store(true)
+	return w.Market.Orders(ctx, region, types)
+}
+
+func (w watched) History(ctx context.Context, region int64, types []int32) (map[int32]market.History, error) {
+	w.asked.Store(true)
+	return w.Market.History(ctx, region, types)
+}
+
+func (w watched) Snapshot(ctx context.Context, region int64) (*market.Snapshot, error) {
+	w.asked.Store(true)
+	return w.Market.Snapshot(ctx, region)
 }
 
 // amount writes a number of things, also a small one, as people do.
@@ -404,7 +449,6 @@ func (d *deps) makingOnes(ctx context.Context, in opportunitiesIn, kind string, 
 	var stockNote string
 	var stockErr error
 	var r findOut
-	p.asked = true
 	fctx, cancel := mostOfTime(ctx)
 	defer cancel()
 	sideBySide(func() { owned, stockNote, stockErr = d.inStock(ctx, in.Characters) }, func() { r, err = d.findManufacturing(fctx, ask) })
@@ -609,7 +653,6 @@ func (d *deps) tradingOnes(ctx context.Context, in opportunitiesIn, budget float
 	// The way has to be looked at too.
 	actx, cancel := mostOfTime(ctx)
 	defer cancel()
-	p.asked = true
 	r, err := d.findArbitrage(actx, arbitrageIn{From: in.From, To: in.To, Characters: in.Characters, Cargo: in.Cargo, Budget: budget, HaulPerM3: in.HaulPerM3, MinMargin: 5, Limit: 50})
 	if err != nil {
 		return p, err
@@ -739,7 +782,6 @@ func (d *deps) miningOnes(ctx context.Context, in opportunitiesIn, hours float64
 			} else if !ok {
 				continue
 			}
-			p.asked = true
 			r, err := d.planMiningFleet(ctx, miningFleetIn{Fit: text, Characters: in.Characters, Ore: ore, Hours: hours})
 			if err != nil {
 				return p, err
@@ -886,7 +928,6 @@ func (d *deps) fitFor(ctx context.Context, fit, ore string) (text string, ok boo
 
 // sellingOnes is what lies about and could be sold, at once or with orders.
 func (d *deps) sellingOnes(ctx context.Context, in opportunitiesIn, at marketPlace) (p part, err error) {
-	p.asked = true
 	r, err := d.reviewAssets(ctx, reviewAssetsIn{Characters: in.Characters, SellIn: in.SellIn, Limit: 50, onlySell: true})
 	if err != nil {
 		return p, err
