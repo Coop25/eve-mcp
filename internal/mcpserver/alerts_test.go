@@ -277,6 +277,27 @@ func TestAlerts_TimeRunsOut(t *testing.T) {
 	}
 }
 
+// Without a webhook an alert is told only when get_alerts has it.
+func TestAlerts_ManyWithoutWebhook(t *testing.T) {
+	c, d, now := manyLosses(t)
+	c.ok("set_alerts", map[string]any{"discord_webhook": ""})
+	seen := map[string]bool{}
+	for i := range 2 {
+		*now = t0.Add(time.Duration(i) * time.Hour)
+		must(t, d.checkAlerts(ctx, func(context.Context, string, string) error { t.Error("sent"); return nil }))
+		s, err := setting[alertState](ctx, c.st, alertedSetting)
+		if must(t, err); len(s.Recent) != alertsKept || len(s.Told) != (i+1)*alertsKept {
+			t.Errorf("check %d: %d kept, %d told", i, len(s.Recent), len(s.Told))
+		}
+		for k := range s.Told {
+			seen[k] = true
+		}
+	}
+	if len(seen) != 100 {
+		t.Errorf("%d of 100 were ever told", len(seen))
+	}
+}
+
 func TestAlerts_QuietPastMidnight(t *testing.T) {
 	p := alertPrefs{QuietFrom: "22:00", QuietTo: "07:00"}
 	for at, want := range map[string]bool{"21:59": false, "22:00": true, "00:30": true, "06:59": true, "07:00": false} {

@@ -457,7 +457,7 @@ func (d *deps) checkAlerts(ctx context.Context, send func(ctx context.Context, w
 			return keep()
 		}
 		if p.Webhook == "" {
-			return tell(fresh, false)
+			return tell(fresh[:min(len(fresh), alertsKept)], false) // the rest at the next check
 		}
 		text, most := message(fresh)
 		if err := send(ctx, p.Webhook, text); err != nil {
