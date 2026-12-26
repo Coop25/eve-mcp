@@ -245,6 +245,28 @@ func hole(system int64, name, size string, left time.Duration) intel.Hole {
 	return intel.Hole{HubID: thera, HubName: "Thera", HubSig: "HUB-1", SystemID: system, System: name, SystemSig: "SYS-1", Region: "Here", Class: "hs", Size: size, Type: "U210", Expires: t0.Add(left), Checked: t0, Reported: t0, Finished: true}
 }
 
+// Kills that may be missing never make a system look calm.
+func TestAssess_PartialIsNotLower(t *testing.T) {
+	y := store.RefSystem{ID: alpha, Name: "Alpha", Security: .9}
+	gaps, old := threat(0, 0, 1), t0.Add(-6*24*time.Hour)
+	gaps.LastKillAt, gaps.Complete = &old, false
+	full := gaps
+	full.Complete = true
+	for name, tc := range map[string]struct {
+		s    seen
+		want string
+	}{
+		"one loss by EVE's count": {seen{counted: true, kills: intel.Kills{Systems: map[int64]intel.SystemKills{alpha: {Ships: 1}}}}, riskUnknown},
+		"gaps":                    {seen{threats: map[int64]intel.Threat{alpha: gaps}}, riskUnknown},
+		"no gaps":                 {seen{threats: map[int64]intel.Threat{alpha: full}}, riskLower},
+		"many by EVE's count":     {seen{counted: true, kills: intel.Kills{Systems: map[int64]intel.SystemKills{alpha: {Ships: 9}}}}, riskHigh},
+	} {
+		if r := tc.s.assess(y, travelling, t0); r.Level != tc.want {
+			t.Errorf("%s: %+v", name, r)
+		}
+	}
+}
+
 // Many losses among thousands of ships are not a camp; among few they are.
 func TestCheckThreats_Traffic(t *testing.T) {
 	c := skies(t)

@@ -199,6 +199,9 @@ func (s seen) assess(y store.RefSystem, doing string, now time.Time) riskOut {
 		out.Level = riskHigh
 	case out.Score >= elevatedFrom:
 		out.Level = riskElevated
+	case state != intel.Active && state != intel.Quiet: // more may be missing
+		out.Level = riskUnknown
+		why("too little is known about its kills to call the risk lower")
 	default:
 		out.Level = riskLower
 	}
