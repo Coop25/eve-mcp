@@ -184,6 +184,25 @@ func TestRankSkills(t *testing.T) {
 	}
 }
 
+// Seconds and percent are not mixed up when the queue makes a fit stable.
+func TestRankSkills_CapacitorTurnsStable(t *testing.T) {
+	c := miners(t)
+	c.fits.answer = func(r dogma.Request) (dogma.Result, error) {
+		out := dogma.Result{Ship: dogma.Part{TypeID: 1, Stats: map[string]float64{}}}
+		if r.Skills[miningSkill] < 2 {
+			out.Ship.Stats["capacitorDepletesIn"] = 120
+		} else {
+			out.Ship.Stats["capacitorDepletesIn"], out.Ship.Stats["capacitorStablePercentage"] = -1, 30
+		}
+		return out, nil
+	}
+	must(t, c.st.ReplaceQueue(ctx, 1, []store.QueueEntry{{SkillID: miningSkill, FinishedLevel: 2}}, t0))
+	out := c.ok("rank_skills", map[string]any{"goal": "capacitor", "fit": "[Digger, x]\nLaser\n", "character": "Zed"})
+	if out["now"] != 120.0 || out["now_stat"] != "cap_lasts_seconds" || out["after_the_queue"] != 30.0 || out["stat"] != "cap_stable_percent" {
+		t.Errorf("%v", out)
+	}
+}
+
 // The names of what bursts give are only right if the engine knows them.
 func TestMiningFleet_RealEngine(t *testing.T) {
 	c := miners(t)

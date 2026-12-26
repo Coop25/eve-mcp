@@ -78,6 +78,7 @@ type rankSkillsOut struct {
 	Goal        string        `json:"goal"`
 	Stat        string        `json:"stat,omitempty" jsonschema:"what is measured, as check_fit names it"`
 	Now         *float64      `json:"now,omitempty"`
+	NowStat     string        `json:"now_stat,omitempty" jsonschema:"what now is, when that is another stat than after the queue: a capacitor that lasted for a time and will be stable, or the other way round"`
 	AfterQueue  *float64      `json:"after_the_queue,omitempty" jsonschema:"when all that is queued is trained; the ranking starts from there"`
 	Skills      []rankedSkill `json:"skills" jsonschema:"the most for a day of training first; without a fit the quickest first"`
 	Omitted     int           `json:"omitted"`
@@ -195,6 +196,7 @@ func (d *deps) rankSkills(ctx context.Context, in rankSkillsIn) (rankSkillsOut, 
 		if out.Stat, base = g.shown(now); out.Stat == "align_seconds" {
 			better = -1
 		}
+		out.NowStat = out.Stat
 		first := base
 		out.Now = &first
 		value = func(ctx context.Context, skills map[int32]int) (float64, bool, error) {
@@ -240,6 +242,10 @@ func (d *deps) rankSkills(ctx context.Context, in rankSkillsIn) (rankSkillsOut, 
 		base = v
 		after := v
 		out.AfterQueue = &after
+	}
+
+	if out.NowStat == out.Stat {
+		out.NowStat = ""
 	}
 
 	// Every next level that is left, with what it requires.
