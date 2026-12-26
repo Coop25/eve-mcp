@@ -42,8 +42,8 @@ func miners(t *testing.T) *caller {
 	must(t, c.ref.ReplaceRef(ctx, "mine", store.RefData{Types: []store.RefType{
 		{ID: 1, Name: "Digger", CategoryID: 6, Published: true}, {ID: 2, Name: "Laser", CategoryID: 7, Published: true}, {ID: 3, Name: "Drone", CategoryID: 18, Published: true}, {ID: 4, Name: "Burst", CategoryID: 7, Published: true},
 		{ID: veldspar, Name: "Veldspar", CategoryID: 25, Volume: .1, Published: true}, {ID: veldspar2, Name: "Compressed Veldspar", CategoryID: 25, Volume: .001, Published: true}, {ID: tritanium, Name: "Tritanium", CategoryID: 4, Volume: .01, Published: true},
-		skill(miningSkill, "Mining", nil), skill(10, "Astrogeology", map[int32]int{miningSkill: 4}), skill(11, "Cooking", nil), skill(industryS, "Industry", nil), skill(3387, "Mass Production", map[int32]int{industryS: 3}),
-	}, Skills: []store.RefSkill{attrs(miningSkill, 1), attrs(10, 3), attrs(11, 1), attrs(industryS, 1), attrs(3387, 2)}}))
+		skill(miningSkill, "Mining", nil), skill(10, "Astrogeology", map[int32]int{miningSkill: 4}), skill(11, "Cooking", nil), skill(industryS, "Industry", nil), skill(3387, "Mass Production", map[int32]int{industryS: 3}), skill(12, "Mass Mining", map[int32]int{miningSkill: 4}),
+	}, Skills: []store.RefSkill{attrs(miningSkill, 1), attrs(10, 3), attrs(11, 1), attrs(industryS, 1), attrs(3387, 2), attrs(12, 1)}}))
 	for id, name := range []string{1: "Zed", 2: "Abe", 3: "Kim"} {
 		if id > 0 {
 			seedChar(t, c.st, int64(id), name, store.SkillRow{SkillID: miningSkill, TrainedLevel: id, ActiveLevel: id, SP: 250})
@@ -168,7 +168,8 @@ func TestRankSkills(t *testing.T) {
 	if len(s) != 2 || s[0]["skill"] != "Mining" || s[0]["to_level"] != 3.0 || s[0]["change"] != 660.0 || s[0]["change_percent"] != 8.33 || s[0]["requires_first"] != nil {
 		t.Fatalf("%v", s)
 	}
-	// Astrogeology takes Mining 4 first, which counts as well.
+	// Astrogeology takes Mining 4 first, which counts as well. So does Mass
+	// Mining, but it adds nothing to that itself, so it is not there.
 	if s[1]["skill"] != "Astrogeology" || fmt.Sprint(s[1]["requires_first"]) != "[Mining 3 Mining 4]" || s[1]["change"] != 1782.0 {
 		t.Errorf("%v", s[1])
 	}

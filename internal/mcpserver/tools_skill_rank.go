@@ -63,7 +63,7 @@ type rankedSkill struct {
 	Skill   string   `json:"skill"`
 	Level   int      `json:"to_level"`
 	Brings  string   `json:"brings,omitempty"`
-	Change  *float64 `json:"change,omitempty" jsonschema:"of the stat, by this level alone"`
+	Change  *float64 `json:"change,omitempty" jsonschema:"of the stat, by this level and what it requires first"`
 	Percent *float64 `json:"change_percent,omitempty"`
 	PerDay  *float64 `json:"change_percent_per_training_day,omitempty"`
 	Time    string   `json:"training_time" jsonschema:"with what it requires first"`
@@ -292,6 +292,19 @@ func (d *deps) rankSkills(ctx context.Context, in rankSkillsIn) (rankSkillsOut, 
 			v, other, err := value(ctx, with)
 			if err != nil {
 				return out, err
+			}
+			if len(r.First) > 0 {
+				// What it requires is in the list by itself. This one has to add to it.
+				if with[id] = usable[id]; with[id] == 0 {
+					delete(with, id)
+				}
+				before, same, err := value(ctx, with)
+				if err != nil {
+					return out, err
+				}
+				if same == other && round2(v-before)*better <= 0 {
+					continue
+				}
 			}
 			change := round2(v - base)
 			switch {
