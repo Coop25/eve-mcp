@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"slices"
 	"strings"
@@ -507,4 +508,37 @@ func TestSideBySide_NilError(t *testing.T) {
 		}
 	}()
 	sideBySide(func() { panic((*os.PathError)(nil)) }, func() {})
+}
+
+// The speed is that of those whose slots are free.
+func TestOpportunities_SlowerPilot(t *testing.T) {
+	c := wealthy(t)
+	c.m.histories[forge][rifter] = traded30(4.5e5, 1e6) // the slots are what limits it
+	jobs := func(id int64, n int) {
+		var l []esidata.IndustryJob
+		for i := range n {
+			l = append(l, esidata.IndustryJob{ID: int64(i), ActivityID: 1, Status: "active", EndDate: t0.Add(time.Hour)})
+		}
+		c.doc(id, "industry_jobs", l)
+	}
+	perDay := func(who string) float64 {
+		o := foundOf(c.scan(callTimeout, opportunitiesIn{Activities: "manufacturing", Characters: who}), manufacturing)
+		if o == nil {
+			t.Fatal("nothing found")
+		}
+		return o.PerDay
+	}
+	// One slot each; Zed is faster.
+	c.maker(2, "Abe", store.SkillRow{SkillID: industry.SkillIndustry, ActiveLevel: 1, TrainedLevel: 1}, store.SkillRow{SkillID: industry.SkillAccounting, ActiveLevel: 5}, store.SkillRow{SkillID: industry.SkillBrokerRelations, ActiveLevel: 5})
+	jobs(2, 0)
+	jobs(1, 7)
+	zed, abe := perDay("Zed"), perDay("Abe")
+	near := func(a, b float64) bool { return math.Abs(a-b) < .03*b } // runs are whole
+	if !near(perDay("all"), zed+abe) || zed < 1.05*abe {
+		t.Errorf("Zed %v, Abe %v, both %v", zed, abe, perDay("all"))
+	}
+	jobs(1, 8)
+	if x := perDay("all"); !near(x, abe) {
+		t.Errorf("only Abe has a free slot: %v, want %v", x, abe)
+	}
 }

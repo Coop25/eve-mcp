@@ -113,6 +113,7 @@ type job struct {
 	estimate  float64
 	slots     int     // there are for it
 	busy      bool    // all of them have jobs now
+	pace      float64 // how much longer than who the owners of the slots take on average; 0 for who alone
 	supported float64 // slots whose product the demand takes
 	most      float64 // that a product is counted at; 0 for no limit
 }
@@ -259,7 +260,7 @@ func (c costs) plan(j *job, runs int64) {
 	for m, n := range j.bp.Materials {
 		j.materials[m] = industry.Material(n, j.runs, j.print.me, f.Material)
 	}
-	j.hours = float64(j.runs) * c.seconds(j.bp, j.print.te, j.who.levels) / 3600
+	j.hours = float64(j.runs) * c.seconds(j.bp, j.print.te, j.who.levels) / 3600 * cmp.Or(j.pace, 1)
 	j.cost, j.complete = c.jobCost(j.bp, j.runs)
 }
 

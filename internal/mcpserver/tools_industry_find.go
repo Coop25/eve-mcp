@@ -188,6 +188,11 @@ func (d *deps) findManufacturing(ctx context.Context, in findIn) (findOut, error
 		return out, err
 	}
 	out.Considered = len(jobs)
+	for i := range jobs {
+		if jobs[i].slots = slots; in.pilots != nil {
+			c.slotsFor(&jobs[i], in.pilots, people)
+		}
+	}
 	jobs, out.NoAnswer = d.shortlist(phase(.32), c, jobs, hours, leave, &out.answered)
 
 	// What sells at all, and what that would bring in a month.
@@ -217,9 +222,6 @@ func (d *deps) findManufacturing(ctx context.Context, in findIn) (findOut, error
 		j := &jobs[i]
 		j.most = periods[j.product().TypeID].Average
 		made := float64(j.runs*j.product().Quantity) / j.hours * 24
-		if j.slots = slots; in.pilots != nil {
-			j.slots, j.busy = slotsFor(in.pilots, people, j.bp)
-		}
 		// The rough profit is of one hour.
 		j.supported = periods[j.product().TypeID].PerDay * share / made
 		j.estimate *= min(float64(j.slots), j.supported)
@@ -379,20 +381,28 @@ func phases(ctx context.Context) (phase func(share float64) context.Context, can
 		}
 }
 
-// slotsFor are the free slots of those who can make something, or all of theirs
-// when none is free.
-func slotsFor(pilots map[int64]slotsOut, people []worker, b store.RefBlueprint) (n int, busy bool) {
-	total := 0
-	for _, w := range people {
-		if len(w.lacks(b.Skills)) == 0 {
-			s := pilots[w.id]
-			n, total = n+max(s.Total-s.Used, 0), total+s.Total
+// slotsFor gives a job the free slots of those who can do it, or all of theirs
+// when none is free, and the pace of these slots together: the fastest may be
+// the one who has none.
+func (c costs) slotsFor(j *job, pilots map[int64]slotsOut, people []worker) {
+	count := func(slots func(slotsOut) int) (n int, pace float64) {
+		made := 0. // in a second by all of them
+		for _, w := range people {
+			if len(w.lacks(j.bp.Skills)) == 0 {
+				k := slots(pilots[w.id])
+				n += k
+				made += float64(k) / max(c.seconds(j.bp, j.print.te, w.levels), 1e-9)
+			}
 		}
+		if made == 0 {
+			return n, 0
+		}
+		return n, float64(n) / made / max(c.seconds(j.bp, j.print.te, j.who.levels), 1e-9)
 	}
-	if n == 0 {
-		return total, true
+	if j.slots, j.pace = count(func(s slotsOut) int { return max(s.Total-s.Used, 0) }); j.slots == 0 {
+		j.busy = true
+		j.slots, j.pace = count(func(s slotsOut) int { return s.Total })
 	}
-	return n, false
 }
 
 // month is what so many slots earn in 30 days with nothing else, as far as the
