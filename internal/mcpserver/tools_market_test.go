@@ -397,8 +397,11 @@ func TestFindManufacturing(t *testing.T) {
 	}
 	// With more demand it takes more slots, but the original still runs one job.
 	r := foundOut{PerSlotDay: 10, Sellable: 40, SlotsUsed: 4, BlueprintPrice: 1e4}
-	if r.Profit, r.Quantity = 100, 1; r.payback() != 10 {
-		t.Error(r.payback())
+	if r.Profit, r.Quantity = 100, 1; r.payback() != 10 || r.paybackOfAll() != 10 {
+		t.Error(r.payback(), r.paybackOfAll())
+	}
+	if r.Sellable, r.SlotsUsed = 11, 2; r.payback() != 10 || r.paybackOfAll() != 19 {
+		t.Error(r.payback(), r.paybackOfAll())
 	}
 	args["target_isk_per_month"] = 1e8
 	p := c.ok("find_manufacturing", args)["plan"].(map[string]any)

@@ -322,6 +322,12 @@ func (r foundOut) month(slots int) float64 {
 // original runs one job at a time, however many slots there are.
 func (r foundOut) payback() float64 { return math.Ceil(r.BlueprintPrice / r.month(1) * monthDays) }
 
+// paybackOfAll is the same for an original in each slot used, whose jobs
+// together sell no more than the demand allows.
+func (r foundOut) paybackOfAll() float64 {
+	return math.Ceil(r.BlueprintPrice * float64(r.SlotsUsed) / r.month(r.SlotsUsed) * monthDays)
+}
+
 // shareSlots gives each slot to the product that earns the most with one more.
 // Every further slot for a product earns the same or less, so that is the best.
 func shareSlots(found []foundOut, slots int, target float64) *slotPlan {

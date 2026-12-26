@@ -225,7 +225,7 @@ func (d *deps) makingOnes(ctx context.Context, in opportunitiesIn) (found []oppo
 			Capital: (x.Materials+x.JobCost+x.Hauling)/float64(x.Quantity)*made*sellingDays + x.BlueprintPrice*float64(x.SlotsUsed),
 			Details: fmt.Sprintf("%d slots, about %.0f a day, margin %.1f%%; runs by itself but for starting and delivering jobs", x.SlotsUsed, made, x.MarginPercent)}
 		if x.Payback != nil {
-			o.Details += fmt.Sprintf("; the blueprint pays for itself after %.0f days, each in its own slot", *x.Payback)
+			o.Details += fmt.Sprintf("; the profit pays for %d blueprints, one for each slot, after %.0f days", x.SlotsUsed, x.paybackOfAll())
 		}
 		if x.Blueprint != "owned" {
 			o.Needs = append(o.Needs, "the blueprint: "+x.Blueprint)
