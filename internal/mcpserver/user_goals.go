@@ -1,6 +1,7 @@
 package mcpserver
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"strings"
@@ -54,7 +55,7 @@ func newSettingTool[In, Out any](name, description string, fn func(context.Conte
 
 type setGoalsIn struct {
 	OmegaAccounts *int     `json:"omega_accounts_paid_with_isk,omitempty" jsonschema:"how many accounts' Omega time to pay with ISK; 0 for none"`
-	OmegaDays     *int     `json:"omega_days,omitempty" jsonschema:"days of Omega bought at once, such as 30, 90 or 365"`
+	OmegaDays     *int     `json:"omega_days,omitempty" jsonschema:"days of Omega bought at once, such as 30, 90 or 365; changing it forgets omega_plex, so give both"`
 	OmegaPLEX     *int     `json:"omega_plex,omitempty" jsonschema:"PLEX that costs for one account, as the in-game store shows it now, discounts included"`
 	PLEXSavings   *int     `json:"plex_savings_goal,omitempty" jsonschema:"PLEX to save up"`
 	PLEXOwned     *int     `json:"plex_in_vault,omitempty" jsonschema:"PLEX in the vault now"`
@@ -90,6 +91,9 @@ func (d *deps) setGoals(ctx context.Context, in setGoalsIn) (goalsOut, error) {
 func (d *deps) changeGoals(ctx context.Context, g *goals, in setGoalsIn) error {
 	if in.Reset {
 		*g = goals{}
+	}
+	if in.OmegaDays != nil && *in.OmegaDays != cmp.Or(g.OmegaDays, usualOmegaDays) {
+		g.OmegaPLEX = 0 // it was the price of another time
 	}
 	for _, n := range []struct {
 		name string

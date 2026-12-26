@@ -449,7 +449,10 @@ func (d *deps) planFinances(ctx context.Context, in planFinancesIn) (planFinance
 	if in.Reserve != nil {
 		reserve = *in.Reserve
 	}
-	days, plex := cmp.Or(in.OmegaDays, g.OmegaDays, usualOmegaDays), cmp.Or(in.OmegaPLEX, g.OmegaPLEX)
+	days, plex := cmp.Or(in.OmegaDays, g.OmegaDays, usualOmegaDays), in.OmegaPLEX
+	if plex == 0 && days == cmp.Or(g.OmegaDays, usualOmegaDays) { // the stored price is of the stored time
+		plex = g.OmegaPLEX
+	}
 	switch {
 	case accounts < 0 || accounts > 1000 || in.More < 0 || in.More > 1000:
 		return out, userError("the number of accounts must be from 0 to 1000")

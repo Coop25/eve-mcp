@@ -144,6 +144,24 @@ func TestPlanFinances(t *testing.T) {
 	}
 }
 
+// What Omega costs is known for one length only.
+func TestPlanFinances_OtherOmegaDays(t *testing.T) {
+	c := earners(t)
+	c.ok("set_goals", map[string]any{"omega_accounts_paid_with_isk": 1, "omega_days": 90, "omega_plex": 1200})
+	if o := c.ok("plan_finances", map[string]any{"omega_days": 90})["omega"].(map[string]any); o["plex_for_one_account"] != 1200.0 {
+		t.Error(o)
+	}
+	if _, e := c.call("plan_finances", map[string]any{"omega_days": 365}); !strings.Contains(e, "give omega_plex") {
+		t.Errorf("a year at the price of 90 days: %q", e)
+	}
+	if o := c.ok("plan_finances", map[string]any{"omega_days": 30})["omega"].(map[string]any); o["plex_for_one_account"] != 500.0 {
+		t.Error(o)
+	}
+	if g := c.ok("set_goals", map[string]any{"omega_days": 365})["goals"].(map[string]any); g["omega_plex"] != nil {
+		t.Error(g)
+	}
+}
+
 func TestPlanFinances_LittleHistory(t *testing.T) {
 	c := rich(t)
 	c.records(1, "wallet_journal", esidata.JournalEntry{ID: 1, Date: t0.AddDate(0, 0, -2), RefType: "bounty_prizes", Amount: 1e9})
