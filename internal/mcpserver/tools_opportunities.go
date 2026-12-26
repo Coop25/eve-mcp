@@ -849,7 +849,7 @@ func (d *deps) sellingOnes(ctx context.Context, in opportunitiesIn, at marketPla
 	if err != nil {
 		return p, err
 	}
-	p.notes, p.asOf, p.noAnswer = r.Notes, r.DataAsOf, r.NoAnswer
+	p.notes, p.asOf, p.noAnswer = r.Notes, r.DataAsOf, r.NoAnswer+r.unsure
 	if r.DataAsOf == never {
 		// The last note is about sales in general.
 		return p, userError("no assets are known: " + cmp.Or(strings.Join(r.Notes[:max(len(r.Notes)-1, 0)], "; "), "none were read yet"))

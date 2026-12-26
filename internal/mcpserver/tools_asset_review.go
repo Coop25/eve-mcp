@@ -74,6 +74,8 @@ type reviewAssetsOut struct {
 	Omitted       int         `json:"omitted"`
 	NoAnswer      int         `json:"no_answer,omitempty" jsonschema:"items left out because EVE did not say what they sell for"`
 	answered
+
+	unsure int // rows whose advice is without what the region trades, as EVE did not say
 }
 
 // tradeFees are the lowest share lost by selling at once and by a sell order.
@@ -226,6 +228,9 @@ func (d *deps) reviewAssets(ctx context.Context, in reviewAssetsIn) (reviewAsset
 		out.Omitted += n
 		sell = sell[:mostSellChecked]
 	}
+	if len(prices) == 0 { // then nothing is worth anything, and nothing gets on the list
+		out.NoAnswer = len(loose)
+	}
 	tax, orderFees, err := d.tradeFees(ctx, chars)
 	if err != nil {
 		return out, err
@@ -261,7 +266,8 @@ func (d *deps) reviewAssets(ctx context.Context, in reviewAssetsIn) (reviewAsset
 		r.Now, r.Unsold = isk(f.Total*(1-tax)), p.qty-f.Quantity
 		r.Order = isk(b.Quote().Sell * float64(p.qty) * (1 - orderFees))
 		days := math.Inf(1)
-		if h, ok := histories[id]; ok {
+		h, traded := histories[id]
+		if traded {
 			x := h.Over(demandDays, d.now())
 			r.Liquidity = liquidity(x)
 			if x.PerDay > 0 {
@@ -275,6 +281,9 @@ func (d *deps) reviewAssets(ctx context.Context, in reviewAssetsIn) (reviewAsset
 			r.Advice = "nobody trades it there now"
 		case r.Unsold == 0 && r.Now >= .9*r.Order:
 			r.Advice = "sell at once: buy orders pay nearly as much"
+		case !traded && r.Order > 0:
+			r.Advice = "EVE did not say how much of it is traded, so a sell order may take long; buy orders pay less"
+			out.unsure++
 		case days <= 30:
 			r.Advice = "put up a sell order"
 		case r.Now > 0:

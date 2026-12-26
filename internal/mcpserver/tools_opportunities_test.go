@@ -404,3 +404,23 @@ func TestOpportunities_MarketPanics(t *testing.T) {
 		}
 	}
 }
+
+// What EVE does not say about prices or trade is not taken for worthless goods.
+func TestOpportunities_SellingOutages(t *testing.T) {
+	in := opportunitiesIn{Activities: "selling"}
+	for name, breaks := range map[string]func(*caller){
+		"averages": func(c *caller) { c.m.averages = nil },
+		"history":  func(c *caller) { c.m.histories = nil },
+		"orders":   func(c *caller) { c.m.orders[forge] = map[int32][]market.Order{} },
+	} {
+		c := wealthy(t)
+		c.m.orders[forge][plate] = []market.Order{sellAt(jitaStation, jitaID, 2000, 1e9)} // no buyers
+		if k := c.scan(callTimeout, in).Kinds[0]; k.State != kindOK {
+			t.Fatalf("%+v", k)
+		}
+		breaks(c)
+		if k := c.scan(callTimeout, in).Kinds[0]; k.State != kindMissing || k.NoAnswer == 0 {
+			t.Errorf("%s: %+v", name, k)
+		}
+	}
+}
