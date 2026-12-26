@@ -452,3 +452,29 @@ func TestOpportunities_FitForOre(t *testing.T) {
 		}
 	}
 }
+
+func TestOpportunities_ManyFits(t *testing.T) {
+	c := miners(t)
+	old := miningShips
+	miningShips = []string{"Digger"}
+	defer func() { miningShips = old }()
+	var all []string
+	for i := range 20 {
+		all = append(all, fmt.Sprintf(`{"fitting_id":%d,"name":"Mine %d","description":"","ship_type_id":1,"items":[{"flag":"HiSlot0","quantity":1,"type_id":2}]}`, i, i))
+	}
+	c.put(1, "fittings", "["+strings.Join(all, ",")+"]")
+	c.f.asked = nil
+	fits, err := c.d.miningFits(ctx, "")
+	must(t, err)
+	if len(fits) != mostMiningFits || !strings.HasPrefix(fits[0], "[Digger, Mine 0]") || !strings.Contains(fits[0], "Laser") {
+		t.Errorf("%q", fits)
+	}
+	if n := len(c.f.asked); n > 3 { // once for each character
+		t.Errorf("the fits were read again and again: %d", n)
+	}
+	for _, f := range list(c.ok("get_fittings", nil)["fittings"]) {
+		if f["eft"] != nil {
+			t.Fatalf("the list has the texts too: %v", f)
+		}
+	}
+}

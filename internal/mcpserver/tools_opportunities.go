@@ -792,7 +792,7 @@ var miningShips = []string{"Mining Barge", "Exhumer", "Expedition Frigate", "Min
 
 // miningFits are saved fits of mining ships, as EFT text.
 func (d *deps) miningFits(ctx context.Context, who string) (fits []string, err error) {
-	saved, err := d.getFittings(ctx, fittingsIn{Characters: who})
+	saved, err := d.getFittings(ctx, fittingsIn{Characters: who, texts: true})
 	if err != nil {
 		return nil, err
 	}
@@ -804,14 +804,8 @@ func (d *deps) miningFits(ctx context.Context, who string) (fits []string, err e
 		if !ok || !slices.Contains(miningShips, t.GroupName) && !slices.Contains(miningShips, t.Name) {
 			continue
 		}
-		full, err := d.getFittings(ctx, fittingsIn{Characters: who, Name: f.Name})
-		if err != nil {
-			return nil, err
-		}
-		for _, x := range full.Fittings { // several can have the name
-			if x.Ship == f.Ship && !slices.Contains(fits, x.EFT) && len(fits) < mostMiningFits {
-				fits = append(fits, x.EFT)
-			}
+		if fits = append(fits, f.EFT); len(fits) == mostMiningFits {
+			break
 		}
 	}
 	return fits, nil
