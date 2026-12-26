@@ -64,13 +64,14 @@ type basisOut struct {
 	Covers   string `json:"covers"`
 	Asked    int    `json:"systems_asked"`
 	Answered int    `json:"systems_answered"`
-	Until    string `json:"data_until,omitempty" jsonschema:"every system asked about that has an answer is covered until then; some may be until later"`
+	Until    string `json:"data_until,omitempty" jsonschema:"every system asked about that has an answer is covered until then, some until later; absent when that is not known of all"`
 }
 
 // basisOf tells what the kills in s are from. problem is of the threat server.
 func (s seen) basisOf(systems []int64, problem error) []basisOut {
 	t := basisOut{Provider: intel.ThreatServer, State: "ok", Covers: "ships lost in the last hour, 24 hours and 7 days", Asked: len(systems)}
 	var until *time.Time
+	unsure := false // until when one of them is covered
 	for _, id := range systems {
 		x, ok := s.threats[id]
 		if !ok || !x.Known {
@@ -80,9 +81,14 @@ func (s seen) basisOf(systems []int64, problem error) []basisOut {
 		if !x.Complete || !x.Live {
 			t.State = "gaps"
 		}
-		if x.CaughtUpAt != nil && (until == nil || x.CaughtUpAt.Before(*until)) {
+		if x.CaughtUpAt == nil {
+			unsure = true
+		} else if until == nil || x.CaughtUpAt.Before(*until) {
 			until = x.CaughtUpAt
 		}
+	}
+	if unsure {
+		until = nil
 	}
 	t.Until = timeText(until)
 	switch {

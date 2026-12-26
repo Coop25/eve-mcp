@@ -203,6 +203,11 @@ func TestIntelligence_Provider(t *testing.T) {
 			y.Complete = false
 			f.threats[bravo] = y
 		}, "gaps", "ok", rfc3339(until)},
+		"one without a time": {func(f *fakeIntel) {
+			y := f.threats[bravo]
+			y.Live, y.CaughtUpAt = false, nil
+			f.threats[bravo] = y
+		}, "gaps", "ok", nil},
 		"one missing":        {func(f *fakeIntel) { delete(f.threats, delta) }, "gaps", "ok", rfc3339(until)},
 		"down":               {func(f *fakeIntel) { f.threats, f.err = nil, errors.New("status 503") }, "failing", "ok", nil},
 		"off":                {func(f *fakeIntel) { f.threats = nil }, "not_configured", "ok", nil},
