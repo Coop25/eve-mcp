@@ -81,6 +81,34 @@ func putSetting(ctx context.Context, st *store.User, key string, v any) error {
 	return st.SetSetting(ctx, key, string(text))
 }
 
+// editSetting changes a setting from what it is now, so that two changes at the
+// same time both count. edit may run more than once.
+func editSetting[T any](ctx context.Context, st *store.User, key string, edit func(*T) error) (v T, err error) {
+	for range 10 {
+		was, ok, err := st.GetSetting(ctx, key)
+		if err != nil {
+			return v, err
+		}
+		v = *new(T)
+		if ok {
+			if err := json.Unmarshal([]byte(was), &v); err != nil {
+				return v, err
+			}
+		}
+		if err := edit(&v); err != nil {
+			return v, err
+		}
+		text, err := json.Marshal(v)
+		if err != nil {
+			return v, err
+		}
+		if done, err := st.SwapSetting(ctx, key, was, string(text)); done || err != nil {
+			return v, err
+		}
+	}
+	return v, userError("these settings are being changed by something else right now; try again")
+}
+
 func (d *deps) alertTools() []tool {
 	return []tool{
 		newTool("get_alerts", "Get my alert settings and what I was alerted about lately: skill queues, jobs, planets, contracts, orders, losses, wallet, danger in my home system and prices.",
@@ -190,10 +218,13 @@ func (d *deps) watches(ctx context.Context, text string) (out []watch, err error
 }
 
 func (d *deps) setAlerts(ctx context.Context, in setAlertsIn) (alertsOut, error) {
-	p, err := setting[alertPrefs](ctx, d.st, alertsSetting)
-	if err != nil {
+	if _, err := editSetting(ctx, d.st, alertsSetting, func(p *alertPrefs) error { return d.change(ctx, p, in) }); err != nil {
 		return alertsOut{}, err
 	}
+	return d.getAlerts(ctx, noIn{})
+}
+
+func (d *deps) change(ctx context.Context, p *alertPrefs, in setAlertsIn) (err error) {
 	if in.Enabled != nil {
 		p.Enabled = *in.Enabled
 	}
@@ -204,52 +235,49 @@ func (d *deps) setAlerts(ctx context.Context, in setAlertsIn) (alertsOut, error)
 				continue
 			}
 			if !slices.Contains(alertKinds, k) {
-				return alertsOut{}, userErrorf("kinds must be of: %s, or all", strings.Join(alertKinds, ", "))
+				return userErrorf("kinds must be of: %s, or all", strings.Join(alertKinds, ", "))
 			}
 			p.Kinds = append(p.Kinds, k)
 		}
 	}
 	if in.Every != nil {
 		if p.Every = *in.Every; p.Every < 15 || p.Every > 1440 {
-			return alertsOut{}, userError("every_minutes must be from 15 to 1440")
+			return userError("every_minutes must be from 15 to 1440")
 		}
 	}
 	if in.Cooldown != nil {
 		if p.Cooldown = *in.Cooldown; p.Cooldown < 1 || p.Cooldown > 168 {
-			return alertsOut{}, userError("cooldown_hours must be from 1 to 168")
+			return userError("cooldown_hours must be from 1 to 168")
 		}
 	}
 	if in.Quiet != nil {
 		if p.QuietFrom, p.QuietTo = "", ""; strings.TrimSpace(*in.Quiet) != "" {
 			m := quietHours.FindStringSubmatch(strings.TrimSpace(*in.Quiet))
 			if m == nil {
-				return alertsOut{}, userError("quiet_hours must be like 22:00-07:00, in EVE time")
+				return userError("quiet_hours must be like 22:00-07:00, in EVE time")
 			}
 			p.QuietFrom, p.QuietTo = m[1]+":"+m[2], m[3]+":"+m[4]
 		}
 	}
 	if in.WalletMin != nil {
 		if p.WalletMin = *in.WalletMin; !(p.WalletMin >= 0) {
-			return alertsOut{}, userError("wallet_below must not be negative")
+			return userError("wallet_below must not be negative")
 		}
 	}
 	if in.Prices != nil {
 		if _, err := d.watches(ctx, *in.Prices); err != nil {
-			return alertsOut{}, err
+			return err
 		}
 		p.Prices = security.Sanitize(strings.ReplaceAll(strings.TrimSpace(*in.Prices), "\n", "; "))
 	}
 	if in.Webhook != nil {
 		if p.Webhook = ""; strings.TrimSpace(*in.Webhook) != "" {
 			if p.Webhook, err = checkedWebhook(*in.Webhook); err != nil {
-				return alertsOut{}, err
+				return err
 			}
 		}
 	}
-	if err := putSetting(ctx, d.st, alertsSetting, p); err != nil {
-		return alertsOut{}, err
-	}
-	return d.getAlerts(ctx, noIn{})
+	return nil
 }
 
 func (p alertPrefs) wants(kind string) bool {

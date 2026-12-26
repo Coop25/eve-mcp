@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -113,6 +114,29 @@ func TestAlerts_Check(t *testing.T) {
 	}
 	if l := list(c.ok("get_alerts", nil)["recent"]); len(l) < 3 || l[0]["sent_to_discord"] != true || l[0]["at"] != "2026-12-22T21:00:00Z" {
 		t.Errorf("%v", l)
+	}
+}
+
+// Two changes at once both count: none brings back what the other removed.
+func TestSettings_AtTheSameTime(t *testing.T) {
+	c := characterSetup(t)
+	c.ok("set_alerts", map[string]any{"enabled": true, "discord_webhook": hookURL})
+	var all sync.WaitGroup
+	for _, in := range []setAlertsIn{{Webhook: new("")}, {Cooldown: new(5)}, {Every: new(20)}, {WalletMin: new(1e6)}} {
+		all.Go(func() {
+			if _, err := (&deps{st: c.st, ref: c.ref, now: func() time.Time { return t0 }}).setAlerts(ctx, in); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	all.Wait()
+	p, err := setting[alertPrefs](ctx, c.st, alertsSetting)
+	if must(t, err); p.Webhook != "" || p.Cooldown != 5 || p.Every != 20 || p.WalletMin != 1e6 || !p.Enabled {
+		t.Errorf("%+v", p)
+	}
+	// What was read before another change is not written.
+	if ok, err := c.st.SwapSetting(ctx, alertsSetting, "old", "new"); ok || err != nil {
+		t.Error(ok, err)
 	}
 }
 

@@ -80,12 +80,16 @@ func (d *deps) getGoals(ctx context.Context, _ noIn) (goalsOut, error) {
 }
 
 func (d *deps) setGoals(ctx context.Context, in setGoalsIn) (goalsOut, error) {
-	var g goals
-	var err error
-	if !in.Reset {
-		if g, err = d.goals(ctx); err != nil {
-			return goalsOut{}, err
-		}
+	g, err := editSetting(ctx, d.st, goalsSetting, func(g *goals) error { return d.changeGoals(ctx, g, in) })
+	if err != nil {
+		return goalsOut{}, err
+	}
+	return goalsOut{g, goalsNote}, nil
+}
+
+func (d *deps) changeGoals(ctx context.Context, g *goals, in setGoalsIn) error {
+	if in.Reset {
+		*g = goals{}
 	}
 	for _, n := range []struct {
 		name string
@@ -98,7 +102,7 @@ func (d *deps) setGoals(ctx context.Context, in setGoalsIn) (goalsOut, error) {
 			continue
 		}
 		if *n.in < 0 || *n.in > n.most {
-			return goalsOut{}, userErrorf("%s must be from 0 to %d", n.name, n.most)
+			return userErrorf("%s must be from 0 to %d", n.name, n.most)
 		}
 		*n.to = *n.in
 	}
@@ -112,7 +116,7 @@ func (d *deps) setGoals(ctx context.Context, in setGoalsIn) (goalsOut, error) {
 			continue
 		}
 		if !(*n.in >= 0 && *n.in <= n.most) {
-			return goalsOut{}, userErrorf("%s must be from 0 to %g", n.name, n.most)
+			return userErrorf("%s must be from 0 to %g", n.name, n.most)
 		}
 		*n.to = *n.in
 	}
@@ -122,24 +126,17 @@ func (d *deps) setGoals(ctx context.Context, in setGoalsIn) (goalsOut, error) {
 	if in.Tolerance != nil {
 		g.Tolerance = strings.ToLower(strings.TrimSpace(*in.Tolerance))
 		if _, ok := perRisk[g.Tolerance]; !ok && g.Tolerance != "" {
-			return goalsOut{}, userError("risk_tolerance must be low, medium or high")
+			return userError("risk_tolerance must be low, medium or high")
 		}
 	}
 	if in.Home != nil {
 		if g.Home = strings.TrimSpace(*in.Home); g.Home != "" {
 			p, err := d.systemPlace(ctx, g.Home)
 			if err != nil {
-				return goalsOut{}, err
+				return err
 			}
 			g.Home = p.sysName
 		}
 	}
-	text, err := json.Marshal(g)
-	if err != nil {
-		return goalsOut{}, err
-	}
-	if err := d.st.SetSetting(ctx, goalsSetting, string(text)); err != nil {
-		return goalsOut{}, err
-	}
-	return goalsOut{g, goalsNote}, nil
+	return nil
 }
