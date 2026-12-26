@@ -94,7 +94,7 @@ type kindOut struct {
 // providerOut is how an outside source did.
 type providerOut struct {
 	Provider string `json:"provider" jsonschema:"eve_market: orders, histories and prices from EVE; the others as in check_data_sources"`
-	State    string `json:"state" jsonschema:"ok, gaps, failing, not_configured or not_asked_yet"`
+	State    string `json:"state" jsonschema:"ok, gaps, failing, not_configured, not_asked_yet, or unknown when what asks it failed"`
 	LastOK   string `json:"last_answer,omitempty"`
 	Until    string `json:"data_until,omitempty"`
 	Problem  string `json:"problem,omitempty"`
@@ -249,7 +249,7 @@ func (d *deps) findOpportunities(ctx context.Context, in opportunitiesIn) (oppor
 		}
 		out.Results = append(out.Results, p.found...)
 	}
-	out.Providers = d.providers(out.Kinds)
+	out.Providers = d.providers(out.Kinds, parts)
 	for i := range out.Results {
 		o := &out.Results[i]
 		o.PerDay, o.Profit, o.Capital, o.Stock = isk(o.PerDay), isk(o.Profit), isk(o.Capital), isk(o.Stock)
@@ -294,6 +294,7 @@ type part struct {
 	notes    []string
 	asOf     string
 	noAnswer int    // items a source did not answer for
+	asked    bool   // the market was
 	state    string // when nothing was found, if it is not that nothing earns
 	why      string // nothing was found
 }
@@ -327,11 +328,20 @@ func (d *deps) became(kind string, p part, err error) kindOut {
 
 // providers tells how the outside sources did. That of the market is what this
 // call saw of it.
-func (d *deps) providers(kinds []kindOut) []providerOut {
-	m := providerOut{Provider: "eve_market", State: kindOK}
+func (d *deps) providers(kinds []kindOut, parts []part) []providerOut {
+	m := providerOut{Provider: "eve_market", State: "not_asked_yet"}
 	answered := false
-	for _, k := range kinds {
-		answered = answered || k.State == kindOK || k.State == kindPartly || k.State == kindNothing
+	for i, k := range kinds {
+		switch {
+		case k.State == kindFailed: // whether it got to asking is not known
+			if m.State == "not_asked_yet" {
+				m.State = "unknown"
+			}
+		case parts[i].asked && k.State != kindMissing && k.State != kindLate:
+			if answered = true; m.State != "gaps" {
+				m.State = kindOK
+			}
+		}
 		if k.State == kindMissing || k.State == kindPartly || k.State == kindLate {
 			m.State, m.Problem = "gaps", "EVE did not answer for everything in time"
 		}
@@ -394,6 +404,7 @@ func (d *deps) makingOnes(ctx context.Context, in opportunitiesIn, kind string, 
 	var stockNote string
 	var stockErr error
 	var r findOut
+	p.asked = true
 	fctx, cancel := mostOfTime(ctx)
 	defer cancel()
 	sideBySide(func() { owned, stockNote, stockErr = d.inStock(ctx, in.Characters) }, func() { r, err = d.findManufacturing(fctx, ask) })
@@ -598,6 +609,7 @@ func (d *deps) tradingOnes(ctx context.Context, in opportunitiesIn, budget float
 	// The way has to be looked at too.
 	actx, cancel := mostOfTime(ctx)
 	defer cancel()
+	p.asked = true
 	r, err := d.findArbitrage(actx, arbitrageIn{From: in.From, To: in.To, Characters: in.Characters, Cargo: in.Cargo, Budget: budget, HaulPerM3: in.HaulPerM3, MinMargin: 5, Limit: 50})
 	if err != nil {
 		return p, err
@@ -727,6 +739,7 @@ func (d *deps) miningOnes(ctx context.Context, in opportunitiesIn, hours float64
 			} else if !ok {
 				continue
 			}
+			p.asked = true
 			r, err := d.planMiningFleet(ctx, miningFleetIn{Fit: text, Characters: in.Characters, Ore: ore, Hours: hours})
 			if err != nil {
 				return p, err
@@ -873,6 +886,7 @@ func (d *deps) fitFor(ctx context.Context, fit, ore string) (text string, ok boo
 
 // sellingOnes is what lies about and could be sold, at once or with orders.
 func (d *deps) sellingOnes(ctx context.Context, in opportunitiesIn, at marketPlace) (p part, err error) {
+	p.asked = true
 	r, err := d.reviewAssets(ctx, reviewAssetsIn{Characters: in.Characters, SellIn: in.SellIn, Limit: 50, onlySell: true})
 	if err != nil {
 		return p, err

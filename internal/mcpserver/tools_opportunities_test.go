@@ -478,3 +478,21 @@ func TestOpportunities_ManyFits(t *testing.T) {
 		}
 	}
 }
+
+func TestOpportunities_MarketNotAsked(t *testing.T) {
+	c := wealthy(t)
+	c.doc(1, "wallet", 0)
+	state := func(kinds string) string {
+		return c.scan(callTimeout, opportunitiesIn{Activities: kinds, To: "Dodixie"}).Providers[0].State
+	}
+	if s := state("trading,mining"); s != "not_asked_yet" {
+		t.Error(s)
+	}
+	if s := state("trading,manufacturing"); s != kindOK {
+		t.Error(s)
+	}
+	c.m.breaks = func(string, int64) bool { return true }
+	if s := state("manufacturing"); s != "unknown" {
+		t.Error(s)
+	}
+}
