@@ -190,6 +190,29 @@ func TestAlerts_LossAmongKills(t *testing.T) {
 	}
 }
 
+// None counts as told that was not in a message.
+func TestAlerts_ManyMessages(t *testing.T) {
+	c := characterSetup(t)
+	const losses = 100
+	for i := range losses {
+		c.kill(1, int64(1000+i), t0.Add(-time.Duration(i+1)*time.Minute), 1, rifter, "")
+	}
+	c.ok("set_alerts", map[string]any{"enabled": true, "discord_webhook": hookURL, "kinds": "losses"})
+	d := &deps{st: c.st, ref: c.ref, esi: c.f, market: c.m, intel: c.i, now: func() time.Time { return t0 }}
+	lines, n := 0, 0
+	must(t, d.checkAlerts(ctx, func(_ context.Context, _, text string) error {
+		if n++; n > 1 {
+			return errors.New("down")
+		}
+		lines = strings.Count(text, "\n- ")
+		return nil
+	}))
+	s, err := setting[alertState](ctx, c.st, alertedSetting)
+	if must(t, err); lines < 12 || lines >= losses || len(s.Told) != lines || s.Failed == "" {
+		t.Errorf("%d of %d lines, told %d, %q", lines, losses, len(s.Told), s.Failed)
+	}
+}
+
 func TestAlerts_QuietPastMidnight(t *testing.T) {
 	p := alertPrefs{QuietFrom: "22:00", QuietTo: "07:00"}
 	for at, want := range map[string]bool{"21:59": false, "22:00": true, "00:30": true, "06:59": true, "07:00": false} {

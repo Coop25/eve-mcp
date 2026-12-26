@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Coop25/eve-mcp/internal/accounts"
 	"github.com/Coop25/eve-mcp/internal/config"
@@ -22,15 +23,16 @@ import (
 )
 
 const (
-	alertsSetting   = "alerts"
-	alertedSetting  = "alerts_state"
-	alertPoll       = 5 * time.Minute
-	alertBudget     = time.Minute // for one user's check
-	alertEvery      = 60          // minutes, unless the user chose
-	alertCooldown   = 12          // hours, unless the user chose
-	alertsKept      = 50
-	alertsInMessage = 12
-	mostWatches     = 20
+	alertsSetting  = "alerts"
+	alertedSetting = "alerts_state"
+	alertPoll      = 5 * time.Minute
+	alertBudget    = time.Minute // for one user's check
+	alertEvery     = 60          // minutes, unless the user chose
+	alertCooldown  = 12          // hours, unless the user chose
+	alertsKept     = 50
+	alertMessages  = 5    // in one check; the rest waits for the next
+	messageRunes   = 1900 // Discord takes 2000
+	mostWatches    = 20
 )
 
 // alertKinds are what a user can be told about.
@@ -417,18 +419,21 @@ func (d *deps) checkAlerts(ctx context.Context, send func(ctx context.Context, w
 		}
 		s.Failed = ""
 		if p.Webhook != "" {
-			lines := []string{"**EVE alerts**"}
-			for _, a := range fresh[:min(len(fresh), alertsInMessage)] {
-				lines = append(lines, "- "+a.Text)
+			// Only what was delivered counts as told. The rest is tried again at
+			// the next check.
+			sent := 0
+			for range alertMessages {
+				if sent == len(fresh) {
+					break
+				}
+				text, n := message(fresh[sent:])
+				if err := send(ctx, p.Webhook, text); err != nil {
+					s.Failed = rfc3339(now) + ": " + err.Error()
+					break
+				}
+				sent += n
 			}
-			if n := len(fresh) - alertsInMessage; n > 0 {
-				lines = append(lines, fmt.Sprintf("- and %d more; ask for get_alerts", n))
-			}
-			if err := send(ctx, p.Webhook, strings.Join(lines, "\n")); err != nil {
-				// Tried again at the next check: nothing of it counts as told.
-				s.Failed = rfc3339(now) + ": " + err.Error()
-				return putSetting(ctx, d.st, alertedSetting, s)
-			}
+			fresh = fresh[:sent]
 			for i := range fresh {
 				fresh[i].Sent = true
 			}
@@ -440,6 +445,19 @@ func (d *deps) checkAlerts(ctx context.Context, send func(ctx context.Context, w
 		s.Recent = s.Recent[:min(len(s.Recent), alertsKept)]
 	}
 	return putSetting(ctx, d.st, alertedSetting, s)
+}
+
+// message is as many of these alerts as fit into one, and how many they are.
+func message(list []alertOut) (text string, n int) {
+	text = "**EVE alerts**"
+	for _, a := range list {
+		line := "\n- " + a.Text
+		if n > 0 && utf8.RuneCountInString(text+line) > messageRunes {
+			break
+		}
+		text, n = text+line, n+1
+	}
+	return text, n
 }
 
 // Watcher checks for alerts of the users who turned them on.
@@ -492,8 +510,8 @@ func (w *Watcher) check(ctx context.Context) {
 // send posts to a user's own webhook. Its errors never have the address in
 // them, which is a credential.
 func (w *Watcher) send(ctx context.Context, webhook, text string) error {
-	if r := []rune(text); len(r) > 1900 { // Discord takes 2000
-		text = string(r[:1900]) + "…"
+	if r := []rune(text); len(r) > messageRunes {
+		text = string(r[:messageRunes]) + "…"
 	}
 	body, err := json.Marshal(map[string]any{"content": text, "allowed_mentions": map[string]any{"parse": []string{}}})
 	if err != nil {
