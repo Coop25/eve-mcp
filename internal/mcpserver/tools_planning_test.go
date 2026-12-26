@@ -243,6 +243,10 @@ func TestReviewAssets(t *testing.T) {
 	if out["liquid_isk"] != 1e6 || out["liquid_percent"] == nil {
 		t.Errorf("%v", out)
 	}
+	all := out["omitted"].(float64)
+	if out := c.ok("review_assets", map[string]any{"keep": "e", "limit": 1}); len(list(out["scattered"])) != 1 || list(out["scattered"])[0]["system"] != "Dodixie" || out["omitted"] != all+1 {
+		t.Errorf("%v", out)
+	}
 }
 
 // One who pays less tax and another who pays less for orders are not one seller.

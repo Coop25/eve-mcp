@@ -370,7 +370,10 @@ func (d *deps) clearing(ctx context.Context, places map[int64]*clearRow, limit i
 	if err != nil {
 		return err
 	}
-	for at := base; len(left) > 0; {
+	for at := base; len(left) > 0 && len(out.Scattered) < limit; { // each looks over the whole map
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		jumps := jumpsFrom(gates, at, 200, nil)
 		next, far := int64(0), math.MaxInt
 		for _, id := range ids {
@@ -398,9 +401,7 @@ func (d *deps) clearing(ctx context.Context, places map[int64]*clearRow, limit i
 		}
 		out.Scattered = append(out.Scattered, *r)
 	}
-	var cut int
-	out.Scattered, cut = capped(out.Scattered, limit)
-	out.Omitted += cut
+	out.Omitted += len(left)
 	return nil
 }
 
