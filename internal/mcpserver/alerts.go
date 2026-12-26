@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -403,48 +404,74 @@ func (d *deps) checkAlerts(ctx context.Context, send func(ctx context.Context, w
 		return err
 	}
 	cooldown := time.Duration(within(p.Cooldown, alertCooldown, 168)) * time.Hour
-	told := map[string]time.Time{}
-	for k, at := range s.Told {
+	last, told := s.Told, map[string]time.Time{}
+	for _, a := range found { // when it was told before decides who goes first
+		if at, ok := last[a.key]; ok {
+			told[a.key] = at
+		}
+	}
+	for k, at := range last {
 		if now.Sub(at) < cooldown {
 			told[k] = at
 		}
 	}
-	fresh := slices.DeleteFunc(found, func(a alertOut) bool { _, ok := told[a.key]; return ok })
+	fresh := slices.DeleteFunc(found, func(a alertOut) bool { at, ok := last[a.key]; return ok && now.Sub(at) < cooldown })
+	// What was never told goes first, then what was told the longest ago, so that
+	// nothing waits forever behind the same others.
+	slices.SortStableFunc(fresh, func(a, b alertOut) int { return last[a.key].Compare(last[b.key]) })
+	before := s.Checked
 	s.Checked, s.Told = now, told
-	if len(fresh) > 0 {
-		// Looking took a while. What the user changed meanwhile counts: a webhook
-		// they removed gets nothing more. The next check goes by the new choice.
-		if is, err := setting[alertPrefs](ctx, d.st, alertsSetting); err != nil || !is.Enabled || is.Webhook != p.Webhook {
+	// What was sent is written down even when the time for this check is over.
+	keep := func() error {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		return putSetting(ctx, d.st, alertedSetting, s)
+	}
+	tell := func(list []alertOut, sent bool) error {
+		for i := range list {
+			list[i].Sent, told[list[i].key] = sent, now
+		}
+		s.Recent = slices.Concat(list, s.Recent)
+		s.Recent = s.Recent[:min(len(s.Recent), alertsKept)]
+		return keep()
+	}
+	if len(fresh) == 0 {
+		return keep()
+	}
+	s.Failed = ""
+	for n := range alertMessages {
+		if len(fresh) == 0 {
+			break
+		}
+		// Looking and sending take a while. What the user changed meanwhile counts
+		// before every message; the next check goes by the new choice.
+		is, err := setting[alertPrefs](ctx, d.st, alertsSetting)
+		if err != nil {
 			return err
 		}
-		s.Failed = ""
-		if p.Webhook != "" {
+		if !reflect.DeepEqual(is, p) || is.quiet(d.now()) {
+			if n == 0 {
+				return nil
+			}
+			s.Checked = before
+			return keep()
+		}
+		if p.Webhook == "" {
+			return tell(fresh, false)
+		}
+		text, most := message(fresh)
+		if err := send(ctx, p.Webhook, text); err != nil {
 			// Only what was delivered counts as told. The rest is tried again at
 			// the next check.
-			sent := 0
-			for range alertMessages {
-				if sent == len(fresh) {
-					break
-				}
-				text, n := message(fresh[sent:])
-				if err := send(ctx, p.Webhook, text); err != nil {
-					s.Failed = rfc3339(now) + ": " + err.Error()
-					break
-				}
-				sent += n
-			}
-			fresh = fresh[:sent]
-			for i := range fresh {
-				fresh[i].Sent = true
-			}
+			s.Failed = rfc3339(now) + ": " + err.Error()
+			return keep()
 		}
-		for _, a := range fresh {
-			told[a.key] = now
+		if err := tell(fresh[:most], true); err != nil {
+			return err
 		}
-		s.Recent = append(fresh, s.Recent...)
-		s.Recent = s.Recent[:min(len(s.Recent), alertsKept)]
+		fresh = fresh[most:]
 	}
-	return putSetting(ctx, d.st, alertedSetting, s)
+	return nil
 }
 
 // message is as many of these alerts as fit into one, and how many they are.

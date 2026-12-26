@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"strings"
 	"sync"
@@ -210,6 +211,69 @@ func TestAlerts_ManyMessages(t *testing.T) {
 	s, err := setting[alertState](ctx, c.st, alertedSetting)
 	if must(t, err); lines < 12 || lines >= losses || len(s.Told) != lines || s.Failed == "" {
 		t.Errorf("%d of %d lines, told %d, %q", lines, losses, len(s.Told), s.Failed)
+	}
+}
+
+// manyLosses are more alerts than fit into one message.
+func manyLosses(t *testing.T) (*caller, *deps, *time.Time) {
+	c, now := characterSetup(t), t0
+	for i := range 100 {
+		c.kill(1, int64(1000+i), t0.Add(-time.Duration(i+1)*time.Minute), 1, rifter, "")
+	}
+	c.ok("set_alerts", map[string]any{"enabled": true, "discord_webhook": hookURL, "kinds": "losses", "cooldown_hours": 1})
+	return c, &deps{st: c.st, ref: c.ref, esi: c.f, market: c.m, intel: c.i, now: func() time.Time { return now }}, &now
+}
+
+// A change counts before each message, not only before the first.
+func TestAlerts_ChangedBetweenMessages(t *testing.T) {
+	for name, change := range map[string]map[string]any{"webhook removed": {"discord_webhook": ""}, "other kinds": {"kinds": "prices"}, "quiet now": {"quiet_hours": "00:00-23:59"}, "off": {"enabled": false}} {
+		c, d, _ := manyLosses(t)
+		n := 0
+		must(t, d.checkAlerts(ctx, func(context.Context, string, string) error { n++; c.ok("set_alerts", change); return nil }))
+		s, err := setting[alertState](ctx, c.st, alertedSetting)
+		if must(t, err); n != 1 || len(s.Told) == 0 || len(s.Told) == 100 || !s.Checked.IsZero() {
+			t.Errorf("%s: %d messages, told %d, checked %v", name, n, len(s.Told), s.Checked)
+		}
+	}
+	// Nor is anything sent that was looked for before the quiet hours.
+	c, d, now := manyLosses(t)
+	c.ok("set_alerts", map[string]any{"quiet_hours": t0.Add(time.Hour).Format("15:04") + "-" + t0.Add(2*time.Hour).Format("15:04"), "kinds": "losses, prices", "prices": "Rifter < 500000"})
+	d.market = slowMarket{c.m, func() { *now = t0.Add(time.Hour) }}
+	must(t, d.checkAlerts(ctx, func(context.Context, string, string) error { t.Error("sent in the quiet hours"); return nil }))
+}
+
+// What was delivered stays told when the time runs out during the next message,
+// and what was not comes first at the next check.
+func TestAlerts_TimeRunsOut(t *testing.T) {
+	c, d, now := manyLosses(t)
+	short, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var texts []string
+	must(t, d.checkAlerts(short, func(_ context.Context, _, text string) error {
+		if len(texts) == 1 {
+			cancel()
+			return errors.New("no answer from Discord")
+		}
+		texts = append(texts, text)
+		return nil
+	}))
+	s, err := setting[alertState](ctx, c.st, alertedSetting)
+	first := maps.Clone(s.Told)
+	if must(t, err); len(first) != strings.Count(texts[0], "\n- ") || len(s.Recent) != alertsKept {
+		t.Fatalf("told %d of %q", len(first), texts)
+	}
+	// An hour later all may be told again, but one message only gets through.
+	*now, texts = t0.Add(time.Hour), nil
+	must(t, d.checkAlerts(ctx, func(_ context.Context, _, text string) error {
+		if len(texts) == 1 {
+			return errors.New("down")
+		}
+		texts = append(texts, text)
+		return nil
+	}))
+	s, err = setting[alertState](ctx, c.st, alertedSetting)
+	if must(t, err); len(s.Told) != 100 {
+		t.Errorf("%d of 100 were ever told", len(s.Told))
 	}
 }
 
