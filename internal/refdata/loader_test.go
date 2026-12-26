@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/ulikunitz/xz"
@@ -18,21 +19,27 @@ import (
 var files = map[string]string{
 	"meta.json":   `{"build_time":"2026-12-20T00:00:00Z","sde":{"version":3142455}}`,
 	"groups.json": `{"832":{"group_id":832,"category_id":6,"name":{"en":"Logistics","de":"L"}},"257":{"group_id":257,"category_id":16,"name":{"en":"Spaceship Command"}}}`,
-	"types.json": `{"11987":{"type_id":11987,"name":{"en":"Guardian"},"group_id":832,"category_id":6,"published":true,"required_skills":{"3335":5,"12096":1},"mass":1.5,"volume":115000,"packaged_volume":10000,"capacity":465},
+	"types.json": `{"11987":{"type_id":11987,"name":{"en":"Guardian"},"group_id":832,"category_id":6,"published":true,"required_skills":{"3335":5,"12096":1},"mass":1.5,"market_group_id":438,"volume":115000,"packaged_volume":10000,"capacity":465},
 		"3335":{"type_id":3335,"name":{"en":"Amarr Cruiser"},"group_id":257,"category_id":16,"published":true,"dogma_attributes":{"180":{"attribute_id":180,"value":167},"1982":{"attribute_id":1982,"value":-1}}},
 		"26914":{"type_id":26914,"name":{"en":"Repairer"},"group_id":325,"category_id":7,"dogma_attributes":{"178":{"attribute_id":178,"value":9}},"dogma_effects":{"16":{"effect_id":16,"is_default":false},"12":{"effect_id":12,"is_default":false}}},
 		"9899":{"type_id":9899,"name":{"en":"Ocular Filter"},"group_id":300,"category_id":20,"dogma_attributes":{"175":{"attribute_id":175,"value":0},"178":{"attribute_id":178,"value":3.0}}},
 		"3339":{"type_id":3339,"name":{"en":"Hardwiring"},"group_id":300,"category_id":20},
 		"9":{"type_id":9,"name":{"de":"Namenlos"},"group_id":257,"category_id":16}}`,
 	"skills.json":  `{"3335":{"type_id":3335,"primary_dogma_attribute_id":167,"secondary_dogma_attribute_id":168,"training_time_multiplier":5}}`,
-	"regions.json": `{"1":{}}`,
+	"stars.json":   `{"1":{}}`,
+	"regions.json": `{"10000002":{"region_id":10000002,"name":{"en":"The Forge"}}}`,
 	"blueprints.json": `{"11988":{"blueprint_type_id":11988,"max_production_limit":10,"activities":{"copying":{"time":4800},
 		"manufacturing":{"time":120000,"materials":{"11399":{"type_id":11399,"quantity":150}},"products":{"11987":{"type_id":11987,"quantity":1}},"required_skills":{"3380":5}}}},
 		"683":{"blueprint_type_id":683,"max_production_limit":15,"activities":{"invention":{"time":5,"materials":{"20416":{"type_id":20416,"quantity":2}},"products":{"11988":{"type_id":11988,"quantity":1,"probability":0.3}}}}}}`,
-	"schematics.json":    `{"65":{"schematic_id":65,"cycle_time":3600,"name":{"en":"Superconductors"},"materials":{"2389":{"type_id":2389,"quantity":40}},"products":{"9838":{"type_id":9838,"quantity":5}}}}`,
-	"solar_systems.json": `{"30000142":{"solar_system_id":30000142,"name":{"en":"Jita"},"security_status":0.945913}}`,
-	"planets.json":       `{"40009082":{"planet_id":40009082,"solar_system_id":30000142,"celestial_index":4,"type_id":11}}`,
-	"moons.json":         `{"40009087":{"moon_id":40009087,"solar_system_id":30000142,"celestial_index":4,"orbit_id":40009082,"orbit_index":3,"type_id":14}}`,
+	"schematics.json":       `{"65":{"schematic_id":65,"cycle_time":3600,"name":{"en":"Superconductors"},"materials":{"2389":{"type_id":2389,"quantity":40}},"products":{"9838":{"type_id":9838,"quantity":5}}}}`,
+	"solar_systems.json":    `{"30000142":{"solar_system_id":30000142,"name":{"en":"Jita"},"security_status":0.945913,"region_id":10000002},"30002187":{"name":{"en":"Amarr"},"security_status":1,"region_id":10000043}}`,
+	"planets.json":          `{"40009082":{"planet_id":40009082,"solar_system_id":30000142,"celestial_index":4,"type_id":11},"40139403":{"solar_system_id":30002187,"celestial_index":8}}`,
+	"moons.json":            `{"40009087":{"moon_id":40009087,"solar_system_id":30000142,"celestial_index":4,"orbit_id":40009082,"orbit_index":3,"type_id":14}}`,
+	"npc_corporations.json": `{"1000035":{"name":{"en":"Caldari Navy"}},"1000166":{"name":{"en":"Emperor Family Academy"}}}`,
+	"stargates.json":        `{"50001248":{"solar_system_id":30000142,"destination":{"solar_system_id":30002187,"stargate_id":5}},"5":{"solar_system_id":30002187,"destination":{"solar_system_id":30000142,"stargate_id":50001248}}}`,
+	"npc_stations.json": `{"60003760":{"solar_system_id":30000142,"orbit_id":40009087,"owner_id":1000035,"operation_id":14,"use_operation_name":true},
+		"60008494":{"solar_system_id":30002187,"orbit_id":40139403,"owner_id":1000166,"operation_id":2,"use_operation_name":false}}`,
+	"station_operations.json": `{"14":{"operation_name":{"en":"Assembly Plant"},"services":[7,14]},"2":{"operation_name":{"en":"School"},"services":[15]}}`,
 }
 
 func archive(t *testing.T, files map[string]string) []byte {
@@ -123,6 +130,17 @@ func TestLoad_ParsesTypesSkillsGroups(t *testing.T) {
 	}
 	if y, ok, err := st.SystemByName(ctx, "jita"); err != nil || !ok || y.ID != 30000142 || y.Security != 0.945913 {
 		t.Errorf("system %v %v %v", y, ok, err)
+	}
+	if r, ok, err := st.RegionByName(ctx, "the forge"); err != nil || !ok || r.ID != 10000002 || g.MarketGroup != 438 {
+		t.Errorf("region %v %v %v, market group %d", r, ok, err, g.MarketGroup)
+	}
+	if s, err := st.StationsIn(ctx, []int64{30000142, 30002187}); err != nil || !slices.Equal(s, []store.RefStation{
+		{ID: 60008494, SystemID: 30002187, Name: "Amarr VIII (Oris) - Emperor Family Academy", Laboratory: true},
+		{ID: 60003760, SystemID: 30000142, Name: "Jita IV - Moon 3 - Caldari Navy Assembly Plant", Market: true, Factory: true}}) {
+		t.Errorf("stations %+v %v", s, err)
+	}
+	if g, err := st.Gates(ctx); err != nil || len(g) != 2 || !slices.Equal(g[30000142], []int64{30002187}) {
+		t.Errorf("gates %v %v", g, err)
 	}
 	if n, err := st.PlanetNames(ctx, []int64{40009082}); err != nil || n[40009082] != "Jita IV" {
 		t.Errorf("planets %v %v", n, err)

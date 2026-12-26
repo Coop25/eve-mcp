@@ -34,6 +34,7 @@ func TestMarket(t *testing.T) {
 	now := time.Now()
 	clock := func() time.Time { return now }
 	c := New(esi.NewClient(srv.URL, "ua", nil), clock)
+	c.pause = time.Millisecond
 	ctx := context.Background()
 
 	got, err := c.Jita(ctx, []int32{34, 35})

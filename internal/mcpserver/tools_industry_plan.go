@@ -48,7 +48,7 @@ type planJob struct {
 type planItem struct {
 	Item      string  `json:"item"`
 	Quantity  int64   `json:"quantity"`
-	UnitPrice float64 `json:"unit_price,omitempty" jsonschema:"absent when it is not on offer in Jita"`
+	UnitPrice float64 `json:"unit_price,omitempty" jsonschema:"on average, going through several orders where it takes them; absent when it is not on offer where materials are bought"`
 	Total     float64 `json:"total,omitempty"`
 	VolumeM3  float64 `json:"volume_m3"`
 	CanBuild  bool    `json:"can_be_built,omitempty" jsonschema:"a greater depth, or reactions, would make it instead"`
@@ -70,9 +70,10 @@ type planSums struct {
 	ToBuyM3      float64 `json:"to_buy_m3"`
 	FromStock    float64 `json:"from_stock" jsonschema:"what the stock used would cost to buy"`
 	JobCosts     float64 `json:"job_costs"`
+	Hauling      float64 `json:"hauling,omitempty" jsonschema:"of what is to buy and of the product; absent when no price for hauling was given"`
 	Cost         float64 `json:"cost" jsonschema:"all of the above"`
 	CostEach     float64 `json:"cost_each"`
-	ProductValue float64 `json:"product_value,omitempty" jsonschema:"in Jita, after fees; absent when it has no price there"`
+	ProductValue float64 `json:"product_value,omitempty" jsonschema:"where products are sold, after fees; absent when it has no price there"`
 	Profit       float64 `json:"profit,omitempty" jsonschema:"product_value less cost; absent when a price is missing"`
 }
 
@@ -91,6 +92,7 @@ type buildPlanOut struct {
 	ShortestTime  string       `json:"shortest_time" jsonschema:"with a free slot for every job"`
 	MissingSkills []planWorker `json:"missing_skills" jsonschema:"for all jobs of the plan; empty for who can run them all"`
 	Assumptions   []string     `json:"assumptions"`
+	tradePlaces
 	answered
 }
 
@@ -186,14 +188,15 @@ func (d *deps) buildPlan(ctx context.Context, in buildPlanIn) (buildPlanOut, err
 	averages := d.averages(ctx)
 	worth := func(id int32) float64 { return float64(plan.Buy[id]+plan.Stock[id]) * averages[id] }
 	slices.SortFunc(bought, func(a, b int32) int { return cmp.Or(cmp.Compare(worth(b), worth(a)), cmp.Compare(a, b)) })
-	ask := append([]int32{product}, slices.Compact(bought)...)
-	if n := len(ask) - market.MaxTypes; n > 0 {
+	ask := slices.Compact(bought)
+	if n := len(ask) - (market.MaxTypes - 1); n > 0 {
 		out.note("prices are only given for the %d most expensive materials", market.MaxTypes-1)
-		ask = ask[:market.MaxTypes]
+		ask = ask[:market.MaxTypes-1]
 	}
-	prices := d.quotes(ctx, ask, &out.answered)
+	prices := d.booksAt(ctx, c.from, ask, &out.answered)
+	sold := d.booksAt(ctx, c.to, []int32{product}, &out.answered)
 
-	out.Item, out.Assumptions = item(product), c.assumptions
+	out.Item, out.Assumptions, out.tradePlaces = item(product), c.assumptions, c.places()
 	var short, long, partial int
 	var total float64
 	for _, j := range plan.Jobs {
@@ -215,15 +218,18 @@ func (d *deps) buildPlan(ctx context.Context, in buildPlanIn) (buildPlanOut, err
 		total += j.Seconds
 	}
 	out.Quantity = out.Jobs[0].Quantity
-	unpriced := 0
+	unpriced, scarce := 0, 0
 	items := func(from map[int32]int64) (rows []planItem, sum, volume float64) {
 		for id, n := range from {
-			unit := c.unitCost(prices[id])
-			if unit == 0 {
+			total, less, ok := c.materialsCost(prices[id], n)
+			if !ok {
 				unpriced++
+			} else if less > 0 {
+				scarce++
 			}
+			unit := total / float64(n)
 			_, more := makeable[id]
-			r := planItem{Item: item(id), Quantity: n, UnitPrice: isk(unit), Total: isk(unit * float64(n)), VolumeM3: isk(types[id].PackagedVolume * float64(n)), CanBuild: more}
+			r := planItem{Item: item(id), Quantity: n, UnitPrice: isk(unit), Total: isk(total), VolumeM3: isk(packaged(types[id]) * float64(n)), CanBuild: more}
 			sum, volume = sum+r.Total, volume+r.VolumeM3
 			rows = append(rows, r)
 		}
@@ -234,9 +240,17 @@ func (d *deps) buildPlan(ctx context.Context, in buildPlanIn) (buildPlanOut, err
 	out.Shopping, s.ToBuy, s.ToBuyM3 = items(plan.Buy)
 	out.Stock, s.FromStock, _ = items(plan.Stock)
 	s.ToBuy, s.ToBuyM3, s.FromStock = isk(s.ToBuy), isk(s.ToBuyM3), isk(s.FromStock)
-	s.Cost = isk(s.ToBuy + s.FromStock + s.JobCosts)
+	s.Hauling = isk(c.hauled(c.from, s.ToBuyM3) + c.hauled(c.to, packaged(types[product])*float64(out.Quantity)))
+	s.Cost = isk(s.ToBuy + s.FromStock + s.JobCosts + s.Hauling)
 	s.CostEach = isk(s.Cost / float64(out.Quantity))
-	s.ProductValue = isk(c.afterFees(c.unitPrice(prices[product]) * float64(out.Quantity)))
+	revenue, unsold, _ := c.revenue(sold[product], out.Quantity)
+	s.ProductValue = isk(c.afterFees(revenue))
+	if unsold > 0 {
+		out.note("the buy orders in %s do not take %d of the products; those count as worth nothing", c.to.short(), unsold)
+	}
+	if scarce > 0 {
+		out.note("%d materials are not on offer in %s in that quantity; the rest counts at the highest price there", scarce, c.from.short())
+	}
 	if unpriced > 0 {
 		out.note("%d materials have no price, so the cost is too low", unpriced)
 	} else if s.ProductValue > 0 {

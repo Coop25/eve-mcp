@@ -1,6 +1,7 @@
 package mcpserver
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -81,6 +82,68 @@ type fakeMarket struct {
 
 	averagesErr, jitaErr error
 	jitaAsked            [][]int32
+
+	// orders are those of a region; without any, The Forge has what jita says.
+	orders     map[int64]map[int32][]market.Order
+	histories  map[int64]map[int32]market.History
+	facilities map[int64]market.Facility
+	loading    bool    // snapshots
+	regions    []int64 // asked about
+}
+
+func (f *fakeMarket) Orders(ctx context.Context, region int64, types []int32) (map[int32]market.Book, error) {
+	f.regions = append(f.regions, region)
+	out := map[int32]market.Book{}
+	if l, ok := f.orders[region]; ok {
+		for _, id := range types {
+			if o, ok := l[id]; ok {
+				out[id] = market.Book{Orders: o, Updated: t0.Add(-time.Minute), Expires: t0.Add(4 * time.Minute)}
+			}
+		}
+		return out, nil
+	}
+	if region != jitaHub().region {
+		return nil, context.DeadlineExceeded
+	}
+	quotes, err := f.Jita(ctx, types)
+	for id, q := range quotes {
+		var b market.Book
+		if q.Sell > 0 {
+			b.Orders = append(b.Orders, market.Order{Location: jitaStation, System: jitaID, Price: q.Sell, Remain: cmp.Or(q.SellVolume, 1e12), Min: 1})
+		}
+		if q.Buy > 0 {
+			b.Orders = append(b.Orders, market.Order{Buy: true, Location: jitaStation, System: jitaID, Price: q.Buy, Remain: cmp.Or(q.BuyVolume, 1e12), Min: 1})
+		}
+		out[id] = b
+	}
+	return out, err
+}
+
+func (f *fakeMarket) History(_ context.Context, region int64, types []int32) (map[int32]market.History, error) {
+	out := map[int32]market.History{}
+	for _, id := range types {
+		if h, ok := f.histories[region][id]; ok {
+			out[id] = h
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeMarket) Snapshot(_ context.Context, region int64) (*market.Snapshot, error) {
+	if f.loading {
+		return nil, market.ErrLoading
+	}
+	s := &market.Snapshot{Spots: map[int32][]market.Spot{}}
+	for id, l := range f.orders[region] {
+		for _, o := range l {
+			s.Spots[id] = append(s.Spots[id], market.Spot{Location: o.Location, System: o.System, Quote: market.Book{Orders: []market.Order{o}}.Quote()})
+		}
+	}
+	return s, nil
+}
+
+func (f *fakeMarket) Facilities(context.Context) (map[int64]market.Facility, error) {
+	return f.facilities, nil
 }
 
 func (f *fakeMarket) Adjusted(context.Context) (map[int32]float64, error) { return f.adjusted, nil }
@@ -465,7 +528,7 @@ func TestPublic_ToolSet(t *testing.T) {
 	var unset Exposure
 	all := append(d.tools(), extra("private", Private), extra("untagged", unset), extra("optional", Public).needs("test"))
 	want := slices.Concat([]string{"can_fly", "daily_brief", "get_skill_queue", "get_skills", "list_characters", "optional"},
-		moneyToolNames, industryToolNames, characterToolNames, socialToolNames, actionToolNames, corporationToolNames)
+		moneyToolNames, marketToolNames, industryToolNames, characterToolNames, socialToolNames, actionToolNames, corporationToolNames)
 	slices.Sort(want)
 	cs := connect(t, buildServer(all, append(slices.Clone(perms.Options), "test")))
 	if got := toolNames(t, cs); !slices.Equal(got, want) {

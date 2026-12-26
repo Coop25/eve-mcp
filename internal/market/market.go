@@ -1,15 +1,12 @@
-// Package market reads EVE's public market prices. It keeps them in memory
-// only, for everybody: which items somebody asked about is not kept.
+// Package market reads EVE's public markets. It keeps them in memory only, for
+// everybody: which items somebody asked about is not kept.
 package market
 
 import (
 	"context"
-	"fmt"
-	"net/http"
+	"errors"
 	"sync"
 	"time"
-
-	"golang.org/x/sync/errgroup"
 
 	"github.com/Coop25/eve-mcp/internal/esi"
 )
@@ -19,148 +16,153 @@ const (
 	jita44     = 60003760 // the station of nearly all trade there
 	plexRegion = 19000001 // not a place: PLEX has one market for all of EVE
 	// PLEX is its item ID.
-	PLEX       = 44992
-	askAtOnce  = 8
-	quoteLife  = 10 * time.Minute
-	averageAge = time.Hour
+	PLEX      = 44992
+	askAtOnce = 16
 	// MaxTypes is the most Jita looks up in one call; more are left out.
-	MaxTypes  = 100
-	maxCached = 20000
+	MaxTypes = 100
 )
 
-// Quote is the best price in Jita 4-4 on each side, 0 when nobody offers. For
-// PLEX it is that of its one market.
+// Quote is the best price in one place on each side, 0 when nobody offers.
 type Quote struct {
 	Buy, Sell             float64
-	BuyVolume, SellVolume int64 // on offer in the station, at any price
-}
-
-type cachedQuote struct {
-	Quote
-	until time.Time
+	BuyVolume, SellVolume int64 // on offer there, at any price
 }
 
 // Client is safe for concurrent use.
 type Client struct {
 	esi *esi.Client
 	now func() time.Time
+	// pause is how long to wait before asking again after a failure; each time
+	// four times as long.
+	pause time.Duration
 
-	avgMu    sync.Mutex // held during the request, so that only one asks
-	averages map[int32]float64
-	avgUntil time.Time
+	prices     hourly[prices]
+	indices    hourly[map[int64]CostIndex]
+	facilities hourly[map[int64]Facility]
 
-	adjusted hourly[map[int32]float64]
-	indices  hourly[map[int64]CostIndex]
+	books     cache[Book]
+	histories cache[History]
 
-	mu     sync.Mutex
-	quotes map[int32]cachedQuote
+	mu        sync.Mutex
+	snapshots map[int64]*Snapshot
+	loading   map[int64]*load
 }
 
 // New builds a Client.
 func New(c *esi.Client, now func() time.Time) *Client {
-	return &Client{esi: c, now: now, quotes: map[int32]cachedQuote{}}
+	return &Client{esi: c, now: now, pause: 250 * time.Millisecond, snapshots: map[int64]*Snapshot{}, loading: map[int64]*load{},
+		books: cache[Book]{most: maxOrders}, histories: cache[History]{most: maxDays}}
+}
+
+const attempts = 3
+
+// fetch gets something public. It tries again when EVE's server failed or the
+// connection did, but not when EVE refused or is limiting requests.
+func fetch[T any](ctx context.Context, c *Client, path string) (v T, m esi.Meta, err error) {
+	wait := c.pause
+	for try := 1; ; try++ {
+		var got T
+		if m, err = c.esi.Do(ctx, esi.Request{Path: path, Out: &got}); err == nil {
+			return got, m, nil
+		}
+		var se *esi.StatusError
+		var paused *esi.PausedError
+		if try == attempts || ctx.Err() != nil || errors.As(err, &paused) || errors.As(err, &se) && se.Status < 500 {
+			return v, m, err
+		}
+		select {
+		case <-ctx.Done():
+			return v, m, err
+		case <-time.After(wait):
+		}
+		wait *= 4
+	}
+}
+
+// key is one item in one region.
+type key struct {
+	region int64
+	id     int32
+}
+
+// cache keeps values until EVE says that they are too old, and forgets all when
+// they have become too many.
+type cache[V interface{ size() int }] struct {
+	most int
+
+	mu   sync.Mutex
+	m    map[key]cached[V]
+	used int
+}
+
+type cached[V any] struct {
+	v     V
+	until time.Time
+}
+
+func (c *cache[V]) get(k key, now time.Time) (v V, ok bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e, ok := c.m[k]
+	return e.v, ok && now.Before(e.until)
+}
+
+func (c *cache[V]) put(k key, v V, until time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if old, ok := c.m[k]; ok {
+		c.used -= old.v.size()
+	}
+	if c.m == nil || c.used+v.size() > c.most {
+		c.m, c.used = map[key]cached[V]{}, 0
+	}
+	c.m[k] = cached[V]{v, until}
+	c.used += v.size()
+}
+
+// prices are EVE's own estimates.
+type prices struct{ average, adjusted map[int32]float64 }
+
+func (c *Client) estimates(ctx context.Context) (prices, error) {
+	return c.prices.get(c.now(), func() (p prices, until time.Time, err error) {
+		list, m, err := fetch[[]struct {
+			TypeID   int32   `json:"type_id"`
+			Average  float64 `json:"average_price"`
+			Adjusted float64 `json:"adjusted_price"`
+		}](ctx, c, "/markets/prices")
+		if err != nil {
+			return p, until, err
+		}
+		p = prices{make(map[int32]float64, len(list)), make(map[int32]float64, len(list))}
+		for _, l := range list {
+			p.adjusted[l.TypeID] = l.Adjusted
+			if p.average[l.TypeID] = l.Average; l.Average == 0 {
+				p.average[l.TypeID] = l.Adjusted
+			}
+		}
+		return p, m.Expires, nil
+	})
 }
 
 // Averages is EVE's own estimate of every item's price, as the game shows it
 // for assets. Don't change the map. On failure an older one is returned if
 // there is one.
 func (c *Client) Averages(ctx context.Context) (map[int32]float64, error) {
-	c.avgMu.Lock()
-	defer c.avgMu.Unlock()
-	if c.averages != nil && c.now().Before(c.avgUntil) {
-		return c.averages, nil
-	}
-	var list []struct {
-		TypeID   int32   `json:"type_id"`
-		Average  float64 `json:"average_price"`
-		Adjusted float64 `json:"adjusted_price"`
-	}
-	if _, err := c.esi.Do(ctx, esi.Request{Path: "/markets/prices", Out: &list}); err != nil {
-		if c.averages != nil {
-			return c.averages, nil
-		}
-		return nil, err
-	}
-	m := make(map[int32]float64, len(list))
-	for _, p := range list {
-		if m[p.TypeID] = p.Average; p.Average == 0 {
-			m[p.TypeID] = p.Adjusted
-		}
-	}
-	c.averages, c.avgUntil = m, c.now().Add(averageAge)
-	return m, nil
+	p, err := c.estimates(ctx)
+	return p.average, err
 }
 
-// Jita is the best prices of up to MaxTypes items. Those that EVE did not
-// answer for are missing; the error is only for when that is all of them.
+// Jita is the best prices of up to MaxTypes items in Jita 4-4, and for PLEX
+// those of its one market. Those that EVE did not answer for are missing; the
+// error is only for when that is all of them.
 func (c *Client) Jita(ctx context.Context, types []int32) (map[int32]Quote, error) {
-	out := map[int32]Quote{}
-	var ask []int32
-	now := c.now()
-	c.mu.Lock()
-	for _, id := range types {
-		if q, ok := c.quotes[id]; ok && now.Before(q.until) {
-			out[id] = q.Quote
-		} else if len(ask) < MaxTypes {
-			ask = append(ask, id)
+	books, err := c.orders(ctx, theForge, types, MaxTypes)
+	out := make(map[int32]Quote, len(books))
+	for id, b := range books {
+		if id != PLEX {
+			b = b.Where(func(o Order) bool { return o.Location == jita44 })
 		}
+		out[id] = b.Quote()
 	}
-	c.mu.Unlock()
-	var g errgroup.Group
-	g.SetLimit(askAtOnce)
-	for _, id := range ask {
-		g.Go(func() error {
-			q, err := c.quote(ctx, id)
-			if err != nil {
-				return err
-			}
-			c.mu.Lock()
-			defer c.mu.Unlock()
-			if len(c.quotes) >= maxCached {
-				clear(c.quotes)
-			}
-			c.quotes[id] = cachedQuote{q, now.Add(quoteLife)}
-			out[id] = q
-			return nil
-		})
-	}
-	if err := g.Wait(); err != nil && len(out) == 0 {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *Client) quote(ctx context.Context, id int32) (q Quote, err error) {
-	region := theForge
-	if id == PLEX {
-		region = plexRegion
-	}
-	for page := 1; ; page++ {
-		var orders []struct {
-			Buy      bool    `json:"is_buy_order"`
-			Location int64   `json:"location_id"`
-			Price    float64 `json:"price"`
-			Remain   int64   `json:"volume_remain"`
-		}
-		meta, err := c.esi.Do(ctx, esi.Request{Method: http.MethodGet, Out: &orders,
-			Path: fmt.Sprintf("/markets/%d/orders?order_type=all&type_id=%d&page=%d", region, id, page)})
-		if err != nil {
-			return q, err
-		}
-		for _, o := range orders {
-			switch {
-			case o.Location != jita44 && id != PLEX:
-			case o.Buy:
-				q.Buy, q.BuyVolume = max(q.Buy, o.Price), q.BuyVolume+o.Remain
-			default:
-				if q.Sell == 0 || o.Price < q.Sell {
-					q.Sell = o.Price
-				}
-				q.SellVolume += o.Remain
-			}
-		}
-		if page >= meta.Pages {
-			return q, nil
-		}
-	}
+	return out, err
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/Coop25/eve-mcp/internal/esi"
 	"github.com/Coop25/eve-mcp/internal/esidata"
 	"github.com/Coop25/eve-mcp/internal/market"
+	"github.com/Coop25/eve-mcp/internal/mcpserver"
 	"github.com/Coop25/eve-mcp/internal/security"
 	"github.com/Coop25/eve-mcp/internal/store"
 	"github.com/Coop25/eve-mcp/internal/syncer"
@@ -48,7 +49,7 @@ func (boardESI) Public(_ context.Context, _, _ string, body, out any) (esi.Meta,
 	return esi.Meta{}, json.Unmarshal([]byte(answer), out)
 }
 
-type boardMarket struct{}
+type boardMarket struct{ mcpserver.Market } // nil: the dashboard uses nothing else
 
 func (boardMarket) Averages(context.Context) (map[int32]float64, error) {
 	return map[int32]float64{638: 7.559e9}, nil

@@ -46,6 +46,7 @@ type refType struct {
 	Volume         float64       `json:"volume"`
 	Packaged       float64       `json:"packaged_volume"`
 	Capacity       float64       `json:"capacity"`
+	MarketGroup    int32         `json:"market_group_id"`
 	RequiredSkills map[int32]int `json:"required_skills"`
 	// Only a few of hundreds, so that reading them all stays cheap.
 	Dogma struct {
@@ -140,6 +141,7 @@ type refSchematic struct {
 type refSystem struct {
 	Name     name    `json:"name"`
 	Security float64 `json:"security_status"`
+	RegionID int64   `json:"region_id"`
 }
 
 type refPlanet struct {
@@ -152,9 +154,45 @@ type refMoon struct {
 	Number   int   `json:"orbit_index"`
 }
 
+type refRegion struct {
+	Name name `json:"name"`
+}
+
+type refCorporation struct {
+	Name name `json:"name"`
+}
+
+type refStargate struct {
+	SystemID    int64 `json:"solar_system_id"`
+	Destination struct {
+		SystemID int64 `json:"solar_system_id"`
+	} `json:"destination"`
+}
+
+type refStation struct {
+	SystemID     int64 `json:"solar_system_id"`
+	OrbitID      int64 `json:"orbit_id"`
+	OwnerID      int32 `json:"owner_id"`
+	OperationID  int32 `json:"operation_id"`
+	UseOperation bool  `json:"use_operation_name"`
+}
+
+type refOperation struct {
+	Name     name    `json:"operation_name"`
+	Services []int32 `json:"services"`
+}
+
+// What a station offers, in station_services.json.
+const (
+	serviceMarket     = 7
+	serviceFactory    = 14
+	serviceLaboratory = 15
+)
+
 // wanted are the files read. What the archive has after them is not even
 // downloaded.
-var wanted = []string{"meta.json", "types.json", "groups.json", "skills.json", "blueprints.json", "schematics.json", "solar_systems.json", "planets.json", "moons.json"}
+var wanted = []string{"meta.json", "types.json", "groups.json", "skills.json", "blueprints.json", "regions.json", "schematics.json", "solar_systems.json", "planets.json",
+	"npc_corporations.json", "moons.json", "stargates.json", "npc_stations.json", "station_operations.json"}
 
 // Load downloads the reference-data tar.xz from url and replaces the store's
 // reference data in one transaction. loaded is false when the archive's build
@@ -186,6 +224,9 @@ func Load(ctx context.Context, hc *http.Client, url, userAgent string, st *store
 	var d store.RefData
 	jobTime := map[int32]float64{}
 	groups := map[int32]string{}
+	corporations := map[int32]string{}
+	stations := map[int32]refStation{}
+	operations := map[int32]refOperation{}
 	seen := map[string]bool{}
 	tr := tar.NewReader(xr)
 	for len(seen) < len(wanted) {
@@ -214,7 +255,7 @@ func Load(ctx context.Context, hc *http.Client, url, userAgent string, st *store
 			err = streamEntries(tr, func(id int32, t refType) {
 				if t.Name.EN != "" {
 					d.Types = append(d.Types, store.RefType{ID: id, Name: t.Name.EN, GroupID: t.GroupID, CategoryID: t.CategoryID,
-						Published: t.Published, Volume: t.Volume, PackagedVolume: t.Packaged, Capacity: t.Capacity, RequiredSkills: t.RequiredSkills, Slot: t.slot()})
+						Published: t.Published, Volume: t.Volume, PackagedVolume: t.Packaged, Capacity: t.Capacity, RequiredSkills: t.RequiredSkills, Slot: t.slot(), MarketGroup: t.MarketGroup})
 				}
 				if v := t.Dogma.JobTimePerLevel.Value; v != 0 {
 					jobTime[id] = v
@@ -249,7 +290,7 @@ func Load(ctx context.Context, hc *http.Client, url, userAgent string, st *store
 			})
 		case "solar_systems.json":
 			err = streamEntries(tr, func(id int32, y refSystem) {
-				d.Systems = append(d.Systems, store.RefSystem{ID: int64(id), Name: y.Name.EN, Security: y.Security})
+				d.Systems = append(d.Systems, store.RefSystem{ID: int64(id), Name: y.Name.EN, Security: y.Security, RegionID: y.RegionID})
 			})
 		case "planets.json":
 			err = streamEntries(tr, func(id int32, p refPlanet) {
@@ -259,6 +300,20 @@ func Load(ctx context.Context, hc *http.Client, url, userAgent string, st *store
 			err = streamEntries(tr, func(id int32, m refMoon) {
 				d.Moons = append(d.Moons, store.RefMoon{ID: int64(id), PlanetID: m.PlanetID, Number: m.Number})
 			})
+		case "regions.json":
+			err = streamEntries(tr, func(id int32, r refRegion) {
+				d.Regions = append(d.Regions, store.RefRegion{ID: int64(id), Name: r.Name.EN})
+			})
+		case "npc_corporations.json":
+			err = streamEntries(tr, func(id int32, c refCorporation) { corporations[id] = c.Name.EN })
+		case "stargates.json":
+			err = streamEntries(tr, func(_ int32, g refStargate) {
+				d.Gates = append(d.Gates, store.RefGate{From: g.SystemID, To: g.Destination.SystemID})
+			})
+		case "npc_stations.json":
+			err = streamEntries(tr, func(id int32, s refStation) { stations[id] = s })
+		case "station_operations.json":
+			err = streamEntries(tr, func(id int32, o refOperation) { operations[id] = o })
 		default:
 			continue
 		}
@@ -267,7 +322,8 @@ func Load(ctx context.Context, hc *http.Client, url, userAgent string, st *store
 		}
 		seen[file] = true
 	}
-	if len(seen) < len(wanted) || min(len(d.Types), len(groups), len(d.Skills), len(d.Blueprints), len(d.Schematics), len(d.Systems), len(d.Planets), len(d.Moons)) == 0 {
+	if len(seen) < len(wanted) || min(len(d.Types), len(groups), len(d.Skills), len(d.Blueprints), len(d.Schematics), len(d.Systems), len(d.Planets), len(d.Moons),
+		len(d.Regions), len(corporations), len(d.Gates), len(stations), len(operations)) == 0 {
 		return false, fmt.Errorf("reference data archive lacks one of %v, or it is empty", wanted)
 	}
 	for i := range d.Types {
@@ -276,6 +332,7 @@ func Load(ctx context.Context, hc *http.Client, url, userAgent string, st *store
 	for i := range d.Skills {
 		d.Skills[i].JobTimeBonus = jobTime[d.Skills[i].ID]
 	}
+	d.Stations = named(stations, operations, corporations, d)
 	if err := st.ReplaceRef(ctx, build, d); err != nil {
 		return false, fmt.Errorf("store reference data: %w", err)
 	}

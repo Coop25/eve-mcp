@@ -48,6 +48,10 @@ type Market interface {
 	Jita(ctx context.Context, types []int32) (map[int32]market.Quote, error)
 	Adjusted(ctx context.Context) (map[int32]float64, error)
 	CostIndices(ctx context.Context) (map[int64]market.CostIndex, error)
+	Orders(ctx context.Context, region int64, types []int32) (map[int32]market.Book, error)
+	History(ctx context.Context, region int64, types []int32) (map[int32]market.History, error)
+	Snapshot(ctx context.Context, region int64) (*market.Snapshot, error)
+	Facilities(ctx context.Context) (map[int64]market.Facility, error)
 }
 
 // userESI is ESI for one user.
@@ -100,6 +104,13 @@ type RefData interface {
 	Systems(ctx context.Context, ids []int64) (map[int64]store.RefSystem, error)
 	PlanetNames(ctx context.Context, ids []int64) (map[int64]string, error)
 	MoonNames(ctx context.Context, ids []int64) (map[int64]string, error)
+	RegionByName(ctx context.Context, name string) (store.RefRegion, bool, error)
+	RegionByID(ctx context.Context, id int64) (store.RefRegion, bool, error)
+	Stations(ctx context.Context, ids []int64) (map[int64]store.RefStation, error)
+	StationsIn(ctx context.Context, systems []int64) ([]store.RefStation, error)
+	StationsNamed(ctx context.Context, text string) ([]store.RefStation, error)
+	Gates(ctx context.Context) (map[int64][]int64, error)
+	Manufactured(ctx context.Context) (map[int32]store.RefBlueprint, error)
 }
 
 // Exposure decides whether a tool is served (SEC-20).
@@ -113,7 +124,8 @@ const (
 
 // instructions are what clients tell their model about this server.
 const instructions = "This server knows the user's own EVE Online characters. Use its tools instead of what you remember about EVE: " +
-	"prices, skills and ship attributes change. For anything about how a ship or fit performs, call check_fit, and check every fit with it " +
+	"prices, skills and ship attributes change. The market tools answer for Jita unless told a place: when the user names a region, system or station, or says where they live, pass it on, " +
+	"and say which place a price is for. For anything about how a ship or fit performs, call check_fit, and check every fit with it " +
 	"before you recommend or save it. If it reports problems or missing skills, say so. Tell the user what a calculation leaves out when it matters. " +
 	"To make a fit, ask what it is for and the budget if that isn't clear. Start from the empty ship, [Ship, draft], fill the slots that matter most for the purpose " +
 	"with find_modules, then the others, one kind at a time, adding what you chose to the fit each time. Check the whole with check_fit, compare it with one or two others, " +

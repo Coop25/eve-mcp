@@ -35,7 +35,7 @@ var (
 
 const (
 	sharedVersion = 3
-	refVersion    = 2
+	refVersion    = 3
 	userVersion   = 2
 )
 

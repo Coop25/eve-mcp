@@ -85,6 +85,7 @@ func NewClient(base, userAgent string, httpClient *http.Client) *Client {
 type Meta struct {
 	ETag        string
 	Expires     time.Time
+	Modified    time.Time // when EVE made the data; now when it did not say
 	NotModified bool
 	Pages       int // at least 1
 }
@@ -163,6 +164,9 @@ func (c *Client) Do(ctx context.Context, r Request) (Meta, error) {
 	}
 	if m.Expires, err = http.ParseTime(resp.Header.Get("Expires")); err != nil {
 		m.Expires = c.Now().Add(defaultExpires)
+	}
+	if m.Modified, err = http.ParseTime(resp.Header.Get("Last-Modified")); err != nil {
+		m.Modified = c.Now()
 	}
 	if m.NotModified {
 		return m, nil

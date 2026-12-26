@@ -413,7 +413,7 @@ func TestPrices(t *testing.T) {
 	if tot["jita_buy"] != 220.0 || tot["jita_sell"] != 60.0 || tot["average"] != 2e8+250 || tot["without_sell"] != 2.0 || tot["without_buy"] != 1.0 {
 		t.Errorf("totals %v", tot)
 	}
-	if fmt.Sprint(out["unknown_items"]) != "[Bad Thing 5]" || !strings.Contains(fmt.Sprint(out["notes"]), "1 items") {
+	if fmt.Sprint(out["unknown_items"]) != "[Bad Thing 5]" || !strings.Contains(fmt.Sprint(out["notes"]), "1 items in Jita") {
 		t.Errorf("%v", out)
 	}
 	for _, bad := range []string{" \n", strings.Repeat("Raven\n", maxPriceLines+1)} {

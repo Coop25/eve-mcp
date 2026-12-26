@@ -47,10 +47,17 @@ func (d *deps) industryTools() []tool {
 			Public, guarded(d, "get_planets", d.getPlanets)),
 		newTool("get_mining", "Sum up what my characters mined over some days, by ore, solar system, day and character, with estimated value.",
 			Public, guarded(d, "get_mining", d.getMining)),
-		newTool("blueprint_profits", "Compare what the blueprints my characters own, or items I name, would earn: material cost at Jita, job cost, fees, profit and ISK per hour, most profitable first. Its assumptions are in the answer.",
+		newTool("blueprint_profits", "Compare what the blueprints my characters own, or items I name, would earn: material cost, job cost, fees, profit, ISK per hour and the daily trade in the product, most profitable first. "+
+			"Materials can be bought, jobs run and products sold in different places; all are Jita by default. Its assumptions are in the answer. To find things to build among all blueprints, use find_manufacturing.",
 			Public, guarded(d, "blueprint_profits", d.blueprintProfits)),
-		newTool("build_plan", "Plan building an item: the jobs, all materials minus what my characters have in stock, a shopping list with Jita prices, cost, time, and the skills each character lacks. Set depth to build components too.",
+		newTool("build_plan", "Plan building an item: the jobs, all materials minus what my characters have in stock, a shopping list with prices (Jita's unless told another place), cost, time, and the skills each character lacks. Set depth to build components too.",
 			Public, guarded(d, "build_plan", d.buildPlan)),
+		newTool("find_manufacturing", "Find what is worth manufacturing among all blueprints, not only those my characters own: profit after all costs, ISK per hour of a slot, how many slots the demand supports and profit in a month, "+
+			"and how to share the job slots out, also to reach a profit per month. Give the system to build in, and where to buy materials and sell products; all are Jita by default. Say what is not counted, above all blueprints, invention and hauling.",
+			Public, guarded(d, "find_manufacturing", d.findManufacturing)),
+		newTool("find_industry_facilities", "Find where to manufacture, research, copy or invent within some jumps of a solar system: NPC stations with what they offer, security, jumps, cost indices and tax. "+
+			"Player structures are only listed when my characters know them, and their services only for my own corporation; say so when it matters.",
+			Public, guarded(d, "find_industry_facilities", d.findFacilities)),
 	}
 }
 

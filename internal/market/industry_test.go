@@ -29,6 +29,7 @@ func TestIndustryPrices(t *testing.T) {
 	defer srv.Close()
 	now := time.Now()
 	c := New(esi.NewClient(srv.URL, "ua", nil), func() time.Time { return now })
+	c.pause = time.Millisecond
 	ctx := context.Background()
 	if _, err := c.Adjusted(ctx); err == nil {
 		t.Error("no error though there is nothing")
@@ -38,11 +39,11 @@ func TestIndustryPrices(t *testing.T) {
 		if p, err := c.Adjusted(ctx); err != nil || p[34] != 4 || p[36] != 0 {
 			t.Errorf("%v %v", p, err)
 		}
-		if x, err := c.CostIndices(ctx); err != nil || len(x) != 1 || x[30000142] != (CostIndex{Manufacturing: .05, Reaction: .02}) {
+		if x, err := c.CostIndices(ctx); err != nil || len(x) != 1 || x[30000142] != (CostIndex{Manufacturing: .05, Reaction: .02, Copying: .5}) {
 			t.Errorf("%v %v", x, err)
 		}
 	}
-	if asked.Load() != 3 {
+	if asked.Load() != 3+2 { // each list once, and the first one three times while EVE was down
 		t.Errorf("asked %d times", asked.Load())
 	}
 	now = now.Add(2 * time.Hour)
