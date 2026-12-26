@@ -53,6 +53,11 @@ func miners(t *testing.T) *caller {
 		out := dogma.Result{Ship: dogma.Part{TypeID: 1, Stats: map[string]float64{"generalMiningHoldCapacity": 1000}}}
 		if strings.Contains(r.Fit, "Boss") {
 			out.Items = []dogma.Item{{Part: dogma.Part{TypeID: 4, Stats: map[string]float64{"warfareBuff1ID": 24, "warfareBuff1Value": -20}}, Slot: "high", Quantity: 1, Charge: 9, Active: true}}
+			if strings.Contains(r.Fit, "Overloaded") {
+				v := dogma.Violation{}
+				v.Rule.Type, v.Rule.Resource, v.Rule.Used, v.Rule.Available = "resource", "cpu", 500, 400
+				out.Violations = append(out.Violations, v)
+			}
 			return out, nil
 		}
 		bonus := (1 + .1*float64(r.Skills[miningSkill])) * (1 + .05*float64(r.Skills[10]))
@@ -132,6 +137,11 @@ func TestMiningFleet_Pilots(t *testing.T) {
 	out = c.ok("plan_mining_fleet", map[string]any{"fit": "[Digger, x]\nLaser\n", "all_skills_5": true, "pilots": 4, "active_percent": 50})
 	if len(list(out["miners"])) != 4 || dig(out, "fleet", "m3_per_hour") != 4*12375.0 || dig(out, "fleet", "practical_m3_per_hour") != 2*12375.0 {
 		t.Errorf("%v", out["fleet"])
+	}
+	// A booster that can't be fitted boosts nobody.
+	out = c.ok("plan_mining_fleet", map[string]any{"fit": "[Digger, x]\nLaser\n", "booster_fit": "[Digger, Boss Overloaded]\nBurst\n", "booster": "Kim"})
+	if m := list(out["miners"]); out["mining_cycle_change_percent"] != nil || m[2]["counted"] != false || m[1]["m3_per_hour"] != m[1]["m3_per_hour_without_boosts"] {
+		t.Errorf("%v", out)
 	}
 	for says, args := range map[string]map[string]any{
 		"fit is empty": {"fit": " "}, "1 to 100": {"fit": "[Digger, x]", "active_percent": 101}, "goes with": {"fit": "[Digger, x]", "booster": "Kim"},

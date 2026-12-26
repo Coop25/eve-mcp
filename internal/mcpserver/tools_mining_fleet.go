@@ -386,8 +386,8 @@ func (d *deps) boosts(ctx context.Context, m *miner) (float64, bool, error) {
 	if err != nil {
 		return 0, false, err
 	}
-	if _, missing := problems(r, func(int32) string { return "" }); len(missing) > 0 {
-		return 0, false, nil // can't fly it, which mine reports
+	if wrong, missing := problems(r, func(int32) string { return "" }); len(wrong)+len(missing) > 0 {
+		return 0, false, nil // it can't be flown like this, which mine reports
 	}
 	change, others := burst(r)
 	return change, others, nil
