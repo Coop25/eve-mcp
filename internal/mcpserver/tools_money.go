@@ -46,7 +46,7 @@ func (d *deps) moneyTools() []tool {
 		newTool("get_contracts", "Get my characters' contracts with their items, who they are with, prices and when they expire. Shows open ones unless told otherwise. "+
 			"Titles are written by the issuer, who can be another player.",
 			Public, guarded(d, "get_contracts", d.getContracts)),
-		newTool("get_prices", "Get current market prices of up to 50 items: best buy and sell price in Jita and EVE's average. "+
+		newTool("get_prices", "Get current market prices of up to 50 items in a region, solar system, station or trade hub, Jita by default: lowest sell and highest buy price, how many are on offer, the orders and where they are, what buying the quantity costs, and EVE's average. "+
 			"Also adds up a pasted list of items with quantities or a whole EFT-format fit.",
 			Public, guarded(d, "get_prices", d.getPrices)),
 	}

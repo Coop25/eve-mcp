@@ -42,6 +42,7 @@ func TestIsolation_Tools(t *testing.T) {
 		"list_characters": {}, "daily_brief": {}, "get_skills": {"character": "Zed"}, "get_skill_queue": {"character": "Zed"}, "can_fly": {"target": "Guardian"},
 	}
 	maps.Copy(valid, moneyCalls)
+	maps.Copy(valid, marketCalls)
 	maps.Copy(valid, characterToolCases)
 	e.serve(&fakeESI{answer: staticAnswers}, func(*accounts.Space) []tool { return nil })
 	maps.Copy(valid, industryCalls)

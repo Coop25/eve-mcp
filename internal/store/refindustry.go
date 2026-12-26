@@ -51,6 +51,7 @@ type RefSystem struct {
 	ID       int64
 	Name     string
 	Security float64
+	RegionID int64
 }
 
 // RefPlanet is a planet, the Number-th of its system.
@@ -158,7 +159,7 @@ func (s *Ref) Schematics(ctx context.Context) (map[int32]RefSchematic, error) {
 // SystemByName finds a solar system by name, ignoring case.
 func (s *Ref) SystemByName(ctx context.Context, name string) (RefSystem, bool, error) {
 	var y RefSystem
-	err := s.db.QueryRowContext(ctx, "SELECT id, name, security FROM ref_systems WHERE lower(name) = lower(?)", strings.TrimSpace(name)).Scan(&y.ID, &y.Name, &y.Security)
+	err := s.db.QueryRowContext(ctx, "SELECT id, name, security, region_id FROM ref_systems WHERE lower(name) = lower(?)", strings.TrimSpace(name)).Scan(&y.ID, &y.Name, &y.Security, &y.RegionID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return y, false, nil
 	}
@@ -168,9 +169,9 @@ func (s *Ref) SystemByName(ctx context.Context, name string) (RefSystem, bool, e
 // Systems returns solar systems by ID; unknown IDs are absent.
 func (s *Ref) Systems(ctx context.Context, ids []int64) (map[int64]RefSystem, error) {
 	out := map[int64]RefSystem{}
-	err := s.byIDs(ctx, "SELECT id, name, security FROM ref_systems WHERE id IN (SELECT value FROM json_each(?))", ids, func(rows *sql.Rows) error {
+	err := s.byIDs(ctx, "SELECT id, name, security, region_id FROM ref_systems WHERE id IN (SELECT value FROM json_each(?))", ids, func(rows *sql.Rows) error {
 		var y RefSystem
-		err := rows.Scan(&y.ID, &y.Name, &y.Security)
+		err := rows.Scan(&y.ID, &y.Name, &y.Security, &y.RegionID)
 		out[y.ID] = y
 		return err
 	})
@@ -187,7 +188,7 @@ func (s *Ref) PlanetNames(ctx context.Context, ids []int64) (map[int64]string, e
 			var system string
 			var n int
 			err := rows.Scan(&id, &system, &n)
-			out[id] = system + " " + roman(n)
+			out[id] = system + " " + Roman(n)
 			return err
 		})
 	return out, err
@@ -204,7 +205,7 @@ func (s *Ref) MoonNames(ctx context.Context, ids []int64) (map[int64]string, err
 			var system string
 			var planet, n int
 			err := rows.Scan(&id, &system, &planet, &n)
-			out[id] = fmt.Sprintf("%s %s - Moon %d", system, roman(planet), n)
+			out[id] = fmt.Sprintf("%s %s - Moon %d", system, Roman(planet), n)
 			return err
 		})
 	return out, err
@@ -226,12 +227,12 @@ func (s *Ref) PlanetByName(ctx context.Context, text string) (system RefSystem, 
 	}
 	number, _ := strconv.Atoi(m[2])
 	for n := 1; number == 0 && n < 90; n++ {
-		if strings.EqualFold(roman(n), m[2]) {
+		if strings.EqualFold(Roman(n), m[2]) {
 			number = n
 		}
 	}
 	query, args := "SELECT count(*) FROM ref_planets WHERE system_id = ? AND number = ?", []any{system.ID, number}
-	name = system.Name + " " + roman(number)
+	name = system.Name + " " + Roman(number)
 	checked = true
 	switch strings.ToLower(m[3]) {
 	case "moon":
@@ -247,7 +248,8 @@ func (s *Ref) PlanetByName(ctx context.Context, text string) (system RefSystem, 
 	return system, name, checked, err == nil && n > 0, err
 }
 
-func roman(n int) (s string) {
+// Roman writes a number as the game writes those of planets.
+func Roman(n int) (s string) {
 	for _, d := range []struct {
 		value int
 		text  string

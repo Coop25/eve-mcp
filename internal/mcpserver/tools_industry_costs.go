@@ -22,15 +22,18 @@ const (
 
 // costsIn is what a person can assume about costs.
 type costsIn struct {
-	System      string   `json:"system,omitempty" jsonschema:"solar system the jobs run in, for its cost index; default Jita"`
+	System      string   `json:"system,omitempty" jsonschema:"solar system the jobs run in, for its cost index; default Jita. It does not change where things are bought and sold"`
 	Facility    string   `json:"facility,omitempty" jsonschema:"where the jobs run, for its bonuses: station (the default), raitaru, azbel or sotiyo for manufacturing, athanor or tatara for reactions"`
 	RigMaterial float64  `json:"rig_material_percent,omitempty" jsonschema:"material saved by the rigs of that structure, in percent, with the bonus of its security space; default 0"`
 	RigTime     float64  `json:"rig_time_percent,omitempty" jsonschema:"time saved by its rigs, in percent; default 0"`
 	FacilityTax *float64 `json:"facility_tax_percent,omitempty" jsonschema:"default 0.25, as in NPC stations"`
-	MaterialsAt string   `json:"materials_at,omitempty" jsonschema:"sell (the default): bought at once from sell orders in Jita; buy: with buy orders"`
-	ProductAt   string   `json:"product_at,omitempty" jsonschema:"sell (the default): sold with sell orders in Jita; buy: at once to buy orders"`
+	MaterialsAt string   `json:"materials_at,omitempty" jsonschema:"sell (the default): bought at once from sell orders; buy: with buy orders"`
+	ProductAt   string   `json:"product_at,omitempty" jsonschema:"sell (the default): sold with sell orders; buy: at once to buy orders"`
 	SalesTax    *float64 `json:"sales_tax_percent,omitempty" jsonschema:"default: from the best Accounting skill of the characters"`
 	BrokerFee   *float64 `json:"broker_fee_percent,omitempty" jsonschema:"for orders; default: from the best Broker Relations skill, without standings"`
+	BuyIn       string   `json:"buy_materials_in,omitempty" jsonschema:"where materials are bought, default Jita: a trade hub (Jita, Amarr, Dodixie, Rens or Hek, which mean their main station), a region, solar system or station by name or ID; write region:, system: or station: before a name to say which is meant"`
+	SellIn      string   `json:"sell_products_in,omitempty" jsonschema:"where products are sold, default Jita; like buy_materials_in"`
+	HaulPerM3   float64  `json:"haul_isk_per_m3,omitempty" jsonschema:"what hauling costs per m3, for materials and products that are not traded in the system the jobs run in; default 0"`
 }
 
 // costs are costsIn made ready to compute with. Shares are of 1.
@@ -41,6 +44,9 @@ type costs struct {
 	tax, salesTax, broker   float64
 	materialBuy, productBuy bool
 	skills                  map[int32]store.RefSkill
+	system                  store.RefSystem // where the jobs run
+	from, to                marketPlace     // where materials are bought and products sold
+	haul                    float64         // ISK per m3
 	assumptions             []string
 }
 
@@ -62,6 +68,16 @@ func (d *deps) costs(ctx context.Context, in costsIn, people []worker, a *answer
 		default:
 			return c, userErrorf("%s must be sell or buy", name)
 		}
+	}
+	if !(in.HaulPerM3 >= 0) {
+		return c, userError("haul_isk_per_m3 must not be negative")
+	}
+	c.haul = in.HaulPerM3
+	if c.from, err = d.place(ctx, in.BuyIn); err != nil {
+		return c, err
+	}
+	if c.to, err = d.place(ctx, in.SellIn); err != nil {
+		return c, err
 	}
 	facility := cmp.Or(strings.ToLower(strings.TrimSpace(in.Facility)), "station")
 	making, ok := industry.Facilities(false)[facility]
@@ -88,6 +104,7 @@ func (d *deps) costs(ctx context.Context, in costsIn, people []worker, a *answer
 	if !ok {
 		return c, userError("unknown solar system; give its full name")
 	}
+	c.system = system
 	name := security.Sanitize(system.Name)
 	indices, err := d.market.CostIndices(ctx)
 	if err != nil {
@@ -120,7 +137,12 @@ func (d *deps) costs(ctx context.Context, in costsIn, people []worker, a *answer
 	say("facility tax %.3g%%, SCC surcharge %.3g%%; Alpha clones pay a little more", c.tax*100, industry.SCCSurcharge*100)
 	say("sales tax %.4g%%, broker's fee %.3g%% for orders", c.salesTax*100, c.broker*100)
 	how := map[bool]string{false: "sell", true: "buy"}
-	say("materials at Jita's %s price, products at its %s price; hauling is not counted", how[c.materialBuy], how[c.productBuy])
+	say("materials at the %s price in %s, products at the %s price in %s", how[c.materialBuy], c.from.short(), how[c.productBuy], c.to.short())
+	if c.haul > 0 {
+		say("hauling %g ISK per m3 for what is not traded in %s", c.haul, name)
+	} else {
+		say("hauling is not counted")
+	}
 	return c, nil
 }
 
@@ -281,19 +303,58 @@ func unowned(b store.RefBlueprint) usedPrint {
 	return usedPrint{}
 }
 
-// quotes are Jita prices of items, at most market.MaxTypes of them.
-func (d *deps) quotes(ctx context.Context, ids []int32, a *answered) map[int32]market.Quote {
-	ctx, cancel := context.WithTimeout(ctx, refreshBudget)
-	defer cancel()
-	q, err := d.market.Jita(ctx, ids)
-	if err != nil && d.log != nil {
-		d.log.Warn("no Jita prices", "err", err)
+// materialsCost is what so many of a material cost, going through several sell
+// orders where it takes them. What is not on offer counts at the price of the
+// last one; short is how many that are. ok is false when nobody offers any.
+func (c costs) materialsCost(b market.Book, n int64) (cost float64, short int64, ok bool) {
+	if c.materialBuy {
+		unit := c.unitCost(b.Quote())
+		return unit * float64(n), 0, unit > 0
 	}
-	if n := len(ids) - len(q); n > 0 {
-		a.note("EVE did not answer for the Jita prices of %d items; try again in a minute", n)
-	}
-	return q
+	f := b.Take(n, false)
+	short = n - f.Quantity
+	return f.Total + float64(short)*f.Worst, short, f.Quantity > 0
 }
+
+// revenue is what so many of a product bring before fees. unsold are those that
+// no buy order takes, and bring nothing; sell orders are assumed to sell.
+func (c costs) revenue(b market.Book, n int64) (sum float64, unsold int64, ok bool) {
+	if !c.productBuy {
+		unit := c.unitPrice(b.Quote())
+		return unit * float64(n), 0, unit > 0
+	}
+	f := b.Take(n, true)
+	return f.Total, n - f.Quantity, f.Quantity > 0
+}
+
+// hauled is what bringing something between its market and the jobs costs.
+func (c costs) hauled(at marketPlace, m3 float64) float64 {
+	if at.system != 0 && at.system == c.system.ID {
+		return 0
+	}
+	return m3 * c.haul
+}
+
+// tradePlaces says where everything happens.
+type tradePlaces struct {
+	MadeIn madeIn   `json:"jobs_run_in"`
+	BuyIn  placeOut `json:"materials_bought_in"`
+	SellIn placeOut `json:"products_sold_in"`
+}
+
+type madeIn struct {
+	System        string  `json:"system"`
+	SystemID      int64   `json:"system_id"`
+	Security      float64 `json:"security"`
+	Manufacturing float64 `json:"manufacturing_index_percent" jsonschema:"system cost index; 0 when EVE gives none"`
+	Reaction      float64 `json:"reaction_index_percent"`
+}
+
+func (c costs) places() tradePlaces {
+	return tradePlaces{madeIn{security.Sanitize(c.system.Name), c.system.ID, shownSecurity(c.system.Security), isk(c.index.Manufacturing * 100), isk(c.index.Reaction * 100)}, c.from.out(), c.to.out()}
+}
+
+func packaged(t store.RefType) float64 { return cmp.Or(t.PackagedVolume, t.Volume) }
 
 func (d *deps) needRef(ctx context.Context) error {
 	build, err := d.ref.RefBuild(ctx)

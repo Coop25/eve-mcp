@@ -29,8 +29,9 @@ You ask in your own words, and the program you connected picks the tool.
 | About | Tools |
 | --- | --- |
 | Characters and skills | `list_characters`, `get_character_sheet`, `get_skills`, `get_skill_queue`, `can_fly`, `plan_skills`, `check_fit`, `find_modules`, `get_fittings`, `get_standing_and_loyalty`, `get_kills`, `get_activities`, `plan_route` |
-| Money and belongings | `get_net_worth`, `search_assets`, `get_asset_summary`, `get_wallet`, `get_market_activity`, `get_contracts`, `get_prices` |
-| Industry | `get_industry_jobs`, `get_blueprints`, `get_planets`, `get_mining`, `blueprint_profits`, `build_plan` |
+| Money and belongings | `get_net_worth`, `search_assets`, `get_asset_summary`, `get_wallet`, `get_market_activity`, `get_contracts` |
+| Markets | `get_prices`, `compare_markets`, `get_market_history`, `find_arbitrage` |
+| Industry | `get_industry_jobs`, `get_blueprints`, `get_planets`, `get_mining`, `blueprint_profits`, `build_plan`, `find_manufacturing`, `find_industry_facilities` |
 | Everything at a glance | `daily_brief` |
 | Mail and contacts (switch) | `search_mail`, `read_mail`, `get_contacts`, `get_calendar`, `get_notifications` |
 | Location (switch) | `where_is_everyone`, `get_fleet` |
@@ -43,6 +44,35 @@ for all of your characters or one. From there you can also send any number of
 characters somewhere at once: to a system, station or structure, found by a part of its name, or to
 a place where you keep items. EVE has no routes to planets, moons and belts, so those lead to their system.
 It works if their switch "Waypoints and windows" is on and they are in the game.
+
+### Markets and industry in any region
+
+Say where you mean: a trade hub (Jita, Amarr, Dodixie, Rens, Hek), a region, a solar system or a
+station, by name or ID. A hub's name means its main station; say "The Forge" or "Sinq Laison" for
+the region. Without a place it is Jita, and every answer names the place its prices are from. If a
+place has no offers, the answer says so and doesn't take Jita's instead. Buying materials,
+running the jobs and selling the products can each be somewhere else.
+
+- "What do Hulks cost in Dodixie, and how many can I buy at those prices?"
+- "Compare the minerals in Jita and Dodixie."
+- "Where can I research blueprints within five jumps of Fricoure?"
+- "What is most profitable to build near Fricoure and sell in Dodixie?"
+- "What could I build in ten slots to earn 2.7 billion ISK a month?"
+
+What EVE's API doesn't tell, and what the answers therefore leave out:
+
+- Prices are at most five minutes behind. Daily trade is published once a day, for whole regions
+  only, and doesn't say whether sellers or buyers made the deals.
+- Markets in player structures count only where they are open to the public. Which services, tax
+  and rigs a structure has is told to nobody but its own corporation, and tax and rigs not even to it.
+  Give those yourself if you build in one.
+- What a blueprint, its copies or its invention cost isn't counted, nor hauling unless you say what
+  a m³ costs you.
+- Only items whose blueprint you own, or somebody sells where you buy or sell, are suggested for
+  building. Contracts are not searched.
+- Demand is estimated from past trade. A month's profit is an estimate, not a promise.
+- Reading everything on offer in The Forge takes about a minute. The first search there may
+  ask you to try again shortly.
 
 EVE forgets old wallet entries, kills and mining after some weeks or months. This server keeps
 what it has fetched, so its history grows from the day you add a character.

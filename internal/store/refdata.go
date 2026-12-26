@@ -24,6 +24,9 @@ type RefType struct {
 	// Slot is the dogma effect that says which kind of slot a module goes
 	// into, 0 for what is not fitted.
 	Slot int
+	// MarketGroup is 0 for what cannot be on the market, such as blueprints that
+	// only exist as copies.
+	MarketGroup int32
 }
 
 // RefSkill is how a skill trains. The attributes are dogma attribute IDs.
@@ -52,6 +55,9 @@ type RefData struct {
 	Systems    []RefSystem
 	Planets    []RefPlanet
 	Moons      []RefMoon
+	Regions    []RefRegion
+	Gates      []RefGate
+	Stations   []RefStation
 }
 
 // ReplaceRefData is ReplaceRef with types and skills only.
@@ -62,15 +68,15 @@ func (s *Ref) ReplaceRefData(ctx context.Context, build string, types []RefType,
 // ReplaceRef replaces all reference data in one transaction.
 func (s *Ref) ReplaceRef(ctx context.Context, build string, d RefData) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
-		for _, t := range []string{"ref_types", "ref_skills", "ref_implants", "ref_blueprints", "ref_products", "ref_schematics", "ref_systems", "ref_planets", "ref_moons"} {
+		for _, t := range []string{"ref_types", "ref_skills", "ref_implants", "ref_blueprints", "ref_products", "ref_schematics", "ref_systems", "ref_planets", "ref_moons", "ref_regions", "ref_gates", "ref_stations"} {
 			if _, err := tx.ExecContext(ctx, "DELETE FROM "+t); err != nil {
 				return err
 			}
 		}
 		if err := errors.Join(
-			insert(ctx, tx, `INSERT INTO ref_types (id, name, group_id, group_name, category_id, published, volume, packaged_volume, capacity, required_skills, slot)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, d.Types, func(t RefType) []any {
-				return []any{t.ID, t.Name, t.GroupID, t.GroupName, t.CategoryID, t.Published, t.Volume, t.PackagedVolume, t.Capacity, idJSON(t.RequiredSkills), t.Slot}
+			insert(ctx, tx, `INSERT INTO ref_types (id, name, group_id, group_name, category_id, published, volume, packaged_volume, capacity, required_skills, slot, market_group)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, d.Types, func(t RefType) []any {
+				return []any{t.ID, t.Name, t.GroupID, t.GroupName, t.CategoryID, t.Published, t.Volume, t.PackagedVolume, t.Capacity, idJSON(t.RequiredSkills), t.Slot, t.MarketGroup}
 			}),
 			insert(ctx, tx, "INSERT INTO ref_skills (id, primary_attr, secondary_attr, rank, job_time_bonus) VALUES (?, ?, ?, ?, ?)", d.Skills,
 				func(k RefSkill) []any { return []any{k.ID, k.PrimaryAttr, k.SecondaryAttr, k.Rank, k.JobTimeBonus} }),
@@ -86,12 +92,20 @@ func (s *Ref) ReplaceRef(ctx context.Context, build string, d RefData) error {
 				func(c RefSchematic) []any {
 					return []any{c.ID, c.Name, c.Seconds, idJSON(c.Inputs), idJSON(c.Outputs)}
 				}),
-			insert(ctx, tx, "INSERT INTO ref_systems (id, name, security) VALUES (?, ?, ?)", d.Systems,
-				func(y RefSystem) []any { return []any{y.ID, y.Name, y.Security} }),
+			insert(ctx, tx, "INSERT INTO ref_systems (id, name, security, region_id) VALUES (?, ?, ?, ?)", d.Systems,
+				func(y RefSystem) []any { return []any{y.ID, y.Name, y.Security, y.RegionID} }),
 			insert(ctx, tx, "INSERT INTO ref_planets (id, system_id, number) VALUES (?, ?, ?)", d.Planets,
 				func(p RefPlanet) []any { return []any{p.ID, p.SystemID, p.Number} }),
 			insert(ctx, tx, "INSERT INTO ref_moons (id, planet_id, number) VALUES (?, ?, ?)", d.Moons,
 				func(m RefMoon) []any { return []any{m.ID, m.PlanetID, m.Number} }),
+			insert(ctx, tx, "INSERT INTO ref_regions (id, name) VALUES (?, ?)", d.Regions,
+				func(r RefRegion) []any { return []any{r.ID, r.Name} }),
+			insert(ctx, tx, "INSERT OR IGNORE INTO ref_gates (from_id, to_id) VALUES (?, ?)", d.Gates,
+				func(g RefGate) []any { return []any{g.From, g.To} }),
+			insert(ctx, tx, "INSERT INTO ref_stations (id, system_id, name, market, factory, laboratory) VALUES (?, ?, ?, ?, ?, ?)", d.Stations,
+				func(s RefStation) []any {
+					return []any{s.ID, s.SystemID, s.Name, s.Market, s.Factory, s.Laboratory}
+				}),
 		); err != nil {
 			return err
 		}
@@ -142,12 +156,12 @@ func (s *Ref) RefBuild(ctx context.Context) (string, error) {
 	return b, err
 }
 
-const refTypeQuery = "SELECT id, name, group_id, group_name, category_id, published, volume, packaged_volume, capacity, required_skills, slot FROM ref_types "
+const refTypeQuery = "SELECT id, name, group_id, group_name, category_id, published, volume, packaged_volume, capacity, required_skills, slot, market_group FROM ref_types "
 
 func scanType(row interface{ Scan(...any) error }) (RefType, error) {
 	var t RefType
 	var req []byte
-	err := row.Scan(&t.ID, &t.Name, &t.GroupID, &t.GroupName, &t.CategoryID, &t.Published, &t.Volume, &t.PackagedVolume, &t.Capacity, &req, &t.Slot)
+	err := row.Scan(&t.ID, &t.Name, &t.GroupID, &t.GroupName, &t.CategoryID, &t.Published, &t.Volume, &t.PackagedVolume, &t.Capacity, &req, &t.Slot, &t.MarketGroup)
 	if err == nil {
 		err = json.Unmarshal(req, &t.RequiredSkills)
 	}

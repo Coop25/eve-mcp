@@ -12,7 +12,8 @@ CREATE TABLE ref_types (
     packaged_volume REAL    NOT NULL DEFAULT 0,
     capacity        REAL    NOT NULL DEFAULT 0,
     required_skills TEXT    NOT NULL DEFAULT '{}', -- JSON: skill ID -> level, direct only
-    slot            INTEGER NOT NULL DEFAULT 0     -- dogma effect of the slot a module goes into
+    slot            INTEGER NOT NULL DEFAULT 0,    -- dogma effect of the slot a module goes into
+    market_group    INTEGER NOT NULL DEFAULT 0     -- 0 for what the market does not trade
 );
 CREATE INDEX ref_types_name ON ref_types (lower(name));
 
@@ -63,11 +64,35 @@ CREATE TABLE ref_schematics (
 );
 
 CREATE TABLE ref_systems (
-    id       INTEGER PRIMARY KEY,
-    name     TEXT NOT NULL,
-    security REAL NOT NULL
+    id        INTEGER PRIMARY KEY,
+    name      TEXT    NOT NULL,
+    security  REAL    NOT NULL,
+    region_id INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX ref_systems_name ON ref_systems (lower(name));
+
+CREATE TABLE ref_regions (
+    id   INTEGER PRIMARY KEY,
+    name TEXT NOT NULL
+);
+
+-- Stargates, as pairs of solar systems. Each is there in both directions.
+CREATE TABLE ref_gates (
+    from_id INTEGER NOT NULL,
+    to_id   INTEGER NOT NULL,
+    PRIMARY KEY (from_id, to_id)
+) WITHOUT ROWID;
+
+-- NPC stations.
+CREATE TABLE ref_stations (
+    id         INTEGER PRIMARY KEY,
+    system_id  INTEGER NOT NULL,
+    name       TEXT    NOT NULL,
+    market     INTEGER NOT NULL,
+    factory    INTEGER NOT NULL,
+    laboratory INTEGER NOT NULL
+);
+CREATE INDEX ref_stations_system ON ref_stations (system_id);
 
 CREATE TABLE ref_planets (
     id        INTEGER PRIMARY KEY,

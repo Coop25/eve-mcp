@@ -16,12 +16,12 @@ import (
 )
 
 // industryToolNames are the tools of tools_industry.go that TestPublic_ToolSet expects.
-var industryToolNames = []string{"get_industry_jobs", "get_blueprints", "get_planets", "get_mining", "blueprint_profits", "build_plan"}
+var industryToolNames = []string{"get_industry_jobs", "get_blueprints", "get_planets", "get_mining", "blueprint_profits", "build_plan", "find_manufacturing", "find_industry_facilities"}
 
 // industryCalls are calls that work, for TestIsolation_Tools.
 var industryCalls = map[string]map[string]any{
 	"get_industry_jobs": {}, "get_blueprints": {}, "get_planets": {}, "get_mining": {},
-	"blueprint_profits": {"items": "Rifter"}, "build_plan": {"item": "Rifter"},
+	"blueprint_profits": {"items": "Rifter"}, "build_plan": {"item": "Rifter"}, "find_manufacturing": {},
 }
 
 const (
