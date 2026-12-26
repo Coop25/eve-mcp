@@ -31,7 +31,7 @@ const activityGrace = time.Hour
 
 // Kills reads EVE's own count.
 func (c *Client) Kills(ctx context.Context) (Kills, error) {
-	k, err := c.kills.get(ctx, c.now, activityGrace, func(ctx context.Context) (k Kills, until time.Time, err error) {
+	k, old, err := c.kills.getAged(ctx, c.now, activityGrace, func(ctx context.Context) (k Kills, until time.Time, err error) {
 		var list []struct {
 			System int64 `json:"system_id"`
 			Ships  int   `json:"ship_kills"`
@@ -48,7 +48,7 @@ func (c *Client) Kills(ctx context.Context) (Kills, error) {
 		}
 		return k, m.Expires, nil
 	})
-	k.Old = err == nil && c.kills.failed()
+	k.Old = old
 	return k, err
 }
 

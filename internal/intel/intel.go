@@ -155,27 +155,35 @@ const (
 )
 
 func (s *shared[T]) get(ctx context.Context, now func() time.Time, grace time.Duration, ask func(context.Context) (T, time.Time, error)) (T, error) {
+	v, _, err := s.getAged(ctx, now, grace, ask)
+	return v, err
+}
+
+// getAged is get that also tells whether an old value serves for one that could
+// not be had.
+func (s *shared[T]) getAged(ctx context.Context, now func() time.Time, grace time.Duration, ask func(context.Context) (T, time.Time, error)) (v T, old bool, err error) {
 	s.once.Do(func() { s.turn = make(chan struct{}, 1) })
-	if v, err, ok := s.held(now(), grace); ok {
+	if v, old, err, ok := s.held(now(), grace); ok {
 		s.meter.hit()
-		return v, err
+		return v, old, err
 	}
 	var none T
 	select {
 	case s.turn <- struct{}{}:
 		defer func() { <-s.turn }()
 	case <-ctx.Done():
-		return none, ctx.Err()
+		return none, false, ctx.Err()
 	}
-	if v, err, ok := s.held(now(), grace); ok { // another call got it meanwhile
+	if v, old, err, ok := s.held(now(), grace); ok { // another call got it meanwhile
 		s.meter.hit()
-		return v, err
+		return v, old, err
 	}
 	// One caller giving up is no reason for the others to go without.
 	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sharedTime)
 	defer cancel()
 	began := time.Now()
-	v, until, err := ask(actx)
+	var until time.Time
+	v, until, err = ask(actx)
 	at := now()
 	s.meter.done(at, time.Since(began), err)
 	s.mu.Lock()
@@ -186,34 +194,28 @@ func (s *shared[T]) get(ctx context.Context, now func() time.Time, grace time.Du
 		}
 		s.v, s.at, s.until, s.err, s.retry = v, at, until, nil, time.Time{}
 		s.mu.Unlock()
-		return v, nil
+		return v, false, nil
 	}
 	s.err, s.retry = err, at.Add(retryAfter)
 	s.mu.Unlock()
-	v, err, _ = s.held(at, grace)
-	return v, err
+	v, old, err, _ = s.held(at, grace)
+	return v, old, err
 }
 
-// failed tells whether the last request did, so that an old value serves.
-func (s *shared[T]) failed() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.err != nil
-}
-
-// held is what there is without asking. ok is false when it is time to ask.
-func (s *shared[T]) held(now time.Time, grace time.Duration) (v T, err error, ok bool) {
+// held is what there is without asking, and whether it is old: one that serves
+// after a failure. ok is false when it is time to ask.
+func (s *shared[T]) held(now time.Time, grace time.Duration) (v T, old bool, err error, ok bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	fresh := !s.at.IsZero() && now.Before(s.until)
 	waiting := s.err != nil && now.Before(s.retry)
 	switch {
 	case fresh, waiting && !s.at.IsZero() && now.Before(s.until.Add(grace)):
-		return s.v, nil, true
+		return s.v, !fresh, nil, true
 	case waiting:
-		return v, s.err, true
+		return v, false, s.err, true
 	}
-	return v, nil, false
+	return v, false, nil, false
 }
 
 // httpClient follows no redirects: one could take a token to another host.
