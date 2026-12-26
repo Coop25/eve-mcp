@@ -72,18 +72,20 @@ type reviewAssetsOut struct {
 	answered
 }
 
-// tradeFees are the best sales tax and broker's fee among these characters.
-func (d *deps) tradeFees(ctx context.Context, chars []store.Character) (tax, broker float64, err error) {
+// tradeFees are the lowest share lost by selling at once and by a sell order.
+// Each is that of one character: nobody has the skills of two.
+func (d *deps) tradeFees(ctx context.Context, chars []store.Character) (now, order float64, err error) {
 	d.freshen(ctx, chars, "skills")
-	accounting, relations := 0, 0
+	now, order = 1, 1
 	for _, c := range chars {
 		levels, _, err := d.levels(ctx, c)
 		if err != nil {
 			return 0, 0, err
 		}
-		accounting, relations = max(accounting, levels[industry.SkillAccounting]), max(relations, levels[industry.SkillBrokerRelations])
+		tax := industry.SalesTax(levels[industry.SkillAccounting])
+		now, order = min(now, tax), min(order, tax+industry.BrokerFee(levels[industry.SkillBrokerRelations]))
 	}
-	return industry.SalesTax(accounting), industry.BrokerFee(relations), nil
+	return now, order, nil
 }
 
 func (d *deps) reviewAssets(ctx context.Context, in reviewAssetsIn) (reviewAssetsOut, error) {
@@ -220,7 +222,7 @@ func (d *deps) reviewAssets(ctx context.Context, in reviewAssetsIn) (reviewAsset
 		out.Omitted += n
 		sell = sell[:mostSellChecked]
 	}
-	tax, broker, err := d.tradeFees(ctx, chars)
+	tax, orderFees, err := d.tradeFees(ctx, chars)
 	if err != nil {
 		return out, err
 	}
@@ -245,7 +247,7 @@ func (d *deps) reviewAssets(ctx context.Context, in reviewAssetsIn) (reviewAsset
 		}
 		f := b.Take(p.qty, true)
 		r.Now, r.Unsold = isk(f.Total*(1-tax)), p.qty-f.Quantity
-		r.Order = isk(b.Quote().Sell * float64(p.qty) * (1 - tax - broker))
+		r.Order = isk(b.Quote().Sell * float64(p.qty) * (1 - orderFees))
 		days := math.Inf(1)
 		if h, ok := histories[id]; ok {
 			x := h.Over(demandDays, d.now())

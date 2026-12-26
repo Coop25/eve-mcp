@@ -8,6 +8,7 @@ import (
 
 	"github.com/Coop25/eve-mcp/internal/dogma"
 	"github.com/Coop25/eve-mcp/internal/esidata"
+	"github.com/Coop25/eve-mcp/internal/industry"
 	"github.com/Coop25/eve-mcp/internal/intel"
 	"github.com/Coop25/eve-mcp/internal/market"
 	"github.com/Coop25/eve-mcp/internal/store"
@@ -241,6 +242,19 @@ func TestReviewAssets(t *testing.T) {
 	}
 	if out["liquid_isk"] != 1e6 || out["liquid_percent"] == nil {
 		t.Errorf("%v", out)
+	}
+}
+
+// One who pays less tax and another who pays less for orders are not one seller.
+func TestTradeFees_OfOneSeller(t *testing.T) {
+	c := characterSetup(t)
+	seedChar(t, c.st, 1, "Zed", store.SkillRow{SkillID: industry.SkillAccounting, TrainedLevel: 5, ActiveLevel: 5})
+	seedChar(t, c.st, 2, "Abe", store.SkillRow{SkillID: industry.SkillBrokerRelations, TrainedLevel: 5, ActiveLevel: 5})
+	chars, err := c.st.ListCharacters(ctx)
+	must(t, err)
+	now, order, err := (&deps{st: c.st, ref: c.ref, esi: c.f, now: func() time.Time { return t0 }}).tradeFees(ctx, chars)
+	if want := min(industry.SalesTax(5)+industry.BrokerFee(0), industry.SalesTax(0)+industry.BrokerFee(5)); err != nil || now != industry.SalesTax(5) || order != want {
+		t.Errorf("%v %v %v, want %v", now, order, err, want)
 	}
 }
 
