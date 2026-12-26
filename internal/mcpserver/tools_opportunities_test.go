@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Coop25/eve-mcp/internal/esidata"
+	"github.com/Coop25/eve-mcp/internal/industry"
 	"github.com/Coop25/eve-mcp/internal/intel"
 	"github.com/Coop25/eve-mcp/internal/market"
 	"github.com/Coop25/eve-mcp/internal/store"
@@ -260,15 +261,23 @@ func TestOpportunities_Slots(t *testing.T) {
 	if s := slots(); s != "5 of 8"+bp {
 		t.Error(s)
 	}
-	c.maker(2, "Abe", store.SkillRow{SkillID: skillMassProduction, ActiveLevel: 1, TrainedLevel: 1})
+	// Abe's slots are of no use for what only Zed can make.
+	mass := store.SkillRow{SkillID: skillMassProduction, ActiveLevel: 1, TrainedLevel: 1}
+	c.maker(2, "Abe", mass)
 	jobs(2, 0)
-	if s := slots(); s != "7 of 10"+bp {
+	jobs(1, 8)
+	if s := slots(); !strings.Contains(s, "2 of 10[a free slot: all 8 of those who can") {
 		t.Error(s)
 	}
-	jobs(1, 8)
-	jobs(2, 2)
-	if s := slots(); !strings.Contains(s, "0 of 10[a free slot: all 10") {
-		t.Error(s)
+	jobs(1, 7)
+	one := foundOf(c.scan(callTimeout, in), manufacturing)
+	if !strings.HasPrefix(one.Details, "1 slot,") {
+		t.Error(one.Details)
+	}
+	c.maker(2, "Abe", mass, store.SkillRow{SkillID: industry.SkillIndustry, ActiveLevel: 1, TrainedLevel: 1})
+	jobs(2, 0)
+	if x := foundOf(c.scan(callTimeout, in), manufacturing); !strings.HasPrefix(x.Details, "3 slots,") || x.PerDay <= one.PerDay {
+		t.Errorf("%+v", x)
 	}
 }
 

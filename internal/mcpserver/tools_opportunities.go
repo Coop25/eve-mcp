@@ -380,14 +380,15 @@ func (d *deps) makingOnes(ctx context.Context, in opportunitiesIn, kind string, 
 	if ask.reacting {
 		ask.Facility = "athanor"
 	}
-	free, total, slotNotes, err := d.freeSlots(ctx, in.Characters, kind)
-	if err != nil {
+	var slotNotes []string
+	if ask.pilots, slotNotes, err = d.slotsInUse(ctx, in.Characters, kind); err != nil {
 		return p, err
 	}
-	var needs []string
-	if ask.Slots = free; free == 0 && total > 0 {
-		needs = append(needs, fmt.Sprintf("a free slot: all %d have jobs now, and the numbers are for all of them", total))
+	free, total := 0, 0
+	for _, s := range ask.pilots {
+		free, total = free+max(s.Total-s.Used, 0), total+s.Total
 	}
+	var needs []string
 	// What I own is read meanwhile, and some time is kept for what comes after.
 	var owned map[int32]int64
 	var stockNote string
@@ -412,7 +413,7 @@ func (d *deps) makingOnes(ctx context.Context, in opportunitiesIn, kind string, 
 		return p, nil
 	}
 	p.assumed = append([]string{"capital is a week of materials and job costs without the materials owned, wherever those are, and where the blueprint has to be bought, one for each slot",
-		fmt.Sprintf("%d of %d slots are free; a slot counts whoever has it, but only a character with the skills can start the job", free, total)}, r.Assumptions...)
+		fmt.Sprintf("%d of %d slots are free; of these, a product gets those of the characters with the skills for it", free, total)}, r.Assumptions...)
 	if ask.reacting {
 		where := "a refinery with a reactor that lets me in, in low or null security or wormhole space"
 		if y, ok, err := d.ref.SystemByName(ctx, in.System); err != nil {
@@ -441,6 +442,9 @@ func (d *deps) makingOnes(ctx context.Context, in opportunitiesIn, kind string, 
 		jobs := made * sellingDays / float64(x.Quantity)
 		o := opportunity{Kind: kind, What: "make " + x.Item, PerDay: x.Month / monthDays, Profit: x.Month, Days: monthDays, Risk: "none", Needs: slices.Clone(needs), Liquidity: liquidity(x.period),
 			Details: fmt.Sprintf("%s, about %s made and sold a day, margin %.1f%%; runs by itself but for starting and delivering jobs", countOf(x.SlotsUsed, "slot"), amount(made), x.MarginPercent)}
+		if x.busy {
+			o.Needs = append(o.Needs, fmt.Sprintf("a free slot: all %d of those who can make it have jobs now, and the numbers are for all of them", x.slots))
+		}
 		if ask.reacting {
 			o.Risk = riskUnknown
 		}
@@ -487,45 +491,45 @@ const (
 	lossWait     = 8 * time.Second // for a hint, so not long
 )
 
-// freeSlots are the slots for a kind of job that have none now. Without known
-// jobs all count as free, with a note.
-func (d *deps) freeSlots(ctx context.Context, arg, kind string) (free, total int, notes []string, err error) {
+// slotsInUse are each character's slots for a kind of job. Without known jobs
+// all count as free, with a note.
+func (d *deps) slotsInUse(ctx context.Context, arg, kind string) (pilots map[int64]slotsOut, notes []string, err error) {
 	var a answered
 	docs, err := docsOf[[]esidata.IndustryJob](ctx, d, arg, &a, "industry_jobs", "skills")
 	var ue userError
 	if err != nil && !errors.As(err, &ue) {
-		return 0, 0, nil, err
+		return nil, nil, err
 	}
 	chars, err := d.resolve(ctx, arg)
 	if err != nil {
-		return 0, 0, nil, err
+		return nil, nil, err
 	}
+	pilots = map[int64]slotsOut{}
 	for _, c := range chars {
 		levels, _, err := d.levels(ctx, c)
 		if err != nil {
-			return 0, 0, nil, err
+			return nil, nil, err
 		}
-		n := 1 + levels[skillMassProduction] + levels[skillAdvancedMassProduction]
+		s := slotsOut{Total: 1 + levels[skillMassProduction] + levels[skillAdvancedMassProduction]}
 		if kind == reactions {
-			n = 1 + levels[skillMassReactions] + levels[skillAdvancedMassReactions]
+			s.Total = 1 + levels[skillMassReactions] + levels[skillAdvancedMassReactions]
 		}
-		total += n
 		for _, o := range docs {
 			if o.char.ID != c.ID {
 				continue
 			}
 			for _, j := range o.doc {
 				if _, takes := activity(j.ActivityID); takes == kind && (j.Status == "active" || j.Status == "paused" || j.Status == "ready") {
-					n--
+					s.Used++
 				}
 			}
 		}
-		free += max(n, 0)
+		pilots[c.ID] = s
 	}
 	if n := len(chars) - len(docs); n > 0 {
 		a.note("the industry jobs of %s are not known, so all their slots count as free", countOf(n, "character"))
 	}
-	return free, total, a.Notes, nil
+	return pilots, a.Notes, nil
 }
 
 // inStock is how many of each item these characters own and have not fitted.

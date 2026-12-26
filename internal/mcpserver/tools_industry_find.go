@@ -46,12 +46,16 @@ type findIn struct {
 	assumedPrint
 	costsIn
 
-	reacting bool // look at reaction formulas instead; find_opportunities does
+	// find_opportunities sets these.
+	reacting bool               // look at reaction formulas instead
+	pilots   map[int64]slotsOut // by character: only slots of those with the skills count for a product, and those in use don't
 }
 
 type foundOut struct {
 	profitOut
 	period         market.Period
+	slots          int      // there are for it
+	busy           bool     // all of them have jobs now
 	group          int32    // category of the product
 	Blueprint      string   `json:"blueprint" jsonschema:"owned, sold on the market, from invention, or unknown when EVE did not say whether it is sold"`
 	BlueprintPrice float64  `json:"blueprint_price,omitempty" jsonschema:"lowest sell order for one that is not owned where materials are bought or products sold; not in the costs"`
@@ -162,7 +166,11 @@ func (d *deps) findManufacturing(ctx context.Context, in findIn) (findOut, error
 	if in.reacting {
 		doing = "reaction"
 	}
-	say("%d %s slots, always busy with jobs of about %g hours; I sell %g%% of what the region %s trades a day", slots, doing, hours, share*100, c.to.regionName)
+	many := fmt.Sprintf("%d %s slots", slots, doing)
+	if in.pilots != nil {
+		many = "the free " + doing + " slots of those who have the skills for a product"
+	}
+	say("%s, always busy with jobs of about %g hours; I sell %g%% of what the region %s trades a day", many, hours, share*100, c.to.regionName)
 	if !c.productBuy {
 		say("a product counts at the lowest sell price or at its 30-day average in the region, whichever is lower")
 	}
@@ -209,9 +217,12 @@ func (d *deps) findManufacturing(ctx context.Context, in findIn) (findOut, error
 		j := &jobs[i]
 		j.most = periods[j.product().TypeID].Average
 		made := float64(j.runs*j.product().Quantity) / j.hours * 24
+		if j.slots = slots; in.pilots != nil {
+			j.slots, j.busy = slotsFor(in.pilots, people, j.bp)
+		}
 		// The rough profit is of one hour.
 		j.supported = periods[j.product().TypeID].PerDay * share / made
-		j.estimate *= min(float64(slots), j.supported)
+		j.estimate *= min(float64(j.slots), j.supported)
 	}
 	jobs = slices.DeleteFunc(jobs, func(j job) bool {
 		if j.supported < in.MinSlots {
@@ -303,7 +314,8 @@ func (d *deps) findManufacturing(ctx context.Context, in findIn) (findOut, error
 		}
 		r.PerSlotDay, r.Sellable = float64(f.Quantity)/j.hours*24, p.PerDay*share
 		r.Supported = r.Sellable / r.PerSlotDay
-		r.SlotsUsed = min(slots, int(math.Ceil(r.Supported)))
+		r.slots, r.busy = j.slots, j.busy
+		r.SlotsUsed = min(j.slots, int(math.Ceil(r.Supported)))
 		if r.Month = r.month(r.SlotsUsed); r.BlueprintPrice > 0 && r.Month > 0 {
 			days := r.payback()
 			r.Payback = &days
@@ -324,7 +336,7 @@ func (d *deps) findManufacturing(ctx context.Context, in findIn) (findOut, error
 	if partial > 0 {
 		out.note("some materials have no adjusted price, so the job cost of %d results is too low", partial)
 	}
-	if len(out.Results) > 0 {
+	if len(out.Results) > 0 && in.pilots == nil { // a slot is not one for every product
 		out.Plan = shareSlots(out.Results, slots, in.Target)
 	}
 	slices.SortStableFunc(out.Results, func(a, b foundOut) int {
@@ -365,6 +377,22 @@ func phases(ctx context.Context) (phase func(share float64) context.Context, can
 				end()
 			}
 		}
+}
+
+// slotsFor are the free slots of those who can make something, or all of theirs
+// when none is free.
+func slotsFor(pilots map[int64]slotsOut, people []worker, b store.RefBlueprint) (n int, busy bool) {
+	total := 0
+	for _, w := range people {
+		if len(w.lacks(b.Skills)) == 0 {
+			s := pilots[w.id]
+			n, total = n+max(s.Total-s.Used, 0), total+s.Total
+		}
+	}
+	if n == 0 {
+		return total, true
+	}
+	return n, false
 }
 
 // month is what so many slots earn in 30 days with nothing else, as far as the

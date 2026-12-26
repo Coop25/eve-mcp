@@ -111,6 +111,8 @@ type job struct {
 	cost      float64
 	complete  bool
 	estimate  float64
+	slots     int     // there are for it
+	busy      bool    // all of them have jobs now
 	supported float64 // slots whose product the demand takes
 	most      float64 // that a product is counted at; 0 for no limit
 }
