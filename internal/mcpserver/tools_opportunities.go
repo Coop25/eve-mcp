@@ -721,14 +721,13 @@ func (d *deps) miningOnes(ctx context.Context, in opportunitiesIn, hours float64
 	best := map[string]opportunity{} // by ore
 	for _, fit := range fits {
 		for _, ore := range ores {
-			if in.MiningFit == "" || in.Ore == "" { // else the user knows
-				if ok, err := d.minesThat(ctx, fit, ore); err != nil {
-					return p, err
-				} else if !ok {
-					continue
-				}
+			text, ok, err := d.fitFor(ctx, fit, ore)
+			if err != nil {
+				return p, err
+			} else if !ok {
+				continue
 			}
-			r, err := d.planMiningFleet(ctx, miningFleetIn{Fit: fit, Characters: in.Characters, Ore: ore, Hours: hours})
+			r, err := d.planMiningFleet(ctx, miningFleetIn{Fit: text, Characters: in.Characters, Ore: ore, Hours: hours})
 			if err != nil {
 				return p, err
 			}
@@ -776,7 +775,7 @@ func (d *deps) miningOnes(ctx context.Context, in opportunitiesIn, hours float64
 	case !able && p.why != "":
 		p.state, p.why = kindUnable, "nobody can fly the fits: "+p.why
 	case !able:
-		p.state, p.why = kindInput, "none of the saved fits mines what was mined or named; give mining_fit and ore"
+		p.state, p.why = kindInput, "no fit has modules for what is to be mined: ore, ice and gas each take their own; give a mining_fit and an ore that go together"
 	default:
 		p.why = "nobody buys the ore in Jita, or the fit mines nothing"
 	}
@@ -818,29 +817,64 @@ func (d *deps) miningFits(ctx context.Context, who string) (fits []string, err e
 	return fits, nil
 }
 
-// minesThat is whether a fit has modules for what is to be mined: ore, ice and
-// gas each take their own.
-func (d *deps) minesThat(ctx context.Context, fit, ore string) (bool, error) {
-	t, ok, err := d.ref.TypeByName(ctx, ore)
+// harvested says what a module or drone takes: ore, ice or gas, or "" for one
+// that takes nothing.
+func harvested(name string) string {
+	for _, no := range []string{"Upgrade", "Accelerator", "Charge", "Crystal"} { // which only help
+		if contains(name, no) {
+			return ""
+		}
+	}
+	for _, k := range [][2]string{{"Gas Cloud", "gas"}, {"Ice Harvest", "ice"}, {"Ice Mining", "ice"}, {"Mining Laser", "ore"}, {"Mining Drone", "ore"}, {"Strip Miner", "ore"}, {"Miner", "ore"}} {
+		if contains(name, k[0]) {
+			return k[1]
+		}
+	}
+	return ""
+}
+
+// fitFor is a fit without the modules and drones that take something else than
+// what is to be mined, whose yield would count as that. ok is false when it has
+// none that do.
+func (d *deps) fitFor(ctx context.Context, fit, ore string) (text string, ok bool, err error) {
+	t, known, err := d.ref.TypeByName(ctx, ore)
 	if err != nil {
-		return false, err
+		return "", false, err
 	}
-	if !ok {
-		return true, nil // which plan_mining_fleet tells
+	if text, err = d.fitText(ctx, fit); err != nil || !known { // plan_mining_fleet tells of an unknown one
+		return text, err == nil, err
 	}
-	text, err := d.fitText(ctx, fit)
-	if err != nil {
-		return false, err
-	}
-	ice := contains(text, "Ice Harvester") || contains(text, "Ice Mining Laser")
-	gas := contains(text, "Gas Cloud")
+	want := "ore"
 	switch {
 	case t.GroupID == groupHarvestableCloud:
-		return gas, nil
+		want = "gas"
 	case t.GroupName == "Ice":
-		return ice, nil
+		want = "ice"
 	}
-	return contains(text, "Strip Miner") || contains(text, "Miner I") || contains(text, "Mining Laser") && !contains(text, "Ice Mining Laser") || !ice && !gas, nil
+	right, wrong := 0, 0
+	var keep []string
+	header := true // whose name says nothing
+	for _, line := range strings.Split(text, "\n") {
+		module, _, _ := strings.Cut(line, ",")
+		takes := ""
+		if !header {
+			takes = harvested(module)
+		}
+		if strings.TrimSpace(line) != "" {
+			header = false
+		}
+		switch takes {
+		case "":
+		case want:
+			right++
+		default:
+			wrong++
+			continue
+		}
+		keep = append(keep, line)
+	}
+	// Without any that is known by name, the engine still may know what it mines.
+	return strings.Join(keep, "\n"), right > 0 || wrong == 0 && want == "ore", nil
 }
 
 // sellingOnes is what lies about and could be sold, at once or with orders.

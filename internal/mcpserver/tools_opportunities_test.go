@@ -424,3 +424,31 @@ func TestOpportunities_SellingOutages(t *testing.T) {
 		}
 	}
 }
+
+// The name of a fit says nothing about what it mines, and what takes something
+// else doesn't count.
+func TestOpportunities_FitForOre(t *testing.T) {
+	c := miners(t)
+	must(t, c.ref.ReplaceRef(ctx, "ores", store.RefData{Types: []store.RefType{{ID: veldspar, Name: "Veldspar", CategoryID: 25, Volume: .1, Published: true},
+		{ID: 5, Name: "Fullerite-C50", GroupID: groupHarvestableCloud, Volume: 1, Published: true}, {ID: 6, Name: "Blue Ice", GroupName: "Ice", CategoryID: 25, Volume: 1000, Published: true}}}))
+	const mixed = "[Venture, x]\nMining Laser Upgrade I\n\nMiner I, Veldspar\nGas Cloud Scoop I\n\nMining Drone I x2\n"
+	for _, x := range []struct {
+		fit, ore string
+		ok       bool
+		without  string
+	}{
+		{"[Venture, Gas Cloud]\nMiner I\n", "Fullerite-C50", false, ""}, {"[Venture, Ice Harvester]\nMiner I\n", "Blue Ice", false, ""}, {"[Venture, Gas Cloud]\nMiner I\n", "Veldspar", true, ""},
+		{mixed, "Fullerite-C50", true, "Miner I|Drone"}, {mixed, "Veldspar", true, "Gas"}, {mixed, "Blue Ice", false, ""}, {"[Procurer, x]\nIce Harvester I\nIce Harvester Upgrade I\n", "Veldspar", false, ""},
+	} {
+		text, ok, err := c.d.fitFor(ctx, x.fit, x.ore)
+		must(t, err)
+		if ok != x.ok || !strings.HasPrefix(text, "[") {
+			t.Errorf("%q %s: %v %q", x.fit, x.ore, ok, text)
+		}
+		for _, no := range strings.Split(x.without, "|") {
+			if no != "" && strings.Contains(text, no) {
+				t.Errorf("%s: %q", x.ore, text)
+			}
+		}
+	}
+}
