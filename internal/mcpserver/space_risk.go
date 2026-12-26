@@ -346,6 +346,49 @@ func way(from, to int64, links func(int64) []link, cost func(int64) float64) ([]
 	return nil, false
 }
 
+// wayWithin is way with at most so many jumps. The cheapest path to a system may
+// be too long to go on from, so the best is kept for each number of jumps.
+func wayWithin(from, to int64, most int, links func(int64) []link, cost func(int64) float64) ([]link, bool) {
+	type step struct {
+		from int64
+		via  link
+		cost float64
+	}
+	steps := []map[int64]step{{from: {}}}
+	best := 0
+	for n := 1; n <= most; n++ {
+		next := map[int64]step{}
+		for _, id := range slices.Sorted(maps.Keys(steps[n-1])) {
+			if id == to || id == zarzakh && id != from {
+				continue
+			}
+			for _, l := range links(id) {
+				c := cost(l.to)
+				if c < 0 {
+					continue
+				}
+				c += steps[n-1][id].cost
+				if old, ok := next[l.to]; !ok || c < old.cost {
+					next[l.to] = step{id, l, c}
+				}
+			}
+		}
+		steps = append(steps, next)
+		if s, ok := next[to]; ok && (best == 0 || s.cost < steps[best][to].cost) {
+			best = n
+		}
+	}
+	if best == 0 {
+		return nil, false
+	}
+	out := make([]link, best)
+	for n, id := best, to; n > 0; n-- {
+		s := steps[n][id]
+		out[n-1], id = s.via, s.from
+	}
+	return out, true
+}
+
 // shipSizes are the classes of what fits through a wormhole, as EVE-Scout has
 // them.
 var shipSizes = []string{"small", "medium", "large", "xlarge", "capital"}

@@ -230,9 +230,6 @@ func TestCompareRoutes(t *testing.T) {
 	if got := routes(c.ok("compare_routes", map[string]any{"from": "Alpha", "to": "Delta", "avoid": "Bravo, Carol"})); !strings.HasPrefix(got, "[shortest high_security lowest_risk] [Alpha Foxtrot") {
 		t.Errorf("avoid: %s", got)
 	}
-	if got := routes(c.ok("compare_routes", map[string]any{"from": "Alpha", "to": "Delta", "risk_tolerance": "high"})); !strings.Contains(got, "[shortest lowest_risk]") {
-		t.Errorf("no detour: %s", got)
-	}
 	for want, args := range map[string]map[string]any{"same solar": {"from": "Alpha", "to": "Alpha"}, "no way": {"from": "Alpha", "to": "Thera"}, "risk_tolerance": {"from": "Alpha", "to": "Delta", "risk_tolerance": "x"},
 		"to is empty": {"from": "Alpha", "to": " "}, "ship_size": {"from": "Alpha", "to": "Delta", "ship_size": "x"}, "give from": {"to": "Delta"}, "from 0 to": {"from": "Alpha", "to": "Delta", "max_extra_jumps": 31}} {
 		if _, e := c.call("compare_routes", args); !strings.Contains(e, want) {
@@ -289,6 +286,21 @@ func TestCompareRoutes_NamesHighSecurity(t *testing.T) {
 	out := c.ok("compare_routes", map[string]any{"from": "Alpha", "to": "Delta", "risk_tolerance": "high"})
 	if s := out["comparison"].(string); !strings.Contains(s, "0 systems below 0.5 instead of 1, for 1 more jumps") {
 		t.Error(s)
+	}
+}
+
+// The least risky route is no longer than asked for, even though the high
+// security one that is shown beside it is.
+func TestCompareRoutes_KeepsToTheDetour(t *testing.T) {
+	c := skies(t)
+	c.i.threats[bravo] = threat(3, 9, 30)
+	args := map[string]any{"from": "Alpha", "to": "Delta", "max_extra_jumps": 0}
+	if got := routes(c.ok("compare_routes", args)); !strings.HasPrefix(got, "[shortest lowest_risk] [Alpha Bravo Delta]; [high_security]") {
+		t.Error(got)
+	}
+	args["max_extra_jumps"] = 1
+	if got := routes(c.ok("compare_routes", args)); !strings.HasPrefix(got, "[shortest] [Alpha Bravo Delta]; [high_security lowest_risk]") {
+		t.Error(got)
 	}
 }
 

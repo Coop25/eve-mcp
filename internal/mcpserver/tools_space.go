@@ -434,7 +434,7 @@ func (d *deps) compareRoutes(ctx context.Context, in compareRoutesIn) (compareRo
 		y.Name = security.Sanitize(y.Name)
 		risks[id] = s.assess(y, doing, d.now())
 	}
-	calm, ok := way(start, goal.system, links, func(id int64) float64 {
+	calm, ok := wayWithin(start, goal.system, len(shortest)+detour, links, func(id int64) float64 {
 		if !looked[id] || one(id) < 0 {
 			return -1
 		}
