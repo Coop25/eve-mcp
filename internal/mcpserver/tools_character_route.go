@@ -13,6 +13,7 @@ import (
 	"github.com/Coop25/eve-mcp/internal/esidata"
 	"github.com/Coop25/eve-mcp/internal/perms"
 	"github.com/Coop25/eve-mcp/internal/security"
+	"github.com/Coop25/eve-mcp/internal/store"
 )
 
 const (
@@ -127,31 +128,27 @@ func (d *deps) planRoute(ctx context.Context, in routeIn) (routeOut, error) {
 	out.From, out.To = out.Route[0].System, out.Route[len(out.Route)-1].System
 	out.Jumps = len(answer.Route) - 1
 	out.ChosenBy = chosenBy[out.Prefer]
-	return out, d.routeDanger(ctx, answer.Route, &out)
+	d.routeDanger(ctx, answer.Route, place, &out)
+	return out, nil
 }
 
 // routeDanger tells about the kills on a way that was chosen without them.
-func (d *deps) routeDanger(ctx context.Context, route []int64, out *routeOut) error {
+func (d *deps) routeDanger(ctx context.Context, route []int64, place func(int64) livePlace, out *routeOut) {
 	ids := route
 	if len(ids) > mostThreats {
 		ids = ids[:mostThreats]
 		out.Notes.add("only the first %d systems were looked at for kills", mostThreats)
 	}
-	systems, err := d.ref.Systems(ctx, ids)
-	if err != nil {
-		return err
-	}
 	s := d.lookAt(ctx, ids, out.Notes.add)
 	out.Basis, out.Unknown = s.basis, len(route)-len(ids)
 	var bad []riskOut
 	for _, id := range ids {
-		y, ok := systems[id]
-		if !ok { // its security is not known, so nothing can be said
+		p := place(id)
+		if p.security == nil { // its security is not known, so nothing can be said
 			out.Unknown++
 			continue
 		}
-		y.Name = security.Sanitize(y.Name)
-		switch r := s.assess(y, travelling, d.now()); r.Level {
+		switch r := s.assess(store.RefSystem{ID: id, Name: p.name, Security: *p.security}, travelling, d.now()); r.Level {
 		case riskUnknown:
 			out.Unknown++
 		case riskElevated, riskHigh:
@@ -164,7 +161,6 @@ func (d *deps) routeDanger(ctx context.Context, route []int64, out *routeOut) er
 	}
 	out.Notes.add("this way was chosen by %s, not by kills; compare_routes finds the one with the least risk", out.ChosenBy)
 	out.Notes.add("%s", notSafe)
-	return nil
 }
 
 // noAnswer hides why a public request failed. Its error has no IDs in it.
