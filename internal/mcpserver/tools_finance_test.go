@@ -107,13 +107,14 @@ func TestPlanFinances(t *testing.T) {
 	if o["hours_per_week_needed"] != 6.6 {
 		t.Errorf("%v", o)
 	}
-	// 800 PLEX are missing: 4.8 billion, 1 from the wallets, the rest at 0.4 in 30 days.
+	// 800 PLEX are missing: 500 at 5 million and 300 at 7, 1 billion from the wallets, the rest at 0.4 in 30 days.
 	s := out["plex_savings"].(map[string]any)
-	if s["plex_owned"] != 300.0 || s["plex_missing"] != 800.0 || s["cost_of_missing"] != 4.8e9 || s["payable_now"] != 1e9 || s["days_to_goal"] != 285.0 || s["date"] != "2027-10-03" {
+	if s["plex_owned"] != 300.0 || s["plex_missing"] != 800.0 || s["cost_of_missing"] != 4.6e9 || s["payable_now"] != 1e9 || s["days_to_goal"] != 270.0 || s["date"] != "2027-09-18" {
 		t.Errorf("%v", s)
 	}
 	x := out["expansion"].(map[string]any)
-	if x["each_must_earn_per_30_days"] != 3e9 || x["current_accounts_earn_on_average"] != 3.2e9 || !strings.HasPrefix(x["assessment"].(string), "pays for itself if") || !strings.Contains(x["assessment"].(string), "does not cover it while") {
+	// Its 500 PLEX come after the others', at 7 million.
+	if x["each_must_earn_per_30_days"] != 3.5e9 || x["current_accounts_earn_on_average"] != 3.2e9 || !strings.HasPrefix(x["assessment"].(string), "does not pay for itself") || !strings.Contains(x["assessment"].(string), "does not cover it while") {
 		t.Errorf("%v", x)
 	}
 	if f := list(out["forecast"]); len(f) != 4 || f[0]["wallets"] != 1.04e10 {

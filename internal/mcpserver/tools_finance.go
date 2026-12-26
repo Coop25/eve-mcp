@@ -360,7 +360,7 @@ type planFinancesIn struct {
 }
 
 type plexOut struct {
-	Price     float64 `json:"isk_per_plex" jsonschema:"on average, to buy at once what is needed for a month and for the savings goal"`
+	Price     float64 `json:"isk_per_plex" jsonschema:"on average, to buy at once the bigger of a month's Omega and what the savings goal lacks; the more PLEX, the higher, so each cost here is at the price of its own amount"`
 	BuyOrders float64 `json:"highest_buy_order,omitempty" jsonschema:"about what it costs with patience"`
 	Source    string  `json:"source"`
 	AsOf      string  `json:"prices_from,omitempty"`
@@ -500,10 +500,15 @@ func (d *deps) planFinances(ctx context.Context, in planFinancesIn) (planFinance
 	// The price is that of all that is needed: many PLEX cost more than one.
 	perMonth := func(accounts int) float64 { return float64(accounts*plex) * monthDays / float64(days) }
 	missing := max(int64(savings)-owned, 0)
-	cost, err := d.plexCost(ctx, in.PLEXPrice, max(1, int64(math.Ceil(perMonth(accounts))), missing), &out)
+	cost, err := d.plexCost(ctx, in.PLEXPrice, &out)
 	if err != nil {
 		return out, err
 	}
+	monthly := func(accounts int) float64 {
+		p := perMonth(accounts)
+		return p * cost(int64(math.Ceil(p)))
+	}
+	out.PLEX.Price = isk(cost(max(1, int64(math.Ceil(perMonth(accounts))), missing)))
 	hours := cmp.Or(in.HoursPerWeek, g.HoursPerWeek)
 
 	net, known := 0.0, false
@@ -537,7 +542,7 @@ func (d *deps) planFinances(ctx context.Context, in planFinancesIn) (planFinance
 
 	left := net
 	if accounts > 0 {
-		month := perMonth(accounts) * cost
+		month := monthly(accounts)
 		left -= month
 		o := &omegaOut{Accounts: accounts, PLEX: plex, Days: days, PerMonth: isk(month), Status: "unknown", needISK: need(month)}
 		if known {
@@ -552,7 +557,7 @@ func (d *deps) planFinances(ctx context.Context, in planFinancesIn) (planFinance
 		out.Omega = o
 	}
 	if savings > 0 {
-		s := &savingsOut{Goal: savings, Owned: owned, Missing: missing, Cost: isk(float64(missing) * cost)}
+		s := &savingsOut{Goal: savings, Owned: owned, Missing: missing, Cost: isk(float64(missing) * cost(missing))}
 		s.FromNow = isk(min(max(out.Wallet-reserve, 0), s.Cost))
 		rest := s.Cost - s.FromNow
 		if rest <= 0 || known && left > 0 {
@@ -577,7 +582,7 @@ func (d *deps) planFinances(ctx context.Context, in planFinancesIn) (planFinance
 		}
 	}
 	if in.More > 0 {
-		each := perMonth(1) * cost
+		each := (monthly(accounts+in.More) - monthly(accounts)) / float64(in.More) // on top of the others
 		x := &expandOut{Accounts: in.More, PerMonth: isk(each * float64(in.More)), EachMust: isk(each), Pays: "unknown: what an account of yours earns now is not known"}
 		if n := earned.accounts(); known && n > 0 {
 			avg := isk(net / float64(n))
@@ -663,20 +668,22 @@ func (d *deps) earnings(ctx context.Context, chars []store.Character, days int) 
 	return e, nil
 }
 
-// plexCost is what one PLEX costs when so many are bought at once.
-func (d *deps) plexCost(ctx context.Context, given float64, n int64, out *planFinancesOut) (float64, error) {
+// plexCost tells what one PLEX costs when so many are bought at once.
+func (d *deps) plexCost(ctx context.Context, given float64, out *planFinancesOut) (func(n int64) float64, error) {
 	if given > 0 {
 		out.PLEX = plexOut{Price: given, Source: "as given"}
-		return given, nil
+		return func(int64) float64 { return given }, nil
 	}
 	book, ok := d.booksAt(ctx, jitaHub(), []int32{market.PLEX}, &out.answered)[market.PLEX]
 	q := book.Quote()
 	if !ok || q.Sell == 0 {
-		return 0, userError("EVE did not answer for the price of PLEX; try again in a minute, or give plex_price")
+		return nil, userError("EVE did not answer for the price of PLEX; try again in a minute, or give plex_price")
 	}
 	out.PLEX = plexOut{Price: q.Sell, BuyOrders: q.Buy, Source: "the PLEX market, which is one for all of EVE", AsOf: optionalTime(book.Updated)}
-	if f := book.Take(n, false); f.Quantity > 0 {
-		out.PLEX.Price = isk(f.Total / float64(f.Quantity))
-	}
-	return out.PLEX.Price, nil
+	return func(n int64) float64 {
+		if f := book.Take(n, false); f.Quantity > 0 {
+			return f.Total / float64(f.Quantity)
+		}
+		return q.Sell
+	}, nil
 }
