@@ -265,10 +265,15 @@ func (d *deps) change(ctx context.Context, p *alertPrefs, in setAlertsIn) (err e
 		}
 	}
 	if in.Prices != nil {
-		if _, err := d.watches(ctx, *in.Prices); err != nil {
+		list, err := d.watches(ctx, *in.Prices)
+		if err != nil {
 			return err
 		}
-		p.Prices = security.Sanitize(strings.ReplaceAll(strings.TrimSpace(*in.Prices), "\n", "; "))
+		words := make([]string, len(list)) // written anew, so that it reads the same later
+		for i, w := range list {
+			words[i] = fmt.Sprintf("%s %s %s", w.name, map[bool]string{true: "<", false: ">"}[w.below], strconv.FormatFloat(w.price, 'f', -1, 64))
+		}
+		p.Prices = strings.Join(words, "; ")
 	}
 	if in.Webhook != nil {
 		if p.Webhook = ""; strings.TrimSpace(*in.Webhook) != "" {

@@ -140,6 +140,17 @@ func TestSettings_AtTheSameTime(t *testing.T) {
 	}
 }
 
+func TestAlerts_ManyPrices(t *testing.T) {
+	c := characterSetup(t)
+	c.ok("set_alerts", map[string]any{"prices": strings.Repeat("rifter < 500,000\n", mostWatches)})
+	p, err := setting[alertPrefs](ctx, c.st, alertsSetting)
+	must(t, err)
+	list, err := (&deps{ref: c.ref}).watches(ctx, p.Prices)
+	if err != nil || len(list) != mostWatches || !strings.HasPrefix(p.Prices, "Rifter < 500000; ") {
+		t.Errorf("%d %v %q", len(list), err, p.Prices)
+	}
+}
+
 func TestAlerts_QuietPastMidnight(t *testing.T) {
 	p := alertPrefs{QuietFrom: "22:00", QuietTo: "07:00"}
 	for at, want := range map[string]bool{"21:59": false, "22:00": true, "00:30": true, "06:59": true, "07:00": false} {
