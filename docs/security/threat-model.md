@@ -57,6 +57,9 @@ Internet ──► Cloudflare edge (US only, rate limit) ──► cloudflared (
                          eve.<domain>              └─► 127.0.0.1:8090 panel ─┴─► encrypted SQLite
 eve-mcp sync worker ──► ESI / EVE SSO / EVE Ref (outbound only)
 panel ──► Discord (outbound only)
+eve-mcp ──► the EVE Threat Server, if one is set: solar system IDs only (outbound only)
+eve-mcp ──► api.eve-scout.com, for wormholes: nothing of anybody's (outbound only)
+eve-mcp ──► discord.com, to a user's own webhook, if they set one (outbound only)
 eve-mcp ──► openai.com, for ChatGPT's addresses (outbound only)
 eve-mcp ──► registry.npmjs.org, for the ship data of `check_fit` and `find_modules` (outbound only)
 ```

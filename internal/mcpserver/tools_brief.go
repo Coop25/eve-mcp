@@ -3,7 +3,9 @@ package mcpserver
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/Coop25/eve-mcp/internal/perms"
@@ -20,6 +22,18 @@ const (
 
 type briefIn struct {
 	Characters string `json:"characters,omitempty" jsonschema:"a character name, an account label, or all (the default)"`
+	Short      bool   `json:"short,omitempty" jsonschema:"only the priorities, wallet and net worth, such as to be read aloud; the lists then stay empty"`
+}
+
+type briefSlots struct {
+	Character string `json:"character"`
+	Free      string `json:"free_slots"`
+}
+
+type briefHome struct {
+	System string   `json:"system"`
+	Risk   string   `json:"risk" jsonschema:"lower, elevated, high, or unknown, which is not safe"`
+	Why    []string `json:"why"`
 }
 
 type briefQueue struct {
@@ -30,6 +44,10 @@ type briefQueue struct {
 
 type briefOut struct {
 	Since         string            `json:"since" jsonschema:"what happened is from here on"`
+	Priorities    []string          `json:"priorities" jsonschema:"what needs doing, the most urgent first, in short sentences"`
+	IdleSlots     []briefSlots      `json:"idle_job_slots,omitempty" jsonschema:"of characters who have jobs or skills for more than one"`
+	Home          *briefHome        `json:"home_system,omitempty" jsonschema:"danger where the user said they live; absent when no home system is stored"`
+	Goals         *goals            `json:"goals,omitempty" jsonschema:"what the user stored; plan_finances tells how far they are"`
 	SkillQueues   []briefQueue      `json:"skill_queues" jsonschema:"only those that need something"`
 	JobsReady     []jobOut          `json:"jobs_ready_to_deliver"`
 	JobsEnding    []jobOut          `json:"jobs_ending_within_24h"`
@@ -76,7 +94,7 @@ type briefEvent struct {
 
 func (d *deps) briefTools() []tool {
 	return []tool{newTool("daily_brief", "What happened to my characters in the last 24 hours and what needs me now: skill queues, industry jobs, planets, contracts, market orders, wallet, net worth, kills and losses, and where it is turned on mail, notifications and events. "+
-		"Use it for questions like \"what's up\" or \"what should I do today\"; the other tools have the details.",
+		"Begins with the priorities; short gives only those. Use it for questions like \"what's up\" or \"what should I do today\"; find_opportunities tells what earns the most, and the other tools have the details.",
 		Public, guarded(d, "daily_brief", d.dailyBrief))}
 }
 
@@ -165,6 +183,21 @@ func (d *deps) dailyBrief(ctx context.Context, in briefIn) (briefOut, error) {
 		return out, err
 	}
 	out.JobsReady = firstOf(&out, "jobs_ready_to_deliver", jobs.Ready, jobs.ReadyOmitted)
+	for _, s := range jobs.Slots {
+		var free []string
+		for _, k := range []struct {
+			name string
+			slotsOut
+		}{{"manufacturing", s.Manufacturing}, {"science", s.Science}, {"reactions", s.Reactions}} {
+			// Everybody has one slot; more of them took training.
+			if k.Total > 1 && k.Used < k.Total {
+				free = append(free, fmt.Sprintf("%d of %d %s", k.Total-k.Used, k.Total, k.name))
+			}
+		}
+		if len(free) > 0 {
+			out.IdleSlots = append(out.IdleSlots, briefSlots{s.Character, strings.Join(free, ", ")})
+		}
+	}
 	ending := slices.DeleteFunc(slices.Clone(jobs.Running), func(j jobOut) bool { return !soon(j.Ends, briefDay) })
 	if len(ending) < len(jobs.Running) {
 		jobs.RunningOmitted = 0 // they end later still
@@ -251,7 +284,75 @@ func (d *deps) dailyBrief(ctx context.Context, in briefIn) (briefOut, error) {
 			out.Waiting++
 		}
 	}
+	g, err := d.goals(ctx)
+	if err != nil {
+		return out, err
+	}
+	if g != (goals{}) {
+		out.Goals = &g
+	}
+	if g.Home != "" {
+		y, ok, err := d.ref.SystemByName(ctx, g.Home)
+		if err != nil {
+			return out, err
+		}
+		if ok {
+			r := d.lookAt(ctx, []int64{y.ID}, func(string, ...any) {}).assess(y, travelling, now)
+			out.Home = &briefHome{security.Sanitize(r.System), r.Level, r.Why}
+		}
+	}
+	out.Priorities = out.priorities()
+	if in.Short {
+		out = briefOut{Since: out.Since, Priorities: out.Priorities, Wallet: out.Wallet, NetWorth: out.NetWorth, Home: out.Home, Notes: out.Notes, DataAsOf: out.DataAsOf, Waiting: out.Waiting, SkillQueues: []briefQueue{},
+			JobsReady: []jobOut{}, JobsEnding: []jobOut{}, Colonies: []briefColony{}, Contracts: []contractOut{}, OrdersEnded: []endedOut{}, OrdersBeaten: []orderOut{}, Kills: []killOut{},
+			Notifications: []notificationOut{}, UnreadMail: []mailOut{}, Events: []briefEvent{}}
+	}
 	return out, nil
+}
+
+// priorities puts what needs doing into short sentences.
+func (b *briefOut) priorities() []string {
+	out := []string{}
+	say := func(n int, format string, args ...any) {
+		if n > 0 {
+			out = append(out, fmt.Sprintf(format, args...))
+		}
+	}
+	names := func(state string) (l []string) {
+		for _, q := range b.SkillQueues {
+			if q.State == state {
+				l = append(l, q.Character)
+			}
+		}
+		return l
+	}
+	for _, q := range []struct{ state, says string }{{"empty", "Fill the empty skill queue of %s."}, {"paused", "The skill queue of %s is paused."}} {
+		if l := names(q.state); len(l) > 0 {
+			say(1, q.says, strings.Join(l, ", "))
+		}
+	}
+	if b.Home != nil && b.Home.Risk == riskHigh {
+		say(1, "It is dangerous in %s now: %s.", b.Home.System, strings.Join(b.Home.Why, "; "))
+	}
+	count := func(name string, shown int) int { return shown + b.More[name] }
+	say(b.Waiting, "%d actions wait for your approval on the panel.", b.Waiting)
+	n := count("jobs_ready_to_deliver", len(b.JobsReady))
+	say(n, "Deliver %d finished industry jobs.", n)
+	n = count("colonies_needing_attention", len(b.Colonies))
+	say(n, "Look after %d planetary colonies.", n)
+	n = count("contracts_needing_attention", len(b.Contracts))
+	say(n, "%d contracts need attention.", n)
+	for _, s := range b.IdleSlots {
+		say(1, "%s has free job slots: %s.", s.Character, s.Free)
+	}
+	n = count("market_orders_beaten", len(b.OrdersBeaten))
+	say(n, "%d market orders are no longer the best price.", n)
+	if l := names("ends_within_24h"); len(l) > 0 {
+		say(1, "The skill queue of %s ends within a day.", strings.Join(l, ", "))
+	}
+	n = count("jobs_ending_within_24h", len(b.JobsEnding))
+	say(n, "%d industry jobs end within a day.", n)
+	return out
 }
 
 func (d *deps) briefSocial(ctx context.Context, in briefIn, soon func(string, time.Duration) bool, part func(string, []string, error) (bool, error), out *briefOut) error {

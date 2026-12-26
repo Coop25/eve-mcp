@@ -110,6 +110,9 @@ type facilitySystem struct {
 	Security   float64       `json:"security"`
 	Jumps      int           `json:"jumps"`
 	Indices    *indicesOut   `json:"cost_index_percent,omitempty" jsonschema:"what a job costs there for each activity, as a share of its estimated value and before tax; absent when EVE gives none"`
+	Risk       string        `json:"risk" jsonschema:"danger in space there: lower, elevated, high, or unknown, which is not safe"`
+	RiskScore  float64       `json:"risk_score" jsonschema:"0 to 100, this server's own weighting"`
+	RiskWhy    []string      `json:"risk_why,omitempty"`
 	Facilities []facilityOut `json:"facilities"`
 }
 
@@ -210,6 +213,19 @@ func (d *deps) findFacilities(ctx context.Context, in facilitiesIn) (facilitiesO
 		hidden += n - len(s.Facilities)
 	}
 	out.Omitted = hidden
+	var shown []int64
+	for _, s := range out.Systems {
+		shown = append(shown, s.SystemID)
+	}
+	if len(shown) > 0 {
+		danger := d.lookAt(ctx, shown, a.note)
+		for i := range out.Systems {
+			s := &out.Systems[i]
+			r := danger.assess(near.systems[s.SystemID], hauling, d.now())
+			s.Risk, s.RiskScore, s.RiskWhy = r.Level, r.Score, r.Why
+		}
+		a.note("the danger is that of hauling in the system itself; compare_routes has the way there. %s", notSafe)
+	}
 	a.note("player structures are not in EVE's public data: only those of my own corporation or that my characters had to do with are here, and others may be near. The game's Industry window shows those a character may use, with their services, tax and bonuses")
 	out.Notes = a.Notes
 	return out, nil

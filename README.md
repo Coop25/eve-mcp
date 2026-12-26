@@ -29,6 +29,11 @@ You ask in your own words, and the program you connected picks the tool.
 | About | Tools |
 | --- | --- |
 | Characters and skills | `list_characters`, `get_character_sheet`, `get_skills`, `get_skill_queue`, `can_fly`, `plan_skills`, `check_fit`, `find_modules`, `get_fittings`, `get_standing_and_loyalty`, `get_kills`, `get_activities`, `plan_route` |
+| Mining fleet and skill advice | `plan_mining_fleet`, `rank_skills` |
+| Assets and opportunities | `review_assets`, `shopping_list`, `find_opportunities` |
+| Alerts | `get_alerts`, `set_alerts` |
+| Finances and goals | `get_finances`, `plan_finances`, `get_goals`, `set_goals` |
+| Danger and ways through space | `check_threats`, `compare_routes`, `find_wormholes`, `check_data_sources` |
 | Money and belongings | `get_net_worth`, `search_assets`, `get_asset_summary`, `get_wallet`, `get_market_activity`, `get_contracts` |
 | Markets | `get_prices`, `compare_markets`, `get_market_history`, `find_arbitrage` |
 | Industry | `get_industry_jobs`, `get_blueprints`, `get_planets`, `get_mining`, `blueprint_profits`, `build_plan`, `find_manufacturing`, `find_industry_facilities` |
@@ -73,6 +78,30 @@ What EVE's API doesn't tell, and what the answers therefore leave out:
 - Demand is estimated from past trade. A month's profit is an estimate, not a promise.
 - Reading everything on offer in The Forge takes about a minute. The first search there may
   ask you to try again shortly.
+
+### Danger, wormholes, money and alerts
+
+- "What is the safest way from Jita to Amarr with a freighter?"
+- "Can my income pay for the Omega time of three accounts?"
+- "What do my miners bring in together, and what if one of them flies an Orca?"
+- "What should Zed train next to mine more?"
+- "What is lying around that I could sell?"
+- "What earns the most today, with two hours and 3 billion ISK?"
+
+What to know about the answers:
+
+- **No system and no route is ever called safe.** Without an EVE Threat Server only EVE's own count
+  of the last hour's kills is known, and everything beyond that is said to be unknown.
+- Wormholes come from [EVE-Scout](https://www.eve-scout.com), which lists what its members found
+  from Thera and Turnur. One may be gone, or too small by now. Static and unreported ones are not known.
+- Omega prices aren't in EVE's API. 500 PLEX for 30 days is assumed until you say otherwise, and
+  PLEX in the vault counts only when you tell how much.
+- Income is what the wallets show. How long you played isn't in any data, so ISK an hour needs
+  your own number of hours.
+- Goals (`set_goals`) and alerts (`set_alerts`) are stored encrypted with your other data. Alerts
+  are off until you turn them on. They can go to a Discord webhook of your own; what they say is
+  then in that channel, so use one only you can read.
+- Nothing is ever sold, moved, bought or trained for you.
 
 EVE forgets old wallet entries, kills and mining after some weeks or months. This server keeps
 what it has fetched, so its history grows from the day you add a character.
@@ -625,6 +654,7 @@ The security documents win over every other document. Read them before changing 
 [architecture](docs/security/security-architecture.md) (with the
 [list of alerts](docs/security/security-architecture.md#3-bans-rate-limits-alerts)) and
 [requirements](docs/security/security-requirements.md).
+What the last big upgrade added, and what it leaves open, is in [its report](docs/intelligence-upgrade.md).
 
 Go 1.26; the right toolchain downloads itself.
 

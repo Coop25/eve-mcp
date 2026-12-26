@@ -1,0 +1,185 @@
+package mcpserver
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Coop25/eve-mcp/internal/accounts"
+	"github.com/Coop25/eve-mcp/internal/intel"
+	"github.com/Coop25/eve-mcp/internal/market"
+	"github.com/Coop25/eve-mcp/internal/store"
+)
+
+// alertToolNames are the tools of alerts.go that TestPublic_ToolSet expects.
+var alertToolNames = []string{"get_alerts", "set_alerts"}
+
+// alertCalls are calls that work, for TestIsolation_Tools.
+var alertCalls = map[string]map[string]any{"get_alerts": {}, "set_alerts": {"every_minutes": 30}}
+
+const hookURL = "https://discord.com/api/webhooks/123/very-secret_1"
+
+func TestAlerts_Settings(t *testing.T) {
+	c := characterSetup(t)
+	out := c.ok("get_alerts", nil)
+	if out["enabled"] != false || out["every_minutes"] != 60.0 || len(out["kinds"].([]any)) != len(alertKinds) {
+		t.Errorf("%v", out)
+	}
+	out = c.ok("set_alerts", map[string]any{"enabled": true, "kinds": "losses, prices", "quiet_hours": "22:00 - 07:00", "discord_webhook": hookURL, "prices": "Rifter < 500,000"})
+	if s := fmt.Sprint(out); out["sends_to_discord"] != true || strings.Contains(s, "secret") || out["quiet_hours"] != "22:00-07:00" {
+		t.Errorf("%s", s)
+	}
+	for _, bad := range []map[string]any{{"discord_webhook": "http://discord.com/api/webhooks/1/x"}, {"discord_webhook": "https://discord.com.evil.example/api/webhooks/1/x"}, {"discord_webhook": "https://169.254.169.254/api/webhooks/1/x"},
+		{"discord_webhook": "https://discord.com@evil.example/api/webhooks/1/x"}, {"discord_webhook": "https://discord.com/api/webhooks/1/../../users"}, {"discord_webhook": "https://discord.com:8443/api/webhooks/1/x"},
+		{"kinds": "gossip"}, {"every_minutes": 5}, {"cooldown_hours": 0}, {"quiet_hours": "late"}, {"wallet_below": -1}, {"prices": "Rifter 5"}, {"prices": "Cheese < 5"}} {
+		if _, e := c.call("set_alerts", bad); e == "" {
+			t.Errorf("%v is taken", bad)
+		}
+	}
+	if out = c.ok("set_alerts", map[string]any{"discord_webhook": "", "kinds": "all"}); out["sends_to_discord"] != false || out["enabled"] != true || len(out["kinds"].([]any)) != len(alertKinds) {
+		t.Errorf("%v", out)
+	}
+}
+
+func TestAlerts_Check(t *testing.T) {
+	c := characterSetup(t)
+	now := t0
+	c.m.jita = map[int32]market.Quote{rifter: {Buy: 3e5, Sell: 4e5}}
+	c.i.threats = map[int64]intel.Threat{jitaID: threat(9, 40, 90)}
+	c.ok("set_goals", map[string]any{"home_system": "Jita"})
+	d := &deps{st: c.st, ref: c.ref, esi: c.f, market: c.m, intel: c.i, now: func() time.Time { return now }}
+	var sent []string
+	var fails error
+	check := func() {
+		t.Helper()
+		must(t, d.checkAlerts(ctx, func(_ context.Context, to, text string) error {
+			if to != hookURL {
+				t.Errorf("sent to %s", to)
+			}
+			if fails == nil {
+				sent = append(sent, text)
+			}
+			return fails
+		}))
+	}
+	if check(); len(sent) != 0 || len(c.f.asked) != 0 {
+		t.Fatalf("not turned on, yet %v", sent)
+	}
+	c.ok("set_alerts", map[string]any{"enabled": true, "discord_webhook": hookURL, "prices": "Rifter < 500000; Rifter > 400000", "cooldown_hours": 2})
+	fails = errors.New("Discord did not answer")
+	if check(); !strings.Contains(fmt.Sprint(c.ok("get_alerts", nil)["last_delivery_problem"]), "did not answer") || len(list(c.ok("get_alerts", nil)["recent"])) != 0 {
+		t.Error("what was not delivered counts as told")
+	}
+	fails = nil
+	if check(); len(sent) != 0 {
+		t.Error("checked again before its time")
+	}
+	now = now.Add(time.Hour)
+	check()
+	if len(sent) != 1 || !strings.Contains(sent[0], "Rifter sells for 400000") || strings.Contains(sent[0], "is bought for") || !strings.Contains(sent[0], "high danger in Jita") || !strings.Contains(sent[0], "Zed: the skill queue is") {
+		t.Fatalf("%q", sent)
+	}
+	if len(c.f.asked) != 0 {
+		t.Errorf("EVE was asked for %v", c.f.asked)
+	}
+	now = now.Add(time.Hour)
+	if check(); len(sent) != 1 {
+		t.Errorf("told twice: %q", sent)
+	}
+	// New things are told at once, old ones after the cooldown.
+	c.m.jita[rifter] = market.Quote{Buy: 4.5e5, Sell: 4.6e5}
+	if check(); len(sent) != 1 {
+		t.Error("too early")
+	}
+	now = now.Add(time.Hour)
+	if check(); len(sent) != 2 || !strings.Contains(sent[1], "is bought for 450000") || !strings.Contains(sent[1], "sells for") {
+		t.Errorf("%q", sent)
+	}
+	// Nothing in the quiet hours; it is 15:00.
+	c.ok("set_alerts", map[string]any{"quiet_hours": "14:00-20:00"})
+	now = now.Add(4 * time.Hour)
+	if check(); len(sent) != 2 {
+		t.Error("sent in the quiet hours")
+	}
+	now = now.Add(2 * time.Hour)
+	if check(); len(sent) != 3 {
+		t.Error("nothing after the quiet hours")
+	}
+	if l := list(c.ok("get_alerts", nil)["recent"]); len(l) < 3 || l[0]["sent_to_discord"] != true || l[0]["at"] != "2026-12-22T21:00:00Z" {
+		t.Errorf("%v", l)
+	}
+}
+
+func TestAlerts_QuietPastMidnight(t *testing.T) {
+	p := alertPrefs{QuietFrom: "22:00", QuietTo: "07:00"}
+	for at, want := range map[string]bool{"21:59": false, "22:00": true, "00:30": true, "06:59": true, "07:00": false} {
+		h, _ := time.Parse("15:04", at)
+		if p.quiet(h) != want {
+			t.Errorf("%s: %v", at, !want)
+		}
+	}
+}
+
+// Each user is told of their own characters only, at their own address, and
+// one who is suspended of nothing. No log line has the address.
+func TestAlerts_IsolationOfUsers(t *testing.T) {
+	e := newEndpoint(t)
+	b := e.users.Of(e.users.B).Store
+	seedChar(t, b, 900000001, "Quorra")
+	hookB := "https://discord.com/api/webhooks/456/bert-secret"
+	for st, hook := range map[*store.User]string{e.st: hookURL, b: hookB} {
+		must(t, putSetting(ctx, st, alertsSetting, alertPrefs{Enabled: true, Webhook: hook, Kinds: []string{"skill_queue"}}))
+	}
+	got := map[string]string{}
+	status := 204
+	w := &Watcher{users: e.users.Registry, log: e.sec.Log, deps: func(sp *accounts.Space) *deps {
+		return &deps{st: sp.Store, ref: e.ref, esi: &fakeESI{}, market: &fakeMarket{}, intel: &fakeIntel{}, now: e.sec.Now, log: e.sec.Log}
+	}, http: &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+		var m struct{ Content string }
+		must(t, json.NewDecoder(r.Body).Decode(&m))
+		got[r.URL.String()] += m.Content
+		if r.Header.Get("Authorization") != "" {
+			t.Error("a token was sent")
+		}
+		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader("")), Header: http.Header{}}, nil
+	})}}
+	w.check(ctx)
+	if len(got) != 2 || !strings.Contains(got[hookURL], "Zed") || strings.Contains(got[hookURL], "Quorra") || !strings.Contains(got[hookB], "Quorra") || strings.Contains(got[hookB], "Zed") {
+		t.Errorf("%v", got)
+	}
+	clear(got)
+	must(t, e.users.Suspend(ctx, e.users.B.ID))
+	e.now, status = e.now.Add(24*time.Hour), 500
+	w.check(ctx)
+	if _, ok := got[hookB]; ok || len(got) != 1 {
+		t.Errorf("after suspending: %v", got)
+	}
+	s, err := setting[alertState](ctx, e.st, alertedSetting)
+	must(t, err)
+	if !strings.Contains(s.Failed, "HTTP 500") || strings.Contains(s.Failed+e.logs.String(), "secret") {
+		t.Errorf("%q %s", s.Failed, e.logs)
+	}
+}
+
+// A webhook is a credential, and goals are nobody else's business.
+func TestSettings_NotAudited(t *testing.T) {
+	e := newEndpoint(t)
+	e.serve(&fakeESI{answer: staticAnswers}, func(*accounts.Space) []tool { return nil })
+	for tool, args := range map[string]map[string]any{"set_alerts": {"discord_webhook": hookURL}, "set_goals": {"activities": "secret plans"}} {
+		if w := e.request(call(tool, args)); w.Code != 200 || strings.Contains(w.Body.String(), `"isError":true`) {
+			t.Fatalf("%s: %s", tool, w.Body)
+		}
+		if r := e.auditRows()[0]; r.Tool != tool || r.Outcome != "ok" || !strings.HasPrefix(r.Args, `{"bytes":`) || strings.Contains(r.Args, "secret") {
+			t.Errorf("%+v", r)
+		}
+	}
+	if strings.Contains(e.logs.String(), "secret") {
+		t.Error(e.logs)
+	}
+}

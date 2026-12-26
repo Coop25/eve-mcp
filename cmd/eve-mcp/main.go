@@ -24,6 +24,7 @@ import (
 	"github.com/Coop25/eve-mcp/internal/discord"
 	"github.com/Coop25/eve-mcp/internal/dogma"
 	"github.com/Coop25/eve-mcp/internal/esi"
+	"github.com/Coop25/eve-mcp/internal/intel"
 	"github.com/Coop25/eve-mcp/internal/market"
 	"github.com/Coop25/eve-mcp/internal/mcpserver"
 	"github.com/Coop25/eve-mcp/internal/oauth"
@@ -158,6 +159,9 @@ func serve(ctx context.Context, cfg config.Config, o options) error {
 	prices := market.New(eveAPI, time.Now)
 	worker.Prices, worker.Types = prices, ref
 
+	space := intel.New(intel.Options{ThreatURL: cfg.ThreatServerURL, ThreatToken: cfg.ThreatServerToken, ScoutURL: cfg.EVEScoutURL,
+		UserAgent: config.UserAgent()}, eveAPI, time.Now)
+
 	limits := mcpserver.NewLimits()
 	o.discord.ClientID, o.discord.ClientSecret = cfg.DiscordClientID, cfg.DiscordClientSecret
 	panelDeps := web.Deps{
@@ -173,7 +177,7 @@ func serve(ctx context.Context, cfg config.Config, o options) error {
 		return err
 	}
 	publicSec := mcpserver.Security{Users: users, Resource: resource, Bans: bans, Audit: audit, Log: log, Now: time.Now, Limits: limits}
-	public := mcpserver.PublicMux(mcpserver.Handler(ref, worker, prices, fits, publicSec), publicSec)
+	public := mcpserver.PublicMux(mcpserver.Handler(ref, worker, prices, fits, space, publicSec), publicSec)
 
 	panelLn, err := net.Listen("tcp", cfg.PanelListenAddr)
 	if err != nil {
@@ -192,6 +196,7 @@ func serve(ctx context.Context, cfg config.Config, o options) error {
 	bg.Go(func() { loadDogma(ctx, cfg.DogmaDataURL, fits, log) })
 	bg.Go(func() { users.Watch(ctx, usersPoll) })
 	bg.Go(func() { _ = worker.Run(ctx) })
+	bg.Go(func() { mcpserver.NewWatcher(ref, worker, prices, space, publicSec).Run(ctx) })
 	bg.Go(func() { prune(ctx, users, audit, log) })
 	bg.Go(func() { refreshClouds(ctx, bans.Clouds, log) })
 	if cfg.LocalPanelURL != "" {

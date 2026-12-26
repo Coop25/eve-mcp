@@ -36,6 +36,7 @@ type deps struct {
 	esi    userESI
 	market Market
 	fits   Fits // nil without the engine
+	intel  Intel
 	now    func() time.Time
 	log    *slog.Logger
 }
@@ -84,7 +85,7 @@ func (t tool) needs(options ...string) tool {
 }
 
 func (d *deps) tools() []tool {
-	return slices.Concat(d.basicTools(), d.briefTools(), d.moneyTools(), d.marketTools(), d.industryTools(), d.characterTools(), d.socialTools(), d.actionTools(), d.corporationTools())
+	return slices.Concat(d.basicTools(), d.briefTools(), d.moneyTools(), d.financeTools(), d.planningTools(), d.alertTools(), d.marketTools(), d.industryTools(), d.characterTools(), d.spaceTools(), d.socialTools(), d.actionTools(), d.corporationTools())
 }
 
 func (d *deps) basicTools() []tool {
