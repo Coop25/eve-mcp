@@ -2,6 +2,8 @@
 FROM --platform=$BUILDPLATFORM golang:1.26.12@sha256:32e4116251cf38ec753a68834050bf4c973d3fd6678ffc02a0d932d1bcd4b0f3 AS build
 WORKDIR /src
 ARG VERSION=dev
+ARG COMMIT=
+ARG BUILT_AT=
 ARG TARGETOS
 ARG TARGETARCH
 COPY go.mod go.sum ./
@@ -9,7 +11,7 @@ RUN go mod download
 COPY cmd ./cmd
 COPY internal ./internal
 RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-amd64} go build -trimpath \
-      -ldflags "-s -w -X github.com/Coop25/eve-mcp/internal/config.Version=${VERSION}" \
+      -ldflags "-s -w -X github.com/Coop25/eve-mcp/internal/config.Version=${VERSION} -X github.com/Coop25/eve-mcp/internal/config.Commit=${COMMIT} -X github.com/Coop25/eve-mcp/internal/config.BuiltAt=${BUILT_AT}" \
       -o /out/eve-mcp ./cmd/eve-mcp \
  && mkdir -m 700 /out/data
 

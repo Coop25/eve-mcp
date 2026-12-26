@@ -73,6 +73,7 @@ func traders(t *testing.T) *caller {
 	}
 	made, err := c.ref.Blueprints(ctx, []int32{rifterBP, wolfBP, plateBP})
 	must(t, err)
+	d.Blueprints = append(d.Blueprints, store.RefBlueprint{ID: rifterBP, Activity: "research_material", Seconds: 2100}, store.RefBlueprint{ID: rifterBP, Activity: "research_time", Seconds: 1050})
 	for _, b := range made {
 		d.Blueprints = append(d.Blueprints, b)
 	}
@@ -391,6 +392,9 @@ func TestFindManufacturing(t *testing.T) {
 		if got := l[0][k].(float64); got < want-.01 || got > want+.01 {
 			t.Errorf("%s: %v, want %v", k, got, want)
 		}
+	}
+	if l[0]["research_days_to_me_10"] != 102.2 || l[0]["research_days_to_te_20"] != 51.1 {
+		t.Errorf("research %v %v", l[0]["research_days_to_me_10"], l[0]["research_days_to_te_20"])
 	}
 	if l[0]["blueprint_payback_days"] != math.Ceil(2.5e6/(each*10)) {
 		t.Errorf("%v", l[0]["blueprint_payback_days"])

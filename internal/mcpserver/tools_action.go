@@ -36,7 +36,7 @@ type acting struct {
 func newActionTool[In, Out any](name, description string, destructive bool, choices []string, fn func(context.Context, In) (Out, error)) tool {
 	open := true
 	return tool{name: name, exposure: Public, acts: &acting{choices}, add: func(srv *mcp.Server) {
-		mcp.AddTool(srv, &mcp.Tool{Name: name, Description: description + dataNotice,
+		mcp.AddTool(srv, &mcp.Tool{Name: name, Description: description + dataNotice, OutputSchema: outputSchema[Out](),
 			Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive, OpenWorldHint: &open}},
 			func(ctx context.Context, _ *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
 				out, err := fn(ctx, in)
@@ -221,7 +221,7 @@ func (d *deps) mail(ctx context.Context, c store.Character, to []string, subject
 type fittingIn struct {
 	Character   string `json:"character,omitempty" jsonschema:"character name; may be left out when only one is signed in"`
 	EFT         string `json:"eft" jsonschema:"the fitting in EFT format, starting with [Ship, Name]; drones and cargo with a quantity, such as Hobgoblin II x5"`
-	Description string `json:"description,omitempty"`
+	Description string `json:"description,omitempty" jsonschema:"a note kept with the fit in the game"`
 }
 
 // slots are the effects that say where a module goes, with the name of the
@@ -377,7 +377,7 @@ func (d *deps) requestFittingDeletion(ctx context.Context, in deleteFittingIn) (
 type mailIn struct {
 	Character string   `json:"character,omitempty" jsonschema:"character name of the sender; may be left out when only one is signed in"`
 	To        []string `json:"to" jsonschema:"exact names of characters, corporations or alliances; write the type first when a name is not clear, such as corporation: Name, and always for a mailing list: Name"`
-	Subject   string   `json:"subject"`
+	Subject   string   `json:"subject" jsonschema:"of the mail"`
 	Text      string   `json:"text" jsonschema:"at most 10000 characters, without invisible ones"`
 }
 
@@ -539,7 +539,7 @@ func (d *deps) requestContactChanges(ctx context.Context, in contactIn) (askedOu
 
 type eventIn struct {
 	Character string `json:"character,omitempty" jsonschema:"character name; may be left out when only one is signed in"`
-	EventID   int64  `json:"event_id"`
+	EventID   int64  `json:"event_id" jsonschema:"of the calendar event, as get_activities gives it"`
 	Answer    string `json:"answer" jsonschema:"accepted, declined or tentative"`
 }
 

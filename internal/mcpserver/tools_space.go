@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Coop25/eve-mcp/internal/config"
 	"github.com/Coop25/eve-mcp/internal/intel"
 	"github.com/Coop25/eve-mcp/internal/perms"
 	"github.com/Coop25/eve-mcp/internal/security"
@@ -39,7 +40,7 @@ func (d *deps) spaceTools() []tool {
 			Public, guarded(d, "compare_routes", d.compareRoutes)),
 		newTool("find_wormholes", "List the wormholes that pilots have reported from Thera and Turnur: where they lead, how big a ship fits, how long they should last, and how far they are from a system.",
 			Public, guarded(d, "find_wormholes", d.findWormholes)),
-		newTool("check_data_sources", "See whether the sources behind the threat, route and wormhole tools work: when each last answered, failures, gaps in the kill data, and which are not configured. Use it when an answer is missing something.",
+		newTool("check_data_sources", "See whether the sources behind the threat, route and wormhole tools work: when each last answered, failures, gaps in the kill data, and which are not configured. Also this server's version and build, and which tools it offers me or keeps back until an option is on. Use it when an answer is missing something, or a tool seems to be.",
 			Public, guarded(d, "check_data_sources", d.checkSources)),
 	}
 }
@@ -90,6 +91,7 @@ type threatsOut struct {
 	Notes    charNotes      `json:"notes"`
 	KillsAt  string         `json:"last_hour_counted_at,omitempty" jsonschema:"when EVE counted; it does so once an hour"`
 	Checked  int            `json:"systems_checked"`
+	Basis    []basisOut     `json:"intelligence" jsonschema:"who told about kills, and how fresh that is; name it in the answer"`
 	DataAsOf string         `json:"data_as_of"`
 }
 
@@ -135,7 +137,7 @@ func (d *deps) whereabouts(ctx context.Context, chars []store.Character, notes *
 }
 
 func (d *deps) checkThreats(ctx context.Context, in threatsIn) (threatsOut, error) {
-	out := threatsOut{Systems: []threatRow{}, Levels: map[string]int{}, DataAsOf: rfc3339(d.now())}
+	out := threatsOut{Systems: []threatRow{}, Basis: []basisOut{}, Levels: map[string]int{}, DataAsOf: rfc3339(d.now())}
 	doing, err := doingWhat(in.Activity)
 	if err != nil {
 		return out, err
@@ -192,6 +194,7 @@ func (d *deps) checkThreats(ctx context.Context, in threatsIn) (threatsOut, erro
 		return out, err
 	}
 	s := d.lookAt(ctx, ids, out.Notes.add)
+	out.Basis = s.basis
 	if s.counted {
 		out.KillsAt = rfc3339(s.kills.Modified)
 	}
@@ -295,6 +298,7 @@ type compareRoutesOut struct {
 	Routes   []wayOut           `json:"routes"`
 	Compared string             `json:"comparison" jsonschema:"the least risky against the shortest, and the high security one where that has fewer systems below 0.5"`
 	Risks    map[string]riskOut `json:"risk_by_system" jsonschema:"of the systems on these routes"`
+	Basis    []basisOut         `json:"intelligence" jsonschema:"who told about kills, for all systems looked at around the way, and how fresh that is; name it in the answer"`
 	Hours    *hoursOut          `json:"hours_of_day,omitempty" jsonschema:"when ships are lost on the least risky route, over 7 days; absent when there are too few kills to tell"`
 	Notes    charNotes          `json:"notes"`
 	DataAsOf string             `json:"data_as_of"`
@@ -425,6 +429,7 @@ func (d *deps) compareRoutes(ctx context.Context, in compareRoutesIn) (compareRo
 		}
 	}
 	s := d.lookAt(ctx, ids, out.Notes.add)
+	out.Basis = s.basis
 	risks := map[int64]riskOut{}
 	for id := range looked {
 		y, ok := all[id]
@@ -693,23 +698,55 @@ type sourceOut struct {
 	Complete     *bool    `json:"kill_data_complete,omitempty" jsonschema:"no gaps in the 7 days"`
 	Live         *bool    `json:"kill_data_live,omitempty"`
 	CaughtUpAt   string   `json:"kill_data_caught_up_at,omitempty"`
-	BehindMinute *float64 `json:"kill_data_minutes_behind,omitempty"`
+	BehindMinute *float64 `json:"kill_data_minutes_behind,omitempty" jsonschema:"when it last answered; it is asked again for every question about newer kills"`
+}
+
+// serverOut is what runs here. It has no addresses, settings or names of users.
+type serverOut struct {
+	Version   string              `json:"version"`
+	Commit    string              `json:"commit,omitempty"`
+	BuiltAt   string              `json:"built_at,omitempty"`
+	StartedAt string              `json:"started_at"`
+	Offered   int                 `json:"tools_offered"`
+	Tools     []string            `json:"tools" jsonschema:"all that are offered to me; a client that has fewer keeps an old list"`
+	Off       map[string][]string `json:"tools_of_options_that_are_off" jsonschema:"by option; I can switch it on for a character on the server's web panel"`
+	RefBuild  string              `json:"eve_reference_data" jsonschema:"its build, or not loaded"`
+	ShipData  string              `json:"ship_data_for_fits" jsonschema:"its build, or not loaded"`
+	Hint      string              `json:"hint"`
 }
 
 type sourcesOut struct {
+	Server   serverOut   `json:"server"`
 	Sources  []sourceOut `json:"sources"`
 	Notes    []string    `json:"notes"`
 	DataAsOf string      `json:"data_as_of"`
 }
 
 var usedFor = map[string]string{
-	intel.ThreatServer: "kills of the last 7 days by system, for check_threats and compare_routes",
+	intel.ThreatServer: "kills of the last 7 days by system, for check_threats, compare_routes and plan_route",
 	intel.ESIActivity:  "EVE's own count of the last hour's kills and jumps; stands in when the threat server is missing",
 	intel.EVEScout:     "wormholes from Thera and Turnur, for find_wormholes and compare_routes",
 }
 
-func (d *deps) checkSources(context.Context, noIn) (sourcesOut, error) {
+func (d *deps) thisServer(ctx context.Context) (serverOut, error) {
+	out := serverOut{Version: config.Version, Commit: config.Commit, BuiltAt: config.BuiltAt, StartedAt: rfc3339(started), Tools: []string{}, Off: map[string][]string{}, ShipData: "not loaded", Hint: offerHint}
+	if o := offerOf(ctx); o != nil {
+		out.Offered, out.Tools, out.Off = o.Tools, o.names, o.off
+	}
+	build, err := d.ref.RefBuild(ctx)
+	out.RefBuild = cmp.Or(security.Sanitize(build), "not loaded")
+	if d.fits != nil && d.fits.Build() != 0 {
+		out.ShipData = fmt.Sprint(d.fits.Build())
+	}
+	return out, err
+}
+
+func (d *deps) checkSources(ctx context.Context, _ noIn) (sourcesOut, error) {
 	out := sourcesOut{Sources: []sourceOut{}, Notes: []string{"numbers are since this server started, for all its users together"}, DataAsOf: rfc3339(d.now())}
+	var err error
+	if out.Server, err = d.thisServer(ctx); err != nil {
+		return out, err
+	}
 	if d.intel == nil {
 		return out, nil
 	}
@@ -732,7 +769,8 @@ func (d *deps) checkSources(context.Context, noIn) (sourcesOut, error) {
 		if c := h.Coverage; c != nil {
 			s.Complete, s.Live, s.CaughtUpAt = &c.Complete, &c.Live, timeText(c.CaughtUpAt)
 			if c.CaughtUpAt != nil {
-				m := math.Round(d.now().Sub(*c.CaughtUpAt).Minutes()*10) / 10
+				// When it last answered: its age since says nothing about the server.
+				m := math.Round(h.LastOK.Sub(*c.CaughtUpAt).Minutes()*10) / 10
 				s.BehindMinute = &m
 			}
 		}

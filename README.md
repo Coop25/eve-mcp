@@ -368,7 +368,7 @@ when to update, set `EVE_MCP_IMAGE` in `.env` to a version, such as
 To build it yourself instead, in a copy of this repository on the server:
 
 ```sh
-docker build -t eve-mcp:local .
+docker build -t eve-mcp:local --build-arg COMMIT=$(git rev-parse HEAD) --build-arg BUILT_AT=$(date -u +%FT%TZ) .
 ```
 
 and set `EVE_MCP_IMAGE=eve-mcp:local` in `.env`.
@@ -449,6 +449,28 @@ only if you just started this yourself. There is no password or token to copy.
 The login renews itself while you use it, and ends after 30 days without use. If a client says
 it isn't logged in, run `claude mcp login eve` or `codex mcp login eve`. The Connect page lists
 what is connected and when it was last used, with a **Disconnect** button for each.
+
+### After an update of the server
+
+A new version can bring new tools and new arguments. Programs read the list of tools when they
+connect, and some keep it: ChatGPT uses a copy until somebody refreshes it. Then it doesn't know
+the new tools and refuses new arguments by itself, though the server has them. The server can't
+change that from its side, because it keeps no connection open to tell programs about changes.
+The list also changes when you turn a switch such as Mail or Corporation on or off.
+
+- **ChatGPT:** open the plugin's details in the settings and press **Refresh**. In a workspace an
+  admin does it: Admin Console, **Plugins**, **Manage Legacy Apps**, **•••** next to it, **Tool
+  control**, **Refresh**. OpenAI describes this for
+  [Business, Enterprise and Edu](https://help.openai.com/en/articles/12584461-developer-mode-and-mcp-apps-in-chatgpt)
+  only. If you find no such button, delete the plugin, add it again as above and log in. Then
+  start a new chat.
+- **Claude Code and Codex:** start them again.
+- **Claude on the web:** start a new chat. If the tools are still the old ones, disconnect the
+  connector and connect it again.
+
+To see whether it worked, ask it to call `check_data_sources`. That answers with the version and
+commit that run, and the names of all tools you are offered. If the program doesn't have that tool, or has
+fewer than `tools_offered` in the answer of `list_characters`, its list is an old one.
 
 ## 7. Checklist
 

@@ -1,0 +1,450 @@
+blueprint_profits
+  broker_fee_percent [null number]
+  buy_materials_in string
+  characters string
+  facility string
+  facility_tax_percent [null number]
+  haul_isk_per_m3 number
+  items string
+  limit integer
+  materials_at string
+  me [null integer]
+  product_at string
+  rig_material_percent number
+  rig_time_percent number
+  runs integer
+  sales_tax_percent [null number]
+  sell_products_in string
+  sort_by string
+  system string
+  te [null integer]
+build_plan
+  broker_fee_percent [null number]
+  buy_materials_in string
+  characters string
+  depth integer
+  facility string
+  facility_tax_percent [null number]
+  haul_isk_per_m3 number
+  ignore_stock boolean
+  item string required
+  materials_at string
+  me [null integer]
+  product_at string
+  quantity integer
+  reactions boolean
+  rig_material_percent number
+  rig_time_percent number
+  sales_tax_percent [null number]
+  sell_products_in string
+  system string
+  te [null integer]
+can_fly
+  characters string
+  target string required
+check_actions
+check_data_sources
+check_fit
+  all_skills_5 boolean
+  characters string
+  compare_with string
+  fit string required
+check_threats
+  activity string
+  around string
+  characters string
+  details boolean
+  jumps [null integer]
+  limit integer
+  sort_by string
+  systems string
+compare_markets
+  items string required
+  markets string
+compare_routes
+  activity string
+  avoid string
+  character string
+  from string
+  max_extra_jumps [null integer]
+  risk_tolerance string
+  ship_size string
+  to string required
+  use_wormholes boolean
+daily_brief
+  characters string
+  short boolean
+find_arbitrage
+  broker_fee_percent [null number]
+  budget_isk number
+  cargo_m3 number
+  characters string
+  from string
+  haul_isk_per_m3 number
+  haul_percent_of_value number
+  items string
+  limit integer
+  market_share_percent number
+  min_margin_percent number
+  sales_tax_percent [null number]
+  sell_to string
+  sell_within_days integer
+  to string required
+find_industry_facilities
+  activity string
+  high_sec_only boolean
+  jumps [null integer]
+  limit integer
+  system string required
+find_manufacturing
+  broker_fee_percent [null number]
+  buy_materials_in string
+  characters string
+  facility string
+  facility_tax_percent [null number]
+  filter string
+  haul_isk_per_m3 number
+  include_invented boolean
+  job_hours number
+  limit integer
+  market_share_percent number
+  materials_at string
+  max_jumps integer
+  me [null integer]
+  min_daily_volume number
+  min_margin_percent number
+  min_slots_supported number
+  owned_only boolean
+  product_at string
+  rig_material_percent number
+  rig_time_percent number
+  sales_tax_percent [null number]
+  sell_products_in string
+  slots integer
+  sort_by string
+  system string
+  target_isk_per_month number
+  te [null integer]
+  trained_only boolean
+find_modules
+  all_skills_5 boolean
+  character string
+  charge string
+  fit string required
+  goal string required
+  kind string required
+  max_price number
+  replace string
+  resource string
+find_opportunities
+  activities string
+  budget_isk number
+  cargo_m3 number
+  characters string
+  hours_per_day number
+  limit integer
+  mining_fit string
+  ore string
+  risk_tolerance string
+  sort_by string
+  system string
+  trade_from string
+  trade_to string
+find_wormholes
+  filter string
+  hub string
+  jumps integer
+  near string
+  ship_size string
+get_activities
+  about string
+  characters string
+get_alerts
+get_asset_summary
+  characters string
+  limit integer
+get_blueprints
+  characters string
+  filter string
+  kind string
+  limit integer
+get_calendar
+  characters string
+  days integer
+  limit integer
+  title string
+  unanswered_only boolean
+get_character_sheet
+  character string
+get_contacts
+  characters string
+  label string
+  limit integer
+  max_standing [null number]
+  min_standing [null number]
+  name string
+get_contracts
+  characters string
+  limit integer
+  state string
+get_corp_industry
+  corporation string
+  days integer
+  filter string
+  jobs string
+  limit integer
+get_corp_kills
+  corporation string
+  days integer
+  filter string
+  limit integer
+  only string
+get_corp_market_and_contracts
+  corporation string
+  days integer
+  filter string
+  limit integer
+get_corp_members
+  corporation string
+  inactive_days integer
+  limit integer
+  name string
+  role string
+  title string
+get_corp_mining
+  corporation string
+  days integer
+  limit integer
+  miner string
+get_corp_overview
+  corporation string
+  include string
+get_corp_structures
+  corporation string
+  filter string
+  limit integer
+get_corp_wallets
+  corporation string
+  days integer
+  division integer
+  filter string
+  limit integer
+get_finances
+  characters string
+  period string
+  periods integer
+get_fittings
+  characters string
+  filter string
+  name string
+get_fleet
+  characters string
+get_goals
+get_industry_jobs
+  characters string
+  days integer
+  limit integer
+get_kills
+  characters string
+  days integer
+  limit integer
+  only string
+get_market_activity
+  characters string
+  days integer
+  item string
+  limit integer
+get_market_history
+  days integer
+  items string required
+  market string
+get_mining
+  characters string
+  days integer
+  filter string
+  limit integer
+get_net_worth
+  characters string
+  days integer
+get_notifications
+  characters string
+  days integer
+  kind string
+  limit integer
+get_planets
+  characters string
+  filter string
+  limit integer
+get_prices
+  items string required
+  market_hub string
+  region string
+  station string
+  system string
+get_skill_queue
+  character string
+get_skills
+  character string
+  filter string
+get_standing_and_loyalty
+  characters string
+  filter string
+get_wallet
+  characters string
+  days integer
+  filter string
+  limit integer
+list_characters
+open_in_game
+  character string
+  contract_id integer
+  name string
+  subject string
+  text string
+  to [null array]
+  window string required
+plan_finances
+  additional_accounts integer
+  basis_days integer
+  characters string
+  expected_monthly_income_isk [null number]
+  hours_per_week number
+  isk_per_hour number
+  omega_accounts [null integer]
+  omega_days integer
+  omega_plex integer
+  plex_price number
+  plex_savings_goal [null integer]
+  reserve_isk [null number]
+plan_mining_fleet
+  active_percent number
+  all_skills_5 boolean
+  belt_m3 number
+  booster string
+  booster_fit string
+  characters string
+  compare_with string
+  fit string required
+  hours number
+  more_ships integer
+  ore string
+  pilots integer
+  second_characters string
+  second_fit string
+  trip_minutes number
+plan_route
+  avoid string
+  character string
+  from string
+  prefer string
+  to string required
+plan_skills
+  characters string
+  target string required
+rank_skills
+  character string
+  fit string
+  goal string required
+  limit integer
+read_mail
+  character string
+  id integer required
+request_contact_changes
+  action string required
+  character string
+  names [null array] required
+  standing [null number]
+  watched boolean
+request_event_answer
+  answer string required
+  character string
+  event_id integer required
+request_fitting_deletion
+  character string
+  fitting string
+  fitting_id integer
+request_fleet_change
+  action string required
+  character string
+  free_move [null boolean]
+  member string
+  motd [null string]
+  new_name string
+  role string
+  squad string
+  wing string
+request_mail
+  character string
+  subject string required
+  text string required
+  to [null array] required
+request_mail_changes
+  action string required
+  character string
+  labels [null array]
+  mail_ids [null array] required
+  read [null boolean]
+review_assets
+  characters string
+  keep string
+  limit integer
+  min_value number
+  sell_in string
+save_fitting
+  character string
+  description string
+  eft string required
+search_assets
+  characters string
+  item string
+  limit integer
+  location string
+search_corp_assets
+  container_log boolean
+  corporation string
+  division string
+  item string
+  limit integer
+  location string
+search_mail
+  characters string
+  days integer
+  from string
+  label string
+  limit integer
+  text string
+  unread_only boolean
+set_alerts
+  cooldown_hours [null integer]
+  discord_webhook [null string]
+  enabled [null boolean]
+  every_minutes [null integer]
+  kinds [null string]
+  prices [null string]
+  quiet_hours [null string]
+  wallet_below [null number]
+set_goals
+  activities [null string]
+  forget_all boolean
+  home_system [null string]
+  hours_per_week [null number]
+  monthly_income_goal_isk [null number]
+  omega_accounts_paid_with_isk [null integer]
+  omega_days [null integer]
+  omega_plex [null integer]
+  plex_in_vault [null integer]
+  plex_savings_goal [null integer]
+  reserve_isk [null number]
+  risk_tolerance [null string]
+set_waypoint
+  character string
+  clear_others boolean
+  destination string required
+  first boolean
+shopping_list
+  buy_in string
+  characters string
+  items string required
+  times integer
+where_is_everyone
+  characters string

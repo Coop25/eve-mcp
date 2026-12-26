@@ -276,3 +276,54 @@ func TestLastUse(t *testing.T) {
 		t.Errorf("last use %v", u.LastMCP)
 	}
 }
+
+// With every switch on, the tools behind them don't know another user's
+// character either, and goals are one user's own.
+func TestIsolation_SwitchedTools(t *testing.T) {
+	e := newEndpoint(t)
+	e.serve(&fakeESI{answer: staticAnswers}, func(*accounts.Space) []tool { return nil })
+	e.users.Character(e.users.B, 900000001, "Quorra")
+	bert := with(e.users.Token(e.users.B))
+	for _, c := range []struct {
+		st *store.User
+		id int64
+	}{{e.st, 1}, {e.users.Of(e.users.B).Store, 900000001}} {
+		must(t, c.st.SetOptions(ctx, c.id, perms.Options, store.Synced{}))
+	}
+	d := &deps{now: time.Now}
+	n := 0
+	for _, x := range d.tools() {
+		if len(x.options) == 0 {
+			continue
+		}
+		for _, arg := range []string{"character", "characters", "corporation"} {
+			asking := func(v string) string {
+				return strings.ReplaceAll(e.request(call(x.name, map[string]any{arg: v})).Body.String(), v, "ASKED")
+			}
+			unknown := asking("Nobody-at-all")
+			if strings.Contains(unknown, "validating") {
+				continue // no such argument, or it needs others: those have their own tests
+			}
+			n++
+			for _, v := range []string{"Quorra", "Quorra label", "Quorra corp", "900000001"} {
+				if got := asking(v); got != unknown {
+					t.Errorf("%s of %s: %s, want %s", x.name, v, got, unknown)
+				}
+			}
+		}
+	}
+	if n < 15 {
+		t.Errorf("only %d tools were asked", n)
+	}
+	if w := e.request(call("set_goals", map[string]any{"reserve_isk": 123456789}), bert); strings.Contains(w.Body.String(), `"isError":true`) {
+		t.Fatal(w.Body)
+	}
+	if w := e.request(call("get_goals", map[string]any{}), bert); !strings.Contains(w.Body.String(), "123456789") {
+		t.Fatalf("Bert's own goal: %s", w.Body)
+	}
+	for _, name := range []string{"get_goals", "plan_finances", "daily_brief"} {
+		if w := e.request(call(name, map[string]any{})); strings.Contains(w.Body.String(), "123456789") {
+			t.Errorf("%s tells Anna Bert's goal: %s", name, w.Body)
+		}
+	}
+}

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Coop25/eve-mcp/internal/industry"
 	"github.com/Coop25/eve-mcp/internal/market"
 	"github.com/Coop25/eve-mcp/internal/security"
 	"github.com/Coop25/eve-mcp/internal/store"
@@ -51,6 +52,8 @@ type foundOut struct {
 	Blueprint      string   `json:"blueprint" jsonschema:"owned, sold on the market, from invention, or unknown when EVE did not say whether it is sold"`
 	BlueprintPrice float64  `json:"blueprint_price,omitempty" jsonschema:"lowest sell order for one that is not owned where materials are bought or products sold; not in the costs"`
 	Payback        *float64 `json:"blueprint_payback_days,omitempty" jsonschema:"until the profit has paid for the blueprint, at the me and te assumed for it and with one job at a time, as one original allows; copies for more jobs and researching it take extra time"`
+	ResearchME     float64  `json:"research_days_to_me_10,omitempty" jsonschema:"for a new original from the market, in a station and without skills, which shorten it; what these jobs cost is not computed"`
+	ResearchTE     float64  `json:"research_days_to_te_20,omitempty" jsonschema:"the same for time efficiency; a blueprint is in one job at a time"`
 	PerUnit        float64  `json:"profit_each"`
 	Average30      float64  `json:"average_price_30_days"`
 	PerSlotDay     float64  `json:"made_per_slot_per_day"`
@@ -247,6 +250,14 @@ func (d *deps) findManufacturing(ctx context.Context, in findIn) (findOut, error
 	if err != nil {
 		return out, err
 	}
+	bpIDs := make([]int32, 0, len(jobs))
+	for _, j := range jobs {
+		bpIDs = append(bpIDs, j.bp.ID)
+	}
+	firsts, err := d.ref.ResearchSeconds(ctx, bpIDs)
+	if err != nil {
+		return out, err
+	}
 	partial := 0
 	for _, j := range jobs {
 		f, ok := c.figures(j, t, item)
@@ -265,6 +276,8 @@ func (d *deps) findManufacturing(ctx context.Context, in findIn) (findOut, error
 			r.Blueprint = "unknown: EVE did not say whether it is sold"
 		default:
 			r.Blueprint, r.BlueprintPrice = "sold on the market", bpPrice[j.bp.ID]
+			first := firsts[j.bp.ID]
+			r.ResearchME, r.ResearchTE = researchDays(first[0]), researchDays(first[1])
 		}
 		r.PerSlotDay, r.Sellable = float64(f.Quantity)/j.hours*24, p.PerDay*share
 		r.Supported = r.Sellable / r.PerSlotDay
@@ -320,6 +333,8 @@ func (r foundOut) month(slots int) float64 {
 
 // payback is after how many days the profit has paid for the blueprint: one
 // original runs one job at a time, however many slots there are.
+func researchDays(first int64) float64 { return math.Round(industry.Research(first)/8640) / 10 }
+
 func (r foundOut) payback() float64 { return math.Ceil(r.BlueprintPrice / r.month(1) * monthDays) }
 
 // paybackOfAll is the same for an original in each slot used, whose jobs
