@@ -177,6 +177,19 @@ func TestAlerts_RemovedMeanwhile(t *testing.T) {
 	}
 }
 
+// A loss is told however many kills came after it.
+func TestAlerts_LossAmongKills(t *testing.T) {
+	c := characterSetup(t)
+	c.kill(1, 1, t0.Add(-2*time.Hour), 1, rifter, "")
+	for i := range 2 * briefRows {
+		c.kill(1, int64(100+i), t0.Add(-time.Duration(i+1)*time.Minute), 99, rifter, "")
+	}
+	got, err := (&deps{st: c.st, ref: c.ref, esi: c.f, market: c.m, intel: c.i, now: func() time.Time { return t0 }}).findAlerts(ctx, alertPrefs{Kinds: []string{"losses"}})
+	if must(t, err); len(got) != 1 || got[0].key != "losses 1" {
+		t.Errorf("%+v", got)
+	}
+}
+
 func TestAlerts_QuietPastMidnight(t *testing.T) {
 	p := alertPrefs{QuietFrom: "22:00", QuietTo: "07:00"}
 	for at, want := range map[string]bool{"21:59": false, "22:00": true, "00:30": true, "06:59": true, "07:00": false} {

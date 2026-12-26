@@ -23,6 +23,8 @@ const (
 type briefIn struct {
 	Characters string `json:"characters,omitempty" jsonschema:"a character name, an account label, or all (the default)"`
 	Short      bool   `json:"short,omitempty" jsonschema:"only the priorities, wallet and net worth, such as to be read aloud; the lists then stay empty"`
+
+	whole bool // for alerts: lists are not cut, and only losses are looked at
 }
 
 type briefSlots struct {
@@ -65,6 +67,8 @@ type briefOut struct {
 	More          map[string]int    `json:"more,omitempty" jsonschema:"how many more there are per list"`
 	Notes         []string          `json:"notes,omitempty"`
 	DataAsOf      string            `json:"data_as_of" jsonschema:"age of the oldest data used"`
+
+	whole bool
 }
 
 type briefColony struct {
@@ -105,7 +109,7 @@ func (asStored) EnsureFresh(context.Context, int64, string) error { return nil }
 
 // firstOf cuts a list and counts what it cut.
 func firstOf[T any](out *briefOut, name string, list []T, omitted int) []T {
-	if n := len(list) - briefRows; n > 0 {
+	if n := len(list) - briefRows; n > 0 && !out.whole {
 		list, omitted = list[:briefRows], omitted+n
 	}
 	if omitted > 0 {
@@ -123,7 +127,7 @@ func (d *deps) dailyBrief(ctx context.Context, in briefIn) (briefOut, error) {
 		t, err := time.Parse(time.RFC3339, at)
 		return err == nil && t.Before(now.Add(in))
 	}
-	out := briefOut{Since: rfc3339(now.Add(-briefDay)), SkillQueues: []briefQueue{}, More: map[string]int{}}
+	out := briefOut{Since: rfc3339(now.Add(-briefDay)), SkillQueues: []briefQueue{}, More: map[string]int{}, whole: in.whole}
 	chars, err := d.resolve(ctx, in.Characters)
 	if err != nil {
 		return out, err
@@ -260,7 +264,11 @@ func (d *deps) dailyBrief(ctx context.Context, in briefIn) (briefOut, error) {
 		}
 	}
 
-	kills, err := still.getKills(ctx, killsIn{Characters: in.Characters, Days: 1, Limit: briefRows})
+	ask := killsIn{Characters: in.Characters, Days: 1, Limit: briefRows}
+	if in.whole {
+		ask.Only, ask.Limit = "losses", 100
+	}
+	kills, err := still.getKills(ctx, ask)
 	if _, err := part(kills.DataAsOf, kills.Notes, err); err != nil {
 		return out, err
 	}

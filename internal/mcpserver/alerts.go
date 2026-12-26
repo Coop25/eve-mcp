@@ -311,7 +311,7 @@ func (d *deps) findAlerts(ctx context.Context, p alertPrefs) (out []alertOut, er
 	}
 	still := *d
 	still.esi = asStored{d.esi}
-	b, err := still.dailyBrief(ctx, briefIn{})
+	b, err := still.dailyBrief(ctx, briefIn{whole: true})
 	if err != nil {
 		return nil, err
 	}
