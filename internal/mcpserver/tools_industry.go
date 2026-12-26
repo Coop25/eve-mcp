@@ -5,8 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime/debug"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/Coop25/eve-mcp/internal/esidata"
 	"github.com/Coop25/eve-mcp/internal/security"
@@ -75,6 +77,56 @@ type answered struct {
 
 func (a *answered) note(format string, args ...any) {
 	a.Notes = append(a.Notes, fmt.Sprintf(format, args...))
+}
+
+// sideBySide runs functions at the same time and waits for all. A panic in one would
+// end the server, as nobody recovers on its goroutine; so it goes on in the
+// caller's.
+func sideBySide(do ...func()) {
+	var all sync.WaitGroup
+	var once sync.Once
+	var broken error
+	for _, f := range do {
+		all.Go(func() {
+			defer func() {
+				if x := recover(); x != nil {
+					once.Do(func() { broken = panicked(x) })
+				}
+			}()
+			f()
+		})
+	}
+	all.Wait()
+	if broken != nil {
+		panic(broken)
+	}
+}
+
+// panicError is a panic as text, with where it happened first.
+type panicError string
+
+func (e panicError) Error() string { return string(e) }
+
+// panicked asks a value nothing itself: one whose Error or String panics too is
+// for fmt to deal with.
+func panicked(x any) error {
+	if e, ok := x.(panicError); ok { // one that was passed on
+		return e
+	}
+	return panicError(fmt.Sprintf("panic: %v\n%s", x, debug.Stack()))
+}
+
+// together does several things at once; each notes for itself, and the notes
+// are in the order of the things.
+func (a *answered) together(do ...func(*answered)) {
+	own, fs := make([]answered, len(do)), make([]func(), len(do))
+	for i, f := range do {
+		fs[i] = func() { f(&own[i]) }
+	}
+	sideBySide(fs...)
+	for _, o := range own {
+		a.Notes = append(a.Notes, o.Notes...)
+	}
 }
 
 // docsOf returns an endpoint's documents of the characters an argument means.

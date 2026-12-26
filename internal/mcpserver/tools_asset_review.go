@@ -10,6 +10,7 @@ import (
 
 	"github.com/Coop25/eve-mcp/internal/esidata"
 	"github.com/Coop25/eve-mcp/internal/industry"
+	marketdata "github.com/Coop25/eve-mcp/internal/market"
 	"github.com/Coop25/eve-mcp/internal/security"
 	"github.com/Coop25/eve-mcp/internal/store"
 )
@@ -26,6 +27,8 @@ type reviewAssetsIn struct {
 	SellIn     string  `json:"sell_in,omitempty" jsonschema:"where things would be sold, default Jita: a trade hub, region, solar system or station"`
 	MinValue   float64 `json:"min_value,omitempty" jsonschema:"leave out what is worth less ISK, default 1000000"`
 	Limit      int     `json:"limit,omitempty" jsonschema:"most rows in each list, default 15, at most 50"`
+
+	onlySell bool // leave out the way round to scattered things, which takes asking about danger
 }
 
 type sellRow struct {
@@ -69,7 +72,11 @@ type reviewAssetsOut struct {
 	Base          string      `json:"base,omitempty" jsonschema:"where most is, or the home system told"`
 	Scattered     []clearRow  `json:"scattered" jsonschema:"places with little in them, in an order that makes for a short way round from the base"`
 	Omitted       int         `json:"omitted"`
+	NoAnswer      int         `json:"no_answer,omitempty" jsonschema:"items left out because EVE did not say what they are worth"`
 	answered
+
+	unchecked int // kinds of items beyond the limit
+	unsure    int // rows whose advice is without what the region trades, as EVE did not say
 }
 
 // tradeFees are the lowest share lost by selling at once and by a sell order.
@@ -159,9 +166,10 @@ func (d *deps) reviewAssets(ctx context.Context, in reviewAssetsIn) (reviewAsset
 	}
 
 	type pile struct {
-		qty   int64
-		value float64
-		where map[string]int64
+		qty    int64
+		value  float64
+		priced bool // has an average; without one, the orders have to tell
+		where  map[string]int64
 	}
 	loose, ships, originals := map[int32]*pile{}, map[int32]*spareShip{}, map[string]int64{}
 	places := map[int64]*clearRow{}
@@ -206,20 +214,21 @@ func (d *deps) reviewAssets(ctx context.Context, in reviewAssetsIn) (reviewAsset
 				p = &pile{where: map[string]int64{}}
 				loose[s.typeID] = p
 			}
-			p.qty, p.value = p.qty+s.qty, p.value+s.value
+			p.qty, p.value, p.priced = p.qty+s.qty, p.value+s.value, prices[s.typeID] > 0
 			p.where[where] += s.qty
 		}
 	}
 
 	var sell []int32
 	for id, p := range loose {
-		if p.value >= least {
+		if p.value >= least || !p.priced && types[id].MarketGroup > 0 {
 			sell = append(sell, id)
 		}
 	}
 	slices.SortFunc(sell, func(a, b int32) int { return cmp.Or(cmp.Compare(loose[b].value, loose[a].value), cmp.Compare(a, b)) })
 	if n := len(sell) - mostSellChecked; n > 0 {
-		out.Omitted += n
+		out.Omitted, out.unchecked = out.Omitted+n, n
+		out.note("%d kinds of items were not checked, as no more than %d are, the most valuable first and those without an average price last; name what you keep in keep to make room", n, mostSellChecked)
 		sell = sell[:mostSellChecked]
 	}
 	tax, orderFees, err := d.tradeFees(ctx, chars)
@@ -230,10 +239,18 @@ func (d *deps) reviewAssets(ctx context.Context, in reviewAssetsIn) (reviewAsset
 	if err != nil {
 		return out, err
 	}
-	books, histories := d.booksAt(ctx, market, sell, &out.answered), d.historyAt(ctx, market, sell, &out.answered)
+	var books map[int32]marketdata.Book
+	var histories map[int32]marketdata.History
+	phase, cancel := phases(ctx)
+	defer cancel()
+	ask := phase(1)
+	out.together(
+		func(a *answered) { books = d.booksAt(ask, market, sell, a) },
+		func(a *answered) { histories = d.historyAt(ask, market, sell, a) })
 	for _, id := range sell {
 		b, ok := books[id]
 		if !ok {
+			out.NoAnswer++
 			continue
 		}
 		p := loose[id]
@@ -248,8 +265,12 @@ func (d *deps) reviewAssets(ctx context.Context, in reviewAssetsIn) (reviewAsset
 		f := b.Take(p.qty, true)
 		r.Now, r.Unsold = isk(f.Total*(1-tax)), p.qty-f.Quantity
 		r.Order = isk(b.Quote().Sell * float64(p.qty) * (1 - orderFees))
+		if !p.priced && max(r.Now, r.Order) < least {
+			continue
+		}
 		days := math.Inf(1)
-		if h, ok := histories[id]; ok {
+		h, traded := histories[id]
+		if traded {
 			x := h.Over(demandDays, d.now())
 			r.Liquidity = liquidity(x)
 			if x.PerDay > 0 {
@@ -263,6 +284,9 @@ func (d *deps) reviewAssets(ctx context.Context, in reviewAssetsIn) (reviewAsset
 			r.Advice = "nobody trades it there now"
 		case r.Unsold == 0 && r.Now >= .9*r.Order:
 			r.Advice = "sell at once: buy orders pay nearly as much"
+		case !traded && r.Order > 0:
+			r.Advice = "EVE did not say how much of it is traded, so a sell order may take long; buy orders pay less"
+			out.unsure++
 		case days <= 30:
 			r.Advice = "put up a sell order"
 		case r.Now > 0:
@@ -275,8 +299,10 @@ func (d *deps) reviewAssets(ctx context.Context, in reviewAssetsIn) (reviewAsset
 	}
 	out.SellNow = isk(out.SellNow)
 	var cut int
-	out.Sell, cut = capped(out.Sell, limit)
-	out.Omitted += cut
+	if !in.onlySell { // who asks for only that looks through all of it
+		out.Sell, cut = capped(out.Sell, limit)
+		out.Omitted += cut
+	}
 
 	for _, s := range ships {
 		if s.Count > 1 || s.Unfit > 0 {
@@ -293,8 +319,10 @@ func (d *deps) reviewAssets(ctx context.Context, in reviewAssetsIn) (reviewAsset
 		}
 	}
 	slices.Sort(out.Blueprints)
-	if err := d.clearing(ctx, places, limit, &out); err != nil {
-		return out, err
+	if !in.onlySell {
+		if err := d.clearing(ctx, places, limit, &out); err != nil {
+			return out, err
+		}
 	}
 	out.Wallet, out.Assets = isk(out.Wallet), isk(out.Assets)
 	if sum := out.Wallet + out.Assets; sum > 0 {

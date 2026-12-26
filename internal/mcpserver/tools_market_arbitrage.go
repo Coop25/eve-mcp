@@ -154,6 +154,8 @@ func (d *deps) findArbitrage(ctx context.Context, in arbitrageIn) (arbitrageOut,
 		out.Assumptions = append(out.Assumptions, fmt.Sprintf("hauling %g ISK per m3 and %g%% of the price paid", h.perM3, in.HaulPercent))
 	}
 
+	phase, cancel := phases(ctx)
+	defer cancel()
 	var a answered
 	var ids []int32
 	names := map[int32]string{}
@@ -166,7 +168,7 @@ func (d *deps) findArbitrage(ctx context.Context, in arbitrageIn) (arbitrageOut,
 		if l.omitted > 0 {
 			a.note("%d items beyond the limit of %d are left out", l.omitted, maxPriced)
 		}
-	} else if ids, err = d.worthHauling(ctx, from, to, h); err != nil {
+	} else if ids, err = d.worthHauling(phase(.55), from, to, h); err != nil {
 		return out, err
 	}
 	out.Checked = len(ids)
@@ -178,8 +180,13 @@ func (d *deps) findArbitrage(ctx context.Context, in arbitrageIn) (arbitrageOut,
 	if err != nil {
 		return out, err
 	}
-	buys, sells := d.booksAt(ctx, from, ids, &a), d.booksAt(ctx, to, ids, &a)
-	histories := d.historyAt(ctx, to, ids, &a)
+	var buys, sells map[int32]market.Book
+	var histories map[int32]market.History
+	ask := phase(1)
+	a.together(
+		func(a *answered) { buys = d.booksAt(ask, from, ids, a) },
+		func(a *answered) { sells = d.booksAt(ask, to, ids, a) },
+		func(a *answered) { histories = d.historyAt(ask, to, ids, a) })
 	for _, id := range ids {
 		buy, ok1 := buys[id]
 		sell, ok2 := sells[id]
@@ -306,22 +313,14 @@ trading:
 func (d *deps) worthHauling(ctx context.Context, from, to marketPlace, h hauler) ([]int32, error) {
 	wctx, cancel := context.WithTimeout(ctx, snapshotWait)
 	defer cancel()
-	type result struct {
-		s   *market.Snapshot
-		err error
-	}
-	other := make(chan result, 1)
-	go func() { // both at once
-		s, err := d.market.Snapshot(wctx, to.region)
-		other <- result{s, err}
-	}()
-	buy, err := d.market.Snapshot(wctx, from.region)
-	r := <-other
-	if err = errors.Join(err, r.err); err != nil {
+	var buy, sell *market.Snapshot
+	var err1, err2 error
+	sideBySide(func() { buy, err1 = d.market.Snapshot(wctx, from.region) }, func() { sell, err2 = d.market.Snapshot(wctx, to.region) })
+	if err := errors.Join(err1, err2); err != nil {
 		if errors.Is(err, market.ErrLoading) {
-			return nil, userErrorf("all orders of %s and %s are still being read, which takes about a minute for the biggest region; ask the same again in a minute, or name items", from.regionName, to.regionName)
+			return nil, noData{userErrorf("all orders of %s and %s are still being read, which takes about a minute for the biggest region; ask the same again in a minute, or name items", from.regionName, to.regionName)}
 		}
-		return nil, noAnswer(err)
+		return nil, noData{noAnswer(err)}
 	}
 	averages := d.averages(ctx)
 	estimate := map[int32]float64{}
@@ -329,7 +328,7 @@ func (d *deps) worthHauling(ctx context.Context, from, to marketPlace, h hauler)
 		if id == market.PLEX {
 			continue
 		}
-		b, s := from.quote(spots), to.quote(r.s.Spots[id])
+		b, s := from.quote(spots), to.quote(sell.Spots[id])
 		price, n := s.Sell, float64(min(b.SellVolume, max(s.SellVolume, s.BuyVolume)))
 		if h.toBuyers {
 			price, n = s.Buy, float64(min(b.SellVolume, s.BuyVolume))

@@ -15,6 +15,9 @@ What eve-mcp does with it:
 - It sends solar system IDs and nothing else: no character, account, wallet or asset, and not who asks.
 - Answers are shared between all users for 60 seconds and are worth nothing after 2 minutes.
 - At most one request a second. 401, 403, 404 and redirects stop it for 10 minutes, 5xx for 30 seconds.
+- `find_opportunities` counts the ships among each system's `recent_kills` in the region where a product is sold.
+  It shows them beside a ship as a hint of demand for replacements, in no other number. The list has only the newest kills of a system,
+  so it says "at least", and it has no modules or charges.
 - No answer, an incomplete one, or an unknown system is reported as **unknown**, never as quiet.
 
 ## Missing: proposed additions

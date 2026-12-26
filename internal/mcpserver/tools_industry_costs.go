@@ -201,6 +201,7 @@ func (c costs) jobCost(b store.RefBlueprint, runs int64) (cost float64, complete
 
 // worker is a character who can run jobs.
 type worker struct {
+	id     int64
 	name   string
 	levels map[int32]int
 	known  bool // whether the levels are
@@ -221,7 +222,7 @@ func (d *deps) workers(ctx context.Context, arg string, a *answered) ([]worker, 
 	d.freshen(ctx, chars, "skills")
 	var out []worker
 	for _, c := range chars {
-		w := worker{name: security.Sanitize(c.Name)}
+		w := worker{id: c.ID, name: security.Sanitize(c.Name)}
 		if i := slices.IndexFunc(docs, func(o ownDoc[[]esidata.Blueprint]) bool { return o.char.ID == c.ID }); i >= 0 {
 			w.prints = docs[i].doc
 		}

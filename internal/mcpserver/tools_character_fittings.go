@@ -20,6 +20,8 @@ type fittingsIn struct {
 	Characters string `json:"characters,omitempty" jsonschema:"a character name, an account label, or all (the default)"`
 	Name       string `json:"name,omitempty" jsonschema:"the whole name of a fit, to get it as EFT text"`
 	Filter     string `json:"filter,omitempty" jsonschema:"only fits whose name or ship contains this text"`
+
+	texts bool // of all, also without a name
 }
 
 type fittingOut struct {
@@ -96,7 +98,9 @@ func (d *deps) getFittings(ctx context.Context, in fittingsIn) (fittingsOut, err
 	if name == "" {
 		limit = maxFittings
 		for i := range out.Fittings {
-			out.Fittings[i].EFT = ""
+			if !in.texts {
+				out.Fittings[i].EFT = ""
+			}
 		}
 	}
 	out.Fittings = first(out.Fittings, limit, &out.Omitted)

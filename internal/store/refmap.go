@@ -114,8 +114,28 @@ func (s *Ref) Gates(ctx context.Context) (map[int64][]int64, error) {
 // Manufactured returns, by blueprint, all that manufacture something the market
 // trades.
 func (s *Ref) Manufactured(ctx context.Context) (map[int32]RefBlueprint, error) {
+	return s.madeWith(ctx, Manufacturing)
+}
+
+// Reacted is the same for reaction formulas.
+func (s *Ref) Reacted(ctx context.Context) (map[int32]RefBlueprint, error) {
+	return s.madeWith(ctx, Reaction)
+}
+
+// SystemsOf are the IDs of a region's solar systems.
+func (s *Ref) SystemsOf(ctx context.Context, region int64) (ids []int64, err error) {
+	err = s.byIDs(ctx, "SELECT id FROM ref_systems WHERE region_id IN (SELECT value FROM json_each(?)) ORDER BY id", []int64{region}, func(rows *sql.Rows) error {
+		var id int64
+		err := rows.Scan(&id)
+		ids = append(ids, id)
+		return err
+	})
+	return ids, err
+}
+
+func (s *Ref) madeWith(ctx context.Context, activity string) (map[int32]RefBlueprint, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT p.blueprint_id FROM ref_products p JOIN ref_types t ON t.id = p.type_id JOIN ref_types b ON b.id = p.blueprint_id
-		WHERE p.activity = ? AND t.published AND t.market_group > 0 AND b.published`, Manufacturing)
+		WHERE p.activity = ? AND t.published AND t.market_group > 0 AND b.published`, activity)
 	if err != nil {
 		return nil, err
 	}

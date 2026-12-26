@@ -327,7 +327,7 @@ func TestBlueprintProfits_NamedAndSorted(t *testing.T) {
 		t.Errorf("notes %v", n)
 	}
 	for _, args := range []map[string]any{{"sort_by": "luck"}, {"system": "Nowhere"}, {"facility": "shed"}, {"rig_material_percent": 2}, {"materials_at": "steal"}, {"sales_tax_percent": -1}, {"runs": -1}} {
-		if _, e := c.call("blueprint_profits", args); e == "" || e == "internal error" {
+		if _, e := c.call("blueprint_profits", args); e == "" || strings.Contains(e, "internal error") {
 			t.Errorf("%v: %q", args, e)
 		}
 	}

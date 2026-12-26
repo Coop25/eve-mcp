@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -32,10 +33,13 @@ type fakeIntel struct {
 	jumps   map[int64]int
 	holes   []intel.Hole
 	asked   [][]int64
+	mu      sync.Mutex
 }
 
 func (f *fakeIntel) Threats(_ context.Context, ids []int64) (map[int64]intel.Threat, error) {
+	f.mu.Lock()
 	f.asked = append(f.asked, ids)
+	f.mu.Unlock()
 	if f.threats == nil && f.err == nil {
 		return nil, intel.ErrOff
 	}

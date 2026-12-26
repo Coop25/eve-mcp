@@ -260,6 +260,9 @@ var deployedCalls = []struct {
 	{"check_data_sources", nil}, {"get_prices", map[string]any{"items": "Tritanium 1000000"}}, {"get_prices", map[string]any{"items": "Tritanium 1000000", "market_hub": "Dodixie"}},
 	{"compare_markets", map[string]any{"items": "Tritanium", "markets": "Jita, Amarr, Dodixie, Rens, Hek"}}, {"plan_route", map[string]any{"from": "Fricoure", "to": "Dodixie", "prefer": "safer"}},
 	{"compare_routes", map[string]any{"from": "Fricoure", "to": "Dodixie"}}, {"check_threats", map[string]any{"systems": "Dodixie"}}, {"find_wormholes", nil},
+	// The first failed in v0.2.6 when EVE was slow.
+	{"find_opportunities", map[string]any{"activities": "manufacturing", "system": "Fricoure", "limit": 3}}, {"find_opportunities", map[string]any{"activities": "trading"}},
+	{"find_opportunities", map[string]any{"activities": "mining"}}, {"find_opportunities", map[string]any{"activities": "selling"}}, {"find_opportunities", nil},
 }
 
 // Their arguments are right, which would otherwise only show against a server.

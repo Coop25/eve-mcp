@@ -139,13 +139,17 @@ find_modules
 find_opportunities
   activities string
   budget_isk number
+  buy_materials_in string
   cargo_m3 number
   characters string
+  filter string
+  haul_isk_per_m3 number
   hours_per_day number
   limit integer
   mining_fit string
   ore string
   risk_tolerance string
+  sell_in string
   sort_by string
   system string
   trade_from string

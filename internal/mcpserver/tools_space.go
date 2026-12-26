@@ -741,6 +741,19 @@ func (d *deps) thisServer(ctx context.Context) (serverOut, error) {
 	return out, err
 }
 
+// healthState is how a source does, in a word.
+func healthState(h intel.Health) string {
+	switch {
+	case !h.Configured:
+		return "not_configured"
+	case h.Requests == 0:
+		return "not_asked_yet"
+	case h.Problem != "":
+		return "failing"
+	}
+	return "ok"
+}
+
 func (d *deps) checkSources(ctx context.Context, _ noIn) (sourcesOut, error) {
 	out := sourcesOut{Sources: []sourceOut{}, Notes: []string{"numbers are since this server started, for all its users together"}, DataAsOf: rfc3339(d.now())}
 	var err error
@@ -753,16 +766,7 @@ func (d *deps) checkSources(ctx context.Context, _ noIn) (sourcesOut, error) {
 	for _, h := range d.intel.Health() {
 		s := sourceOut{Source: h.Source, UsedFor: usedFor[h.Source], LastOK: optionalTime(h.LastOK), LastFailure: optionalTime(h.LastFailure), Problem: h.Problem,
 			PausedUntil: optionalTime(h.PausedUntil), Requests: h.Requests, Failures: h.Failures, CacheHits: h.CacheHits, LatencyMS: h.Latency.Milliseconds()}
-		switch {
-		case !h.Configured:
-			s.State = "not_configured"
-		case h.Requests == 0:
-			s.State = "not_asked_yet"
-		case h.Problem != "":
-			s.State = "failing"
-		default:
-			s.State = "ok"
-		}
+		s.State = healthState(h)
 		if n := h.Requests + h.CacheHits; n > 0 {
 			s.CacheRate = percent(float64(h.CacheHits) / float64(n))
 		}

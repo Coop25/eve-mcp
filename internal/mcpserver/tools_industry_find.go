@@ -45,10 +45,18 @@ type findIn struct {
 	Characters string  `json:"characters,omitempty" jsonschema:"whose blueprints, skills and slots count: a character name, an account label, or all (the default)"`
 	assumedPrint
 	costsIn
+
+	// find_opportunities sets these.
+	reacting bool               // look at reaction formulas instead
+	pilots   map[int64]slotsOut // by character: only slots of those with the skills count for a product, and those in use don't
 }
 
 type foundOut struct {
 	profitOut
+	period         market.Period
+	slots          int      // there are for it
+	busy           bool     // all of them have jobs now
+	group          int32    // category of the product
 	Blueprint      string   `json:"blueprint" jsonschema:"owned, sold on the market, from invention, or unknown when EVE did not say whether it is sold"`
 	BlueprintPrice float64  `json:"blueprint_price,omitempty" jsonschema:"lowest sell order for one that is not owned where materials are bought or products sold; not in the costs"`
 	Payback        *float64 `json:"blueprint_payback_days,omitempty" jsonschema:"until the profit has paid for the blueprint, at the me and te assumed for it and with one job at a time, as one original allows; copies for more jobs and researching it take extra time"`
@@ -88,6 +96,7 @@ type findOut struct {
 	Considered  int        `json:"considered" jsonschema:"blueprints that match what was asked for"`
 	Looked      int        `json:"checked" jsonschema:"those that looked best at rough prices and were computed exactly"`
 	LeftOut     []string   `json:"left_out,omitempty" jsonschema:"why others are not there"`
+	NoAnswer    int        `json:"no_answer,omitempty" jsonschema:"products left out only because EVE did not say how they are traded or what they cost; nothing is known about their profit"`
 	Assumptions []string   `json:"assumptions"`
 	tradePlaces
 	answered
@@ -138,7 +147,11 @@ func (d *deps) findManufacturing(ctx context.Context, in findIn) (findOut, error
 	slots := in.Slots
 	if slots == 0 {
 		for _, w := range people {
-			slots += 1 + w.levels[skillMassProduction] + w.levels[skillAdvancedMassProduction]
+			if in.reacting {
+				slots += 1 + w.levels[skillMassReactions] + w.levels[skillAdvancedMassReactions]
+			} else {
+				slots += 1 + w.levels[skillMassProduction] + w.levels[skillAdvancedMassProduction]
+			}
 		}
 		slots = max(slots, 1)
 	}
@@ -149,14 +162,25 @@ func (d *deps) findManufacturing(ctx context.Context, in findIn) (findOut, error
 		say("%s", chosen)
 	}
 	out.Assumptions = append(out.Assumptions, c.assumptions...)
-	say("%d manufacturing slots, always busy with jobs of about %g hours; I sell %g%% of what the region %s trades a day", slots, hours, share*100, c.to.regionName)
+	doing := manufacturing
+	if in.reacting {
+		doing = "reaction"
+	}
+	many := fmt.Sprintf("%d %s slots", slots, doing)
+	if in.pilots != nil {
+		many = "the free " + doing + " slots of those who have the skills for a product"
+	}
+	say("%s, always busy with jobs of about %g hours; I sell %g%% of what the region %s trades a day", many, hours, share*100, c.to.regionName)
 	if !c.productBuy {
 		say("a product counts at the lowest sell price or at its 30-day average in the region, whichever is lower")
 	}
 	say("the price of blueprints, copying and inventing are not counted, and copies are assumed not to run out")
 	say("components are bought, not built")
 
-	fctx, cancel := context.WithTimeout(ctx, findBudget)
+	// Each phase may ask EVE until its share of the time is over. What is left
+	// over goes to the next, so a slow one never takes the time of the last. Only
+	// questions to EVE are bounded by it: what is known here is always had.
+	phase, cancel := phases(ctx)
 	defer cancel()
 	leave := map[string]int{}
 	jobs, err := d.candidates(ctx, in, c, people, leave)
@@ -164,20 +188,26 @@ func (d *deps) findManufacturing(ctx context.Context, in findIn) (findOut, error
 		return out, err
 	}
 	out.Considered = len(jobs)
-	jobs = d.shortlist(fctx, c, jobs, hours, leave, &out.answered)
+	for i := range jobs {
+		if jobs[i].slots = slots; in.pilots != nil {
+			c.slotsFor(&jobs[i], in.pilots, people)
+		}
+	}
+	jobs, out.NoAnswer = d.shortlist(phase(.32), c, jobs, hours, leave, &out.answered)
 
 	// What sells at all, and what that would bring in a month.
 	products := make([]int32, len(jobs))
 	for i, j := range jobs {
 		products[i] = j.product().TypeID
 	}
-	histories := d.historyAt(fctx, c.to, products, &out.answered)
+	histories := d.historyAt(phase(.62), c.to, products, &out.answered)
 	periods := map[int32]market.Period{}
 	jobs = slices.DeleteFunc(jobs, func(j job) bool {
 		id := j.product().TypeID
 		h, ok := histories[id]
 		if !ok {
 			leave["EVE did not answer how much of them is traded"]++
+			out.NoAnswer++
 			return true
 		}
 		p := h.Over(demandDays, d.now())
@@ -194,7 +224,7 @@ func (d *deps) findManufacturing(ctx context.Context, in findIn) (findOut, error
 		made := float64(j.runs*j.product().Quantity) / j.hours * 24
 		// The rough profit is of one hour.
 		j.supported = periods[j.product().TypeID].PerDay * share / made
-		j.estimate *= min(float64(slots), j.supported)
+		j.estimate *= min(float64(j.slots), j.supported)
 	}
 	jobs = slices.DeleteFunc(jobs, func(j job) bool {
 		if j.supported < in.MinSlots {
@@ -216,7 +246,7 @@ func (d *deps) findManufacturing(ctx context.Context, in findIn) (findOut, error
 			prints = append(prints, j.bp.ID)
 		}
 	}
-	bpPrice, unsure := d.onSale(fctx, c, prints)
+	bpPrice, unsure := d.onSale(phase(.76), c, prints)
 	jobs = slices.DeleteFunc(jobs, func(j job) bool {
 		if !slices.Contains(prints, j.bp.ID) || bpPrice[j.bp.ID] > 0 || unsure[j.bp.ID] {
 			return false
@@ -242,7 +272,7 @@ func (d *deps) findManufacturing(ctx context.Context, in findIn) (findOut, error
 	for _, j := range jobs {
 		products = append(products, j.product().TypeID)
 	}
-	t, err := d.trade(fctx, c, products, slices.Collect(maps.Keys(materials)), &out.answered)
+	t, err := d.trade(ctx, phase(1), c, products, slices.Collect(maps.Keys(materials)), &out.answered)
 	if err != nil {
 		return out, err
 	}
@@ -260,6 +290,11 @@ func (d *deps) findManufacturing(ctx context.Context, in findIn) (findOut, error
 	}
 	partial := 0
 	for _, j := range jobs {
+		if t.unanswered(j) {
+			leave["EVE did not answer what the product or a material costs"]++
+			out.NoAnswer++
+			continue
+		}
 		f, ok := c.figures(j, t, item)
 		if !ok {
 			leave["the product or a material is not on offer"]++
@@ -267,7 +302,7 @@ func (d *deps) findManufacturing(ctx context.Context, in findIn) (findOut, error
 		}
 		p := periods[j.product().TypeID]
 		f.demand(p)
-		r := foundOut{profitOut: f, Blueprint: "owned", PerUnit: isk(f.Profit / float64(f.Quantity)), Average30: isk(p.Average), Trend: p.Trend}
+		r := foundOut{profitOut: f, period: p, group: t.types[f.product].CategoryID, Blueprint: "owned", PerUnit: isk(f.Profit / float64(f.Quantity)), Average30: isk(p.Average), Trend: p.Trend}
 		switch {
 		case f.Owner != "":
 		case j.bp.Invented:
@@ -281,7 +316,8 @@ func (d *deps) findManufacturing(ctx context.Context, in findIn) (findOut, error
 		}
 		r.PerSlotDay, r.Sellable = float64(f.Quantity)/j.hours*24, p.PerDay*share
 		r.Supported = r.Sellable / r.PerSlotDay
-		r.SlotsUsed = min(slots, int(math.Ceil(r.Supported)))
+		r.slots, r.busy = j.slots, j.busy
+		r.SlotsUsed = min(j.slots, int(math.Ceil(r.Supported)))
 		if r.Month = r.month(r.SlotsUsed); r.BlueprintPrice > 0 && r.Month > 0 {
 			days := r.payback()
 			r.Payback = &days
@@ -302,7 +338,7 @@ func (d *deps) findManufacturing(ctx context.Context, in findIn) (findOut, error
 	if partial > 0 {
 		out.note("some materials have no adjusted price, so the job cost of %d results is too low", partial)
 	}
-	if len(out.Results) > 0 {
+	if len(out.Results) > 0 && in.pilots == nil { // a slot is not one for every product
 		out.Plan = shareSlots(out.Results, slots, in.Target)
 	}
 	slices.SortStableFunc(out.Results, func(a, b foundOut) int {
@@ -323,6 +359,50 @@ func (d *deps) findManufacturing(ctx context.Context, in findIn) (findOut, error
 		out.LeftOut = append(out.LeftOut, fmt.Sprintf("%d: %s", leave[why], why))
 	}
 	return out, nil
+}
+
+// phases shares out the time a call has for questions to EVE: phase gives a
+// context until a share of it, from 0 to 1, is over. The end is before the
+// call's own, so that there is time left to answer with what came.
+func phases(ctx context.Context) (phase func(share float64) context.Context, cancel func()) {
+	began, whole := time.Now(), findBudget
+	if end, ok := ctx.Deadline(); ok {
+		whole = min(whole, end.Sub(began)*9/10)
+	}
+	var ends []context.CancelFunc
+	return func(share float64) context.Context {
+			p, end := context.WithDeadline(ctx, began.Add(time.Duration(float64(whole)*share)))
+			ends = append(ends, end)
+			return p
+		}, func() {
+			for _, end := range ends {
+				end()
+			}
+		}
+}
+
+// slotsFor gives a job the free slots of those who can do it, or all of theirs
+// when none is free, and the pace of these slots together: the fastest may be
+// the one who has none.
+func (c costs) slotsFor(j *job, pilots map[int64]slotsOut, people []worker) {
+	count := func(slots func(slotsOut) int) (n int, pace float64) {
+		made := 0. // in a second by all of them
+		for _, w := range people {
+			if len(w.lacks(j.bp.Skills)) == 0 {
+				k := slots(pilots[w.id])
+				n += k
+				made += float64(k) / max(c.seconds(j.bp, j.print.te, w.levels), 1e-9)
+			}
+		}
+		if made == 0 {
+			return n, 0
+		}
+		return n, float64(n) / made / max(c.seconds(j.bp, j.print.te, j.who.levels), 1e-9)
+	}
+	if j.slots, j.pace = count(func(s slotsOut) int { return max(s.Total-s.Used, 0) }); j.slots == 0 {
+		j.busy = true
+		j.slots, j.pace = count(func(s slotsOut) int { return s.Total })
+	}
 }
 
 // month is what so many slots earn in 30 days with nothing else, as far as the
@@ -393,7 +473,11 @@ func shareSlots(found []foundOut, slots int, target float64) *slotPlan {
 
 // candidates are the blueprints that match what was asked for.
 func (d *deps) candidates(ctx context.Context, in findIn, c costs, people []worker, leave map[string]int) ([]job, error) {
-	all, err := d.ref.Manufactured(ctx)
+	made := d.ref.Manufactured
+	if in.reacting {
+		made = d.ref.Reacted
+	}
+	all, err := made(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -445,9 +529,15 @@ func (d *deps) candidates(ctx context.Context, in findIn, c costs, people []work
 }
 
 // shortlist ranks jobs at rough prices, by what one slot earns in an hour, and
-// keeps the best.
-func (d *deps) shortlist(ctx context.Context, c costs, jobs []job, hours float64, leave map[string]int, a *answered) []job {
+// keeps the best. blind is how many could not be ranked as EVE gave no prices
+// at all.
+func (d *deps) shortlist(ctx context.Context, c costs, jobs []job, hours float64, leave map[string]int, a *answered) (best []job, blind int) {
 	averages := d.averages(ctx)
+	if len(averages) == 0 && len(jobs) > 0 {
+		a.note(noPrices)
+		leave["EVE gave no average prices to choose by"] += len(jobs)
+		return nil, len(jobs)
+	}
 	wctx, cancel := context.WithTimeout(ctx, bookWait)
 	defer cancel()
 	book, err := d.market.Snapshot(wctx, c.to.region)
@@ -498,7 +588,7 @@ func (d *deps) shortlist(ctx context.Context, c costs, jobs []job, hours float64
 	})
 	byEstimate(jobs)
 	if len(jobs) <= mostFound {
-		return jobs
+		return jobs, 0
 	}
 	// Some by profit an hour, which are often dear things that hardly sell, and
 	// most by what is on offer too: cheap things that sell in masses.
@@ -508,7 +598,7 @@ func (d *deps) shortlist(ctx context.Context, c costs, jobs []job, hours float64
 	}
 	slices.SortStableFunc(rest, func(a, b job) int { return cmp.Compare(worth(b), worth(a)) })
 	leave["others looked better at rough prices; use filter to see more"] += len(jobs) - mostFound
-	return append(keep, rest[:mostFound-len(keep)]...)
+	return append(keep, rest[:mostFound-len(keep)]...), 0
 }
 
 func byEstimate(jobs []job) {
@@ -526,8 +616,14 @@ func (d *deps) onSale(ctx context.Context, c costs, ids []int32) (price map[int3
 	if len(ids) == 0 {
 		return price, unsure
 	}
-	for _, region := range slices.Compact([]int64{c.from.region, c.to.region}) {
-		books, _ := d.market.Orders(ctx, region, ids) // absent when EVE did not answer
+	regions := slices.Compact([]int64{c.from.region, c.to.region})
+	offers := make([]map[int32]market.Book, len(regions))
+	ask := make([]func(), len(regions))
+	for i, region := range regions {
+		ask[i] = func() { offers[i], _ = d.market.Orders(ctx, region, ids) } // absent when EVE did not answer
+	}
+	sideBySide(ask...)
+	for _, books := range offers {
 		for _, id := range ids {
 			b, ok := books[id]
 			if !ok {
