@@ -500,7 +500,7 @@ func (d *deps) planFinances(ctx context.Context, in planFinancesIn) (planFinance
 	// The price is that of all that is needed: many PLEX cost more than one.
 	perMonth := func(accounts int) float64 { return float64(accounts*plex) * monthDays / float64(days) }
 	missing := max(int64(savings)-owned, 0)
-	cost, err := d.plexCost(ctx, in.PLEXPrice, &out)
+	cost, err := d.plexCost(ctx, in.PLEXPrice, max(int64(math.Ceil(perMonth(accounts+in.More))), missing), &out)
 	if err != nil {
 		return out, err
 	}
@@ -668,8 +668,9 @@ func (d *deps) earnings(ctx context.Context, chars []store.Character, days int) 
 	return e, nil
 }
 
-// plexCost tells what one PLEX costs when so many are bought at once.
-func (d *deps) plexCost(ctx context.Context, given float64, out *planFinancesOut) (func(n int64) float64, error) {
+// plexCost tells what one PLEX costs when so many are bought at once, at most
+// most.
+func (d *deps) plexCost(ctx context.Context, given float64, most int64, out *planFinancesOut) (func(n int64) float64, error) {
 	if given > 0 {
 		out.PLEX = plexOut{Price: given, Source: "as given"}
 		return func(int64) float64 { return given }, nil
@@ -680,6 +681,9 @@ func (d *deps) plexCost(ctx context.Context, given float64, out *planFinancesOut
 		return nil, userError("EVE did not answer for the price of PLEX; try again in a minute, or give plex_price")
 	}
 	out.PLEX = plexOut{Price: q.Sell, BuyOrders: q.Buy, Source: "the PLEX market, which is one for all of EVE", AsOf: optionalTime(book.Updated)}
+	if f := book.Take(most, false); f.Quantity < most {
+		return nil, userErrorf("only %d PLEX are on offer and this takes %d, so what they cost is not known; give plex_price", f.Quantity, most)
+	}
 	return func(n int64) float64 {
 		if f := book.Take(n, false); f.Quantity > 0 {
 			return f.Total / float64(f.Quantity)
