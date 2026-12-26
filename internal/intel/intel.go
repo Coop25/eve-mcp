@@ -12,7 +12,10 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
+	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/Coop25/eve-mcp/internal/esi"
@@ -207,11 +210,27 @@ func (s *shared[T]) held(now time.Time, grace time.Duration) (v T, err error, ok
 }
 
 // httpClient follows no redirects: one could take a token to another host.
-func httpClient(timeout time.Duration) *http.Client {
+// Without TLS it connects to private addresses only, whatever a name stands
+// for, and through no proxy.
+func httpClient(url string, timeout time.Duration) *http.Client {
+	dial, proxy := &net.Dialer{Timeout: 5 * time.Second}, http.ProxyFromEnvironment
+	if !strings.HasPrefix(strings.ToLower(url), "https:") {
+		dial.Control, proxy = privateOnly, nil
+	}
 	return &http.Client{Timeout: timeout,
-		Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, MaxIdleConnsPerHost: 4, IdleConnTimeout: 90 * time.Second,
-			DialContext: (&net.Dialer{Timeout: 5 * time.Second}).DialContext, TLSHandshakeTimeout: 5 * time.Second},
+		Transport: &http.Transport{Proxy: proxy, MaxIdleConnsPerHost: 4, IdleConnTimeout: 90 * time.Second,
+			DialContext: dial.DialContext, TLSHandshakeTimeout: 5 * time.Second},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+}
+
+// privateOnly refuses to connect to an address that is not in this machine or
+// network. It gets the address a name was resolved to.
+func privateOnly(_, address string, _ syscall.RawConn) error {
+	a, err := netip.ParseAddrPort(address)
+	if ip := a.Addr().Unmap(); err != nil || !ip.IsLoopback() && !ip.IsPrivate() {
+		return errors.New("not a private address")
+	}
+	return nil
 }
 
 // unanswered is a failed request without its cause, which can quote the URL.

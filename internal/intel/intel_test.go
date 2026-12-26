@@ -256,3 +256,20 @@ func TestShared_ExpiredOnArrival(t *testing.T) {
 		t.Errorf("later: %d %v, asked %d times", v, err, asked)
 	}
 }
+
+// A name without dots may still stand for a public address.
+func TestPlainHTTP_PrivateOnly(t *testing.T) {
+	for address, ok := range map[string]bool{"127.0.0.1:80": true, "[::1]:80": true, "10.1.2.3:80": true, "[::ffff:192.168.1.2]:80": true, "[fd00::1]:80": true,
+		"8.8.8.8:80": false, "[::ffff:8.8.8.8]:80": false, "169.254.169.254:80": false, "[2001:db8::1]:80": false, "x": false} {
+		if err := privateOnly("tcp", address, nil); (err == nil) != ok {
+			t.Errorf("%s: %v", address, err)
+		}
+	}
+	plain, tls := httpClient("http://threats:8080", time.Second).Transport.(*http.Transport), httpClient("https://example.com", time.Second).Transport.(*http.Transport)
+	if plain.Proxy != nil || tls.Proxy == nil {
+		t.Error("a proxy gets the token in the clear, or none is used with TLS")
+	}
+	if _, err := httpClient("http://192.0.2.1", time.Second).Get("http://192.0.2.1/"); err == nil || !strings.Contains(err.Error(), "not a private address") {
+		t.Error(err)
+	}
+}

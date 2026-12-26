@@ -153,7 +153,7 @@ type threatClient struct {
 }
 
 func newThreat(url, token, agent string, now func() time.Time) *threatClient {
-	return &threatClient{url: url, token: token, agent: agent, http: httpClient(threatTimeout), now: now, pace: threatPace,
+	return &threatClient{url: url, token: token, agent: agent, http: httpClient(url, threatTimeout), now: now, pace: threatPace,
 		turn: make(chan struct{}, 1), entries: map[int64]Threat{}}
 }
 

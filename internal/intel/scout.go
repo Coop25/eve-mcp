@@ -43,7 +43,7 @@ type scoutClient struct {
 }
 
 func newScout(url, agent string, now func() time.Time) *scoutClient {
-	return &scoutClient{url: url, agent: agent, http: httpClient(10 * time.Second), now: now}
+	return &scoutClient{url: url, agent: agent, http: httpClient(url, 10*time.Second), now: now}
 }
 
 // Holes reads the wormholes from Thera and Turnur. Those that must have closed
