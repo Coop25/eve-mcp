@@ -65,8 +65,8 @@ func (c *caller) scan(limit time.Duration, in opportunitiesIn) opportunitiesOut 
 func TestOpportunities_SlowMarket(t *testing.T) {
 	for _, slow := range []string{"snapshot", "history", "orders", "snapshot history orders"} {
 		t.Run(slow, func(t *testing.T) {
+			c := wealthy(t) // before the others: opening the first databases at once is a race in the SQLite library
 			t.Parallel()
-			c := wealthy(t)
 			c.m.stall = func(what string, _ int64) bool { return strings.Contains(slow, what) }
 			cctx, cancel := context.WithTimeout(ctx, time.Second)
 			defer cancel()
