@@ -247,6 +247,26 @@ func TestPlanRoute_Danger(t *testing.T) {
 	}
 }
 
+// deployedCalls only read, and work for everybody.
+var deployedCalls = []struct {
+	tool string
+	args map[string]any
+}{
+	{"check_data_sources", nil}, {"get_prices", map[string]any{"items": "Tritanium 1000000"}}, {"get_prices", map[string]any{"items": "Tritanium 1000000", "market_hub": "Dodixie"}},
+	{"compare_markets", map[string]any{"items": "Tritanium", "markets": "Jita, Amarr, Dodixie, Rens, Hek"}}, {"plan_route", map[string]any{"from": "Fricoure", "to": "Dodixie", "prefer": "safer"}},
+	{"compare_routes", map[string]any{"from": "Fricoure", "to": "Dodixie"}}, {"check_threats", map[string]any{"systems": "Dodixie"}}, {"find_wormholes", nil},
+}
+
+// Their arguments are right, which would otherwise only show against a server.
+func TestDeployed_Arguments(t *testing.T) {
+	c := skies(t)
+	for _, x := range deployedCalls {
+		if _, e := c.call(x.tool, x.args); strings.Contains(e, "validating") {
+			t.Errorf("%s %v: %s", x.tool, x.args, e)
+		}
+	}
+}
+
 // Against a deployed server, with EVE_MCP_E2E_URL and an access token in
 // EVE_MCP_E2E_TOKEN. It only reads, and prints nothing of the characters.
 func TestDeployed(t *testing.T) {
@@ -275,14 +295,7 @@ func TestDeployed(t *testing.T) {
 			t.Errorf("%s is not offered", tool.name)
 		}
 	}
-	for _, x := range []struct {
-		tool string
-		args map[string]any
-	}{
-		{"check_data_sources", nil}, {"get_prices", map[string]any{"items": "Tritanium 1000000"}}, {"get_prices", map[string]any{"items": "Tritanium 1000000", "market_hub": "Dodixie"}},
-		{"compare_markets", map[string]any{"items": "Tritanium", "places": "Jita, Amarr, Dodixie, Rens, Hek"}}, {"plan_route", map[string]any{"from": "Fricoure", "to": "Dodixie", "prefer": "safer"}},
-		{"compare_routes", map[string]any{"from": "Fricoure", "to": "Dodixie"}}, {"check_threats", map[string]any{"systems": "Dodixie"}}, {"find_wormholes", nil},
-	} {
+	for _, x := range deployedCalls {
 		began := time.Now()
 		res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: x.tool, Arguments: x.args})
 		must(t, err)
