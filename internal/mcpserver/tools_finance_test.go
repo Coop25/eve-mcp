@@ -138,6 +138,9 @@ func TestPlanFinances(t *testing.T) {
 	if _, e := c.call("plan_finances", map[string]any{"plex_savings_goal": 2_000_000}); !strings.Contains(e, "only 1000500 PLEX are on offer") {
 		t.Error(e)
 	}
+	if _, e := c.call("plan_finances", map[string]any{"omega_accounts": 2, "omega_plex": 1 << 62}); !strings.Contains(e, "omega_plex must be at most") {
+		t.Error(e)
+	}
 	c.m.orders[jitaHub().region] = nil
 	if _, e := c.call("plan_finances", nil); !strings.Contains(e, "give plex_price") {
 		t.Error(e)

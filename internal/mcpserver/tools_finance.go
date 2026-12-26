@@ -458,6 +458,8 @@ func (d *deps) planFinances(ctx context.Context, in planFinancesIn) (planFinance
 		return out, userError("the number of accounts must be from 0 to 1000")
 	case days < 1 || days > 3650 || plex < 0 || savings < 0 || !(reserve >= 0) || !(in.PLEXPrice >= 0) || !(in.PerHour >= 0):
 		return out, userError("amounts must not be negative, and omega_days must be from 1 to 3650")
+	case plex > mostOmegaPLEX || savings > mostPLEX:
+		return out, userErrorf("omega_plex must be at most %d and plex_savings_goal at most %d", mostOmegaPLEX, mostPLEX)
 	case !(in.HoursPerWeek >= 0 && in.HoursPerWeek <= 168):
 		return out, userError("hours_per_week must be from 0 to 168")
 	case plex == 0 && days != usualOmegaDays && accounts+in.More > 0:
@@ -501,7 +503,7 @@ func (d *deps) planFinances(ctx context.Context, in planFinancesIn) (planFinance
 	out.Wallet, out.Reserve = isk(out.Wallet), reserve
 
 	// The price is that of all that is needed: many PLEX cost more than one.
-	perMonth := func(accounts int) float64 { return float64(accounts*plex) * monthDays / float64(days) }
+	perMonth := func(accounts int) float64 { return float64(accounts) * float64(plex) * monthDays / float64(days) }
 	missing := max(int64(savings)-owned, 0)
 	cost, err := d.plexCost(ctx, in.PLEXPrice, max(int64(math.Ceil(perMonth(accounts+in.More))), missing), &out)
 	if err != nil {

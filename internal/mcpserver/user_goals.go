@@ -14,6 +14,12 @@ import (
 // goalsSetting is where a user's goals are, in their own file.
 const goalsSetting = "goals"
 
+// The most that is taken for amounts of PLEX, so that no sum overflows.
+const (
+	mostOmegaPLEX = 1_000_000
+	mostPLEX      = 1_000_000_000
+)
+
 // goals are what a user told about their plans. All of it is optional, and
 // nothing is assumed about what somebody wants: 0 and "" mean not told.
 type goals struct {
@@ -100,8 +106,8 @@ func (d *deps) changeGoals(ctx context.Context, g *goals, in setGoalsIn) error {
 		in   *int
 		to   *int
 		most int
-	}{{"omega_accounts_paid_with_isk", in.OmegaAccounts, &g.OmegaAccounts, 1000}, {"omega_days", in.OmegaDays, &g.OmegaDays, 3650}, {"omega_plex", in.OmegaPLEX, &g.OmegaPLEX, 1_000_000},
-		{"plex_savings_goal", in.PLEXSavings, &g.PLEXSavings, 1_000_000_000}, {"plex_in_vault", in.PLEXOwned, &g.PLEXOwned, 1_000_000_000}} {
+	}{{"omega_accounts_paid_with_isk", in.OmegaAccounts, &g.OmegaAccounts, 1000}, {"omega_days", in.OmegaDays, &g.OmegaDays, 3650}, {"omega_plex", in.OmegaPLEX, &g.OmegaPLEX, mostOmegaPLEX},
+		{"plex_savings_goal", in.PLEXSavings, &g.PLEXSavings, mostPLEX}, {"plex_in_vault", in.PLEXOwned, &g.PLEXOwned, mostPLEX}} {
 		if n.in == nil {
 			continue
 		}
