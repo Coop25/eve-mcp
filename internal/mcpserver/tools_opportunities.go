@@ -33,6 +33,7 @@ const (
 	kindOK      = "ok"
 	kindPartly  = "partly"
 	kindNothing = "nothing_profitable"
+	kindLimited = "limit_reached"
 	kindUnable  = "not_able"
 	kindInput   = "needs_input"
 	kindMissing = "missing_data"
@@ -85,7 +86,7 @@ type opportunity struct {
 // kindOut is what became of one kind.
 type kindOut struct {
 	Kind      string `json:"kind"`
-	State     string `json:"state" jsonschema:"ok; partly: results, but a source did not answer for everything; nothing_profitable: all answered, nothing earns; not_able: my characters lack skills or ships for it; needs_input: reason says what I have to give; missing_data: a source did not answer, so nothing is known about the profit; timed_out; failed"`
+	State     string `json:"state" jsonschema:"ok; partly: results, but a source did not answer for everything; nothing_profitable: all answered, nothing earns; limit_reached: nothing earns among those looked at, but there are more than are looked at; not_able: my characters lack skills or ships for it; needs_input: reason says what I have to give; missing_data: a source did not answer, so nothing is known about the profit; timed_out; failed"`
 	Found     int    `json:"found"`
 	Reason    string `json:"reason,omitempty"`
 	NoAnswer  int    `json:"no_answer,omitempty" jsonschema:"items left out because a source did not answer"`
@@ -967,6 +968,10 @@ func (d *deps) sellingOnes(ctx context.Context, in opportunitiesIn, at marketPla
 	p.assumed = []string{"this turns goods into ISK once and is no new wealth, so ISK a day is a thirtieth of it; the way to " + at.short() + " is not looked at"}
 	if len(p.found) == 0 {
 		p.why = "nothing loose in the hangars is worth a million ISK or more and sells well in " + at.short()
+		if r.unchecked > 0 {
+			p.state = kindLimited
+			p.why += fmt.Sprintf(", among the %d kinds of items checked; %d more were not. review_assets with keep checks others", mostSellChecked, r.unchecked)
+		}
 	}
 	return p, nil
 }

@@ -75,7 +75,8 @@ type reviewAssetsOut struct {
 	NoAnswer      int         `json:"no_answer,omitempty" jsonschema:"items left out because EVE did not say what they are worth"`
 	answered
 
-	unsure int // rows whose advice is without what the region trades, as EVE did not say
+	unchecked int // kinds of items beyond the limit
+	unsure    int // rows whose advice is without what the region trades, as EVE did not say
 }
 
 // tradeFees are the lowest share lost by selling at once and by a sell order.
@@ -226,13 +227,8 @@ func (d *deps) reviewAssets(ctx context.Context, in reviewAssetsIn) (reviewAsset
 	}
 	slices.SortFunc(sell, func(a, b int32) int { return cmp.Or(cmp.Compare(loose[b].value, loose[a].value), cmp.Compare(a, b)) })
 	if n := len(sell) - mostSellChecked; n > 0 {
-		for _, id := range sell[mostSellChecked:] {
-			if loose[id].priced {
-				out.Omitted++
-			} else {
-				out.NoAnswer++
-			}
-		}
+		out.Omitted, out.unchecked = out.Omitted+n, n
+		out.note("%d kinds of items were not checked, as no more than %d are, the most valuable first and those without an average price last; name what you keep in keep to make room", n, mostSellChecked)
 		sell = sell[:mostSellChecked]
 	}
 	tax, orderFees, err := d.tradeFees(ctx, chars)

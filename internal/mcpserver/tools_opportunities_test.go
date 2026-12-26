@@ -579,3 +579,24 @@ func TestProviders_LateBeforeAsking(t *testing.T) {
 		t.Errorf("%+v", p)
 	}
 }
+
+// More than are checked is no failure of EVE's.
+func TestOpportunities_SellingLimit(t *testing.T) {
+	c := wealthy(t)
+	d := store.RefData{Regions: []store.RefRegion{{ID: forge, Name: "The Forge"}}, Systems: []store.RefSystem{{ID: jitaID, Name: "Jita", Security: .9, RegionID: forge}}}
+	var a esidata.Assets
+	orders := map[int32][]market.Order{}
+	for i := range int32(mostSellChecked + 1) {
+		id := 900 + i
+		d.Types = append(d.Types, store.RefType{ID: id, Name: fmt.Sprintf("Oddity %d", i), CategoryID: 7, MarketGroup: 1, Published: true})
+		a.Items = append(a.Items, esidata.Asset{ItemID: int64(id), TypeID: id, Quantity: 1, LocationID: jitaStation, LocationType: "station", LocationFlag: "Hangar"})
+		orders[id] = []market.Order{sellAt(jitaStation, jitaID, 10, 5)}
+	}
+	must(t, c.ref.ReplaceRef(ctx, "odd", d))
+	c.doc(1, "assets", a)
+	c.m.orders[forge] = orders
+	out := c.scan(callTimeout, opportunitiesIn{Activities: "selling"})
+	if k := out.Kinds[0]; k.State != kindLimited || k.NoAnswer != 0 || !strings.Contains(k.Reason, "1 more") || out.Providers[0].State != kindOK {
+		t.Errorf("%+v %+v", k, out.Providers)
+	}
+}
