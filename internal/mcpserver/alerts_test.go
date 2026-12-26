@@ -298,6 +298,22 @@ func TestAlerts_ManyWithoutWebhook(t *testing.T) {
 	}
 }
 
+// A check that found nothing doesn't put off what the user asked for meanwhile.
+func TestAlerts_ChangedWhileNothingFound(t *testing.T) {
+	c := characterSetup(t)
+	c.kill(1, 1, t0.Add(-time.Hour), 1, rifter, "")
+	c.m.jita = map[int32]market.Quote{rifter: {Buy: 3e5, Sell: 4e5}}
+	c.ok("set_alerts", map[string]any{"enabled": true, "discord_webhook": hookURL, "kinds": "prices", "prices": "Rifter < 5", "every_minutes": 1440})
+	d := &deps{st: c.st, ref: c.ref, esi: c.f, intel: c.i, now: func() time.Time { return t0 }, market: slowMarket{c.m, func() { c.ok("set_alerts", map[string]any{"kinds": "losses"}) }}}
+	n := 0
+	for range 2 {
+		must(t, d.checkAlerts(ctx, func(context.Context, string, string) error { n++; return nil }))
+	}
+	if n != 1 {
+		t.Errorf("%d messages about the loss", n)
+	}
+}
+
 func TestAlerts_QuietPastMidnight(t *testing.T) {
 	p := alertPrefs{QuietFrom: "22:00", QuietTo: "07:00"}
 	for at, want := range map[string]bool{"21:59": false, "22:00": true, "00:30": true, "06:59": true, "07:00": false} {

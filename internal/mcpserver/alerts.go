@@ -435,7 +435,16 @@ func (d *deps) checkAlerts(ctx context.Context, send func(ctx context.Context, w
 		s.Recent = s.Recent[:min(len(s.Recent), alertsKept)]
 		return keep()
 	}
+	// Looking and sending take a while. What the user changed meanwhile counts
+	// before anything is sent or counts as checked; the next check goes by it.
+	changed := func() (bool, error) {
+		is, err := setting[alertPrefs](ctx, d.st, alertsSetting)
+		return !reflect.DeepEqual(is, p) || is.quiet(d.now()), err
+	}
 	if len(fresh) == 0 {
+		if other, err := changed(); other || err != nil {
+			return err
+		}
 		return keep()
 	}
 	s.Failed = ""
@@ -443,13 +452,9 @@ func (d *deps) checkAlerts(ctx context.Context, send func(ctx context.Context, w
 		if len(fresh) == 0 {
 			break
 		}
-		// Looking and sending take a while. What the user changed meanwhile counts
-		// before every message; the next check goes by the new choice.
-		is, err := setting[alertPrefs](ctx, d.st, alertsSetting)
-		if err != nil {
+		if other, err := changed(); err != nil {
 			return err
-		}
-		if !reflect.DeepEqual(is, p) || is.quiet(d.now()) {
+		} else if other {
 			if n == 0 {
 				return nil
 			}
