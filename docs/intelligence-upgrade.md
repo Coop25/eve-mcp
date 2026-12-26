@@ -72,12 +72,15 @@ What was added on top of v0.2.4, what it rests on, and what is still missing. Ho
   and a Hulk went from 100,874 to 149,097 m³ an hour.
 - **Tests:** `tools_planning_test.go`, once with the real engine; `TestFindFacilities*`.
 - **Security:** nothing new.
-- **Remaining:** blueprint copies on contracts, cost and time of research to ME 10 and TE 20, building components instead of buying
+- **Remaining:** blueprint copies on contracts, the cost of research (its time is there: no published figure or own job was at hand to check a formula for the cost against), building components instead of buying
   them in the finder, reprocessing and residue in mining. **Planetary industry was not improved**: `get_planets` is as it was.
 
 ## Phase 5: threats and navigation
 
-- **Reused:** the stargate map and `plan_route`, which is unchanged.
+- **Reused:** the stargate map and `plan_route`. It still chooses by jumps or security status alone, but says so, and tells
+  which systems on the way are dangerous by recent kills.
+- **Who said it:** `check_threats`, `compare_routes` and `plan_route` name the sources of the kills in `intelligence`, with their state
+  (`ok`, `gaps`, `failing`, `not_configured`) and until when they have kills.
 - **Added:** danger of systems by activity, hours of the day, up to three routes side by side, wormholes from EVE-Scout.
 - **How it is scored:** by this server's own weights, listed in each answer. Missing data is `unknown`, never low. In a system with 500 jumps an hour
   or more, less than one loss per 100 jumps isn't taken for a camp by its number alone.

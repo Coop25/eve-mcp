@@ -53,7 +53,7 @@ type tool struct {
 func newTool[In, Out any](name, description string, e Exposure, fn func(context.Context, In) (Out, error)) tool {
 	closed := false
 	return tool{name: name, exposure: e, add: func(srv *mcp.Server) {
-		mcp.AddTool(srv, &mcp.Tool{Name: name, Description: description + dataNotice,
+		mcp.AddTool(srv, &mcp.Tool{Name: name, Description: description + dataNotice, OutputSchema: outputSchema[Out](),
 			Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed}},
 			func(ctx context.Context, _ *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
 				out, err := fn(ctx, in)
@@ -133,6 +133,7 @@ type listIn struct{}
 
 type listOut struct {
 	Characters []listCharacter `json:"characters"`
+	Server     *offer          `json:"server,omitempty"`
 }
 
 type listCharacter struct {
@@ -148,7 +149,7 @@ type listCharacter struct {
 }
 
 func (d *deps) listCharacters(ctx context.Context, _ listIn) (listOut, error) {
-	out := listOut{Characters: []listCharacter{}}
+	out := listOut{Characters: []listCharacter{}, Server: offerOf(ctx)}
 	chars, err := d.st.ListCharacters(ctx)
 	if err != nil {
 		return out, err

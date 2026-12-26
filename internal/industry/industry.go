@@ -66,6 +66,20 @@ func Seconds(base int64, te int, facility, skills float64) float64 {
 	return float64(base) * (1 - float64(te)/100) * facility * skills
 }
 
+// researchLevels are what each level of material or time efficiency takes, as
+// multiples of a 105th of the first. One of time efficiency is 2%.
+var researchLevels = [...]float64{105, 250, 595, 1414, 3360, 8000, 19000, 45255, 107700, 256000}
+
+// Research is how many seconds a blueprint takes from nothing to the tenth
+// level (ME 10 or TE 20), in a station and without skills. first is what the
+// first level takes.
+func Research(first int64) (seconds float64) {
+	for _, n := range researchLevels {
+		seconds += float64(first) * n / researchLevels[0]
+	}
+	return seconds
+}
+
 // SkillTime is the share of a job's time that is left with these skill levels.
 // bonus is the percentage per level of the skills the blueprint requires.
 func SkillTime(reaction bool, levels map[int32]int, required map[int32]int, bonus func(int32) float64) float64 {

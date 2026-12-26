@@ -239,7 +239,7 @@ type searchMailIn struct {
 	From       string `json:"from,omitempty" jsonschema:"only mails whose sender's name contains this"`
 	Text       string `json:"text,omitempty" jsonschema:"only mails with this in the subject or the text"`
 	Label      string `json:"label,omitempty" jsonschema:"only mails whose label or mailing list contains this, such as Inbox, Sent, Corp or Alliance"`
-	UnreadOnly bool   `json:"unread_only,omitempty"`
+	UnreadOnly bool   `json:"unread_only,omitempty" jsonschema:"only mails I have not read"`
 	Days       int    `json:"days,omitempty" jsonschema:"how far to look back; 30 if left out"`
 	Limit      int    `json:"limit,omitempty" jsonschema:"most mails to return; 50 if left out, at most 100"`
 }

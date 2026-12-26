@@ -6,12 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/Coop25/eve-mcp/internal/esi"
 	"github.com/Coop25/eve-mcp/internal/esidata"
 	"github.com/Coop25/eve-mcp/internal/perms"
 	"github.com/Coop25/eve-mcp/internal/security"
+	"github.com/Coop25/eve-mcp/internal/store"
 )
 
 const (
@@ -33,22 +35,28 @@ type hopOut struct {
 }
 
 type routeOut struct {
-	From     string    `json:"from"`
-	To       string    `json:"to"`
-	Prefer   string    `json:"prefer"`
-	Jumps    int       `json:"jumps"`
-	HighSec  int       `json:"high_sec_systems" jsonschema:"0.5 and above"`
-	LowSec   int       `json:"low_sec_systems" jsonschema:"0.1 to 0.4"`
-	NullSec  int       `json:"null_sec_systems" jsonschema:"0.0 and below"`
-	Route    []hopOut  `json:"route" jsonschema:"every system from start to end"`
-	Notes    charNotes `json:"notes,omitempty"`
-	DataAsOf string    `json:"data_as_of"`
+	From     string     `json:"from"`
+	To       string     `json:"to"`
+	Prefer   string     `json:"prefer"`
+	Jumps    int        `json:"jumps"`
+	HighSec  int        `json:"high_sec_systems" jsonschema:"0.5 and above"`
+	LowSec   int        `json:"low_sec_systems" jsonschema:"0.1 to 0.4"`
+	NullSec  int        `json:"null_sec_systems" jsonschema:"0.0 and below"`
+	Route    []hopOut   `json:"route" jsonschema:"every system from start to end"`
+	ChosenBy string     `json:"chosen_by" jsonschema:"what decided the way; never kills"`
+	Danger   []string   `json:"dangerous_systems" jsonschema:"on this way, of elevated or high risk by recent kills, the worst first"`
+	Unknown  int        `json:"systems_with_unknown_danger" jsonschema:"about whose kills too little is known; unknown is not safe"`
+	Basis    []basisOut `json:"intelligence" jsonschema:"who told about kills, and how fresh that is; name it in the answer"`
+	Notes    charNotes  `json:"notes,omitempty"`
+	DataAsOf string     `json:"data_as_of"`
 }
 
 var preferences = map[string]string{"shorter": "Shorter", "safer": "Safer", "less_secure": "LessSecure"}
 
+var chosenBy = map[string]string{"shorter": "number of jumps", "safer": "security status: high security where possible", "less_secure": "security status: low and null security where possible"}
+
 func (d *deps) planRoute(ctx context.Context, in routeIn) (routeOut, error) {
-	out := routeOut{Route: []hopOut{}, DataAsOf: rfc3339(d.now())}
+	out := routeOut{Route: []hopOut{}, Danger: []string{}, Basis: []basisOut{}, DataAsOf: rfc3339(d.now())}
 	out.Prefer = cmp.Or(strings.ToLower(strings.TrimSpace(in.Prefer)), "shorter")
 	prefer, ok := preferences[out.Prefer]
 	if !ok {
@@ -119,7 +127,40 @@ func (d *deps) planRoute(ctx context.Context, in routeIn) (routeOut, error) {
 	}
 	out.From, out.To = out.Route[0].System, out.Route[len(out.Route)-1].System
 	out.Jumps = len(answer.Route) - 1
+	out.ChosenBy = chosenBy[out.Prefer]
+	d.routeDanger(ctx, answer.Route, place, &out)
 	return out, nil
+}
+
+// routeDanger tells about the kills on a way that was chosen without them.
+func (d *deps) routeDanger(ctx context.Context, route []int64, place func(int64) livePlace, out *routeOut) {
+	ids := route
+	if len(ids) > mostThreats {
+		ids = ids[:mostThreats]
+		out.Notes.add("only the first %d systems were looked at for kills", mostThreats)
+	}
+	s := d.lookAt(ctx, ids, out.Notes.add)
+	out.Basis, out.Unknown = s.basis, len(route)-len(ids)
+	var bad []riskOut
+	for _, id := range ids {
+		p := place(id)
+		if p.security == nil { // its security is not known, so nothing can be said
+			out.Unknown++
+			continue
+		}
+		switch r := s.assess(store.RefSystem{ID: id, Name: p.name, Security: *p.security}, travelling, d.now()); r.Level {
+		case riskUnknown:
+			out.Unknown++
+		case riskElevated, riskHigh:
+			bad = append(bad, r)
+		}
+	}
+	slices.SortStableFunc(bad, func(a, b riskOut) int { return cmp.Compare(b.Score, a.Score) })
+	for _, r := range bad {
+		out.Danger = append(out.Danger, fmt.Sprintf("%s (%s, %g): %s", r.System, r.Level, r.Score, strings.Join(r.Why, "; ")))
+	}
+	out.Notes.add("this way was chosen by %s, not by kills; compare_routes finds the one with the least risk", out.ChosenBy)
+	out.Notes.add("%s", notSafe)
 }
 
 // noAnswer hides why a public request failed. Its error has no IDs in it.

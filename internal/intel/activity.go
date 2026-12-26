@@ -12,6 +12,8 @@ import (
 type Kills struct {
 	Systems  map[int64]SystemKills
 	Modified time.Time
+	// Old means that these should have been replaced, but EVE did not answer.
+	Old bool
 }
 
 // SystemKills are ships and pods of capsuleers, and NPCs.
@@ -29,7 +31,7 @@ const activityGrace = time.Hour
 
 // Kills reads EVE's own count.
 func (c *Client) Kills(ctx context.Context) (Kills, error) {
-	return c.kills.get(ctx, c.now, activityGrace, func(ctx context.Context) (k Kills, until time.Time, err error) {
+	k, old, err := c.kills.getAged(ctx, c.now, activityGrace, func(ctx context.Context) (k Kills, until time.Time, err error) {
 		var list []struct {
 			System int64 `json:"system_id"`
 			Ships  int   `json:"ship_kills"`
@@ -40,12 +42,14 @@ func (c *Client) Kills(ctx context.Context) (Kills, error) {
 		if err != nil {
 			return k, until, err
 		}
-		k = Kills{make(map[int64]SystemKills, len(list)), m.Modified}
+		k = Kills{Systems: make(map[int64]SystemKills, len(list)), Modified: m.Modified}
 		for _, l := range list {
 			k.Systems[l.System] = SystemKills{l.Ships, l.Pods, l.NPCs}
 		}
 		return k, m.Expires, nil
 	})
+	k.Old = old
+	return k, err
 }
 
 // Jumps reads EVE's own count.

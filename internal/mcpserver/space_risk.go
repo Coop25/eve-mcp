@@ -54,12 +54,71 @@ type seen struct {
 	kills   intel.Kills
 	jumps   intel.Jumps
 	counted bool // kills are EVE's count
+	basis   []basisOut
+}
+
+// basisOut is who told about kills, and until when.
+type basisOut struct {
+	Provider string `json:"provider" jsonschema:"eve_threat_server, or esi_activity: EVE's own count"`
+	State    string `json:"state" jsonschema:"ok; gaps when kills may be missing; failing; not_configured"`
+	Covers   string `json:"covers"`
+	Asked    int    `json:"systems_asked"`
+	Answered int    `json:"systems_answered"`
+	Until    string `json:"data_until,omitempty" jsonschema:"every system asked about that has an answer is covered until then, some until later; absent when that is not known of all"`
+}
+
+// basisOf tells what the kills in s are from. problem is of the threat server.
+func (s seen) basisOf(systems []int64, problem error) []basisOut {
+	t := basisOut{Provider: intel.ThreatServer, State: "ok", Covers: "ships lost in the last hour, 24 hours and 7 days", Asked: len(systems)}
+	var until *time.Time
+	unsure := false // until when one of them is covered
+	for _, id := range systems {
+		x, ok := s.threats[id]
+		if !ok || !x.Known {
+			continue
+		}
+		t.Answered++
+		if !x.Complete || !x.Live {
+			t.State = "gaps"
+		}
+		if x.CaughtUpAt == nil {
+			unsure = true
+		} else if until == nil || x.CaughtUpAt.Before(*until) {
+			until = x.CaughtUpAt
+		}
+	}
+	if unsure {
+		until = nil
+	}
+	t.Until = timeText(until)
+	switch {
+	case errors.Is(problem, intel.ErrOff):
+		t.State = "not_configured"
+	case problem != nil:
+		t.State = "failing"
+	case t.Answered < t.Asked && t.State == "ok":
+		t.State = "gaps"
+	}
+	e := basisOut{Provider: intel.ESIActivity, State: "failing", Covers: "ships lost in the last hour; not in wormhole space", Asked: len(systems)}
+	if s.counted {
+		e.State, e.Until = "ok", rfc3339(s.kills.Modified)
+		if s.kills.Old {
+			e.State = "gaps"
+		}
+		for _, id := range systems {
+			if !isWormhole(id) {
+				e.Answered++
+			}
+		}
+	}
+	return []basisOut{t, e}
 }
 
 // lookAt asks all sources about systems. What does not answer is a note.
 func (d *deps) lookAt(ctx context.Context, systems []int64, note func(string, ...any)) (s seen) {
 	if d.intel == nil {
 		note("%s", noHistory)
+		s.basis = s.basisOf(systems, intel.ErrOff)
 		return s
 	}
 	ctx, cancel := context.WithTimeout(ctx, threatWait)
@@ -84,6 +143,7 @@ func (d *deps) lookAt(ctx context.Context, systems []int64, note func(string, ..
 			break
 		}
 	}
+	s.basis = s.basisOf(systems, err)
 	return s
 }
 

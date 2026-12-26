@@ -44,7 +44,7 @@ func (d *deps) characterTools() []tool {
 			Public, guarded(d, "where_is_everyone", d.whereIsEveryone)).needs(perms.Location),
 		newTool("get_fleet", "See the fleet my characters are in right now: all members with ship and system if one of my characters is its boss, else only my own place in it.",
 			Public, guarded(d, "get_fleet", d.getFleet)).needs(perms.Location),
-		newTool("plan_route", "Find the way between two solar systems, with the security status of every system on it. "+
+		newTool("plan_route", "Find the way between two solar systems, with the security status of every system on it and which are dangerous by recent kills. Kills don't choose the way, not even a safer one: compare_routes does that. "+
 			"from may be left out to start where a character is, if it has the location option on.",
 			Public, guarded(d, "plan_route", d.planRoute)),
 	}

@@ -134,6 +134,24 @@ func (s *Ref) Blueprints(ctx context.Context, ids []int32) (map[int32]RefBluepri
 	return s.making(ctx, "b.id", ids, func(b RefBlueprint) int32 { return b.ID })
 }
 
+// ResearchSeconds are how long the first level of material and of time
+// efficiency takes on a blueprint; the later ones take multiples of it.
+func (s *Ref) ResearchSeconds(ctx context.Context, blueprints []int32) (map[int32][2]int64, error) {
+	out := map[int32][2]int64{}
+	err := s.byIDs(ctx, "SELECT id, activity = 'research_time', seconds FROM ref_blueprints WHERE activity IN ('research_material', 'research_time') AND id IN (SELECT value FROM json_each(?))", blueprints,
+		func(rows *sql.Rows) error {
+			var id int32
+			var i int
+			var seconds int64
+			err := rows.Scan(&id, &i, &seconds)
+			v := out[id]
+			v[i] = seconds
+			out[id] = v
+			return err
+		})
+	return out, err
+}
+
 // Schematics returns all planetary schematics by ID.
 func (s *Ref) Schematics(ctx context.Context) (map[int32]RefSchematic, error) {
 	rows, err := s.db.QueryContext(ctx, "SELECT id, name, seconds, inputs, outputs FROM ref_schematics")

@@ -73,6 +73,16 @@ func TestSeconds(t *testing.T) {
 	}
 }
 
+// The last level of a Rifter's blueprint takes 59 days, all of them 102.
+func TestResearch(t *testing.T) {
+	if got := Research(2100) / 86400; math.Abs(got-102.24) > .01 {
+		t.Errorf("%v days", got)
+	}
+	if Research(0) != 0 {
+		t.Error("nothing takes time")
+	}
+}
+
 func TestJobCost(t *testing.T) {
 	// 32000 x 4 + 6000 x 10 = 188000 a run; efficiency plays no part.
 	v, missing := Value(map[int32]int64{34: 32000, 35: 6000}, 10, map[int32]float64{34: 4, 35: 10})

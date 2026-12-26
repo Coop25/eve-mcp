@@ -59,7 +59,7 @@ func TestRefIndustry(t *testing.T) {
 	must(t, s.ReplaceRef(ctx, "b", RefData{
 		Types:      []RefType{{ID: 691, Published: true, Volume: 9, PackagedVolume: 2, Capacity: 3}, {ID: 600}},
 		Skills:     []RefSkill{{ID: 3398, Rank: 8, JobTimeBonus: -1}},
-		Blueprints: []RefBlueprint{hidden, ship, invent, t2, goo},
+		Blueprints: []RefBlueprint{hidden, ship, invent, t2, goo, {ID: 691, Activity: "research_material", Seconds: 2100}, {ID: 691, Activity: "research_time", Seconds: 1050}},
 		Schematics: []RefSchematic{{ID: 65, Name: "Superconductors", Seconds: 3600, Inputs: map[int32]int64{2389: 40, 3645: 40}, Outputs: map[int32]int64{9838: 5}}},
 		Systems:    []RefSystem{{ID: 30000142, Name: "Jita", Security: .9}},
 		Planets:    []RefPlanet{{ID: 1, SystemID: 30000142, Number: 4}, {ID: 2, SystemID: 30000142, Number: 19}},
@@ -74,6 +74,9 @@ func TestRefIndustry(t *testing.T) {
 	made, err := s.MadeBy(ctx, []int32{587, 588, 692, 701, 34})
 	if err != nil || len(made) != 3 || !reflect.DeepEqual(made[587], ship) || !made[588].Invented || made[701].Activity != Reaction || made[701].Products[0].Quantity != 200 {
 		t.Errorf("made by %+v %v", made, err)
+	}
+	if r, err := s.ResearchSeconds(ctx, []int32{691, 700}); err != nil || len(r) != 1 || r[691] != [2]int64{2100, 1050} {
+		t.Errorf("research %v %v", r, err)
 	}
 	if b, err := s.Blueprints(ctx, []int32{691, 700, 34}); err != nil || len(b) != 2 || !reflect.DeepEqual(b[691], ship) {
 		t.Errorf("blueprints %+v %v", b, err)

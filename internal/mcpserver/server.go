@@ -108,6 +108,7 @@ type RefData interface {
 	Types(ctx context.Context, ids []int32) (map[int32]store.RefType, error)
 	MadeBy(ctx context.Context, products []int32) (map[int32]store.RefBlueprint, error)
 	Blueprints(ctx context.Context, ids []int32) (map[int32]store.RefBlueprint, error)
+	ResearchSeconds(ctx context.Context, blueprints []int32) (map[int32][2]int64, error)
 	Schematics(ctx context.Context) (map[int32]store.RefSchematic, error)
 	SystemByName(ctx context.Context, name string) (store.RefSystem, bool, error)
 	PlanetByName(ctx context.Context, text string) (system store.RefSystem, name string, checked, ok bool, err error)
@@ -151,13 +152,29 @@ var schemas = mcp.NewSchemaCache()
 // buildServer offers the tools that may be served to somebody whose characters
 // have these options.
 func buildServer(tools []tool, options []string) *mcp.Server {
-	srv := mcp.NewServer(&mcp.Implementation{Name: "eve-mcp", Version: config.Version}, &mcp.ServerOptions{Instructions: instructions, SchemaCache: schemas})
-	srv.AddReceivingMiddleware(recordCalls(tools))
+	srv := mcp.NewServer(&mcp.Implementation{Name: "eve-mcp", Version: config.Version}, &mcp.ServerOptions{Instructions: instructions, SchemaCache: schemas,
+		// The SDK would promise to tell when the tools change. Nothing can:
+		// no request stays open, see recordCall.
+		Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}},
+		// Who asks decides which tools there are, so no proxy may keep the list
+		// for others.
+		SetCacheable: func(_ context.Context, _ mcp.Request, c *mcp.Cacheable) { c.CacheScope = "private" }})
+	o := &offer{Version: config.Version, Hint: offerHint, off: map[string][]string{}}
+	srv.AddReceivingMiddleware(recordCalls(tools), o.pass)
 	for _, t := range tools {
-		if t.exposure == Public && (len(t.options) == 0 || slices.ContainsFunc(t.options, func(o string) bool { return slices.Contains(options, o) })) {
+		switch {
+		case t.exposure != Public:
+		case len(t.options) == 0 || slices.ContainsFunc(t.options, func(o string) bool { return slices.Contains(options, o) }):
 			t.add(srv)
+			o.names = append(o.names, t.name)
+		default:
+			for _, option := range t.options {
+				o.off[option] = append(o.off[option], t.name)
+			}
 		}
 	}
+	slices.Sort(o.names)
+	o.Tools = len(o.names)
 	return srv
 }
 

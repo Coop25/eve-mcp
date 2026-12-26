@@ -265,7 +265,7 @@ func logStart(ctx context.Context, users *accounts.Registry, ref *store.Ref, pan
 	if err != nil {
 		log.Error("read reference data build", "err", err)
 	}
-	log.Info("listening", "version", config.Version, "panel", panel.String(), "public_mcp", public.String(),
+	log.Info("listening", "version", config.Version, "commit", config.Commit, "built_at", config.BuiltAt, "panel", panel.String(), "public_mcp", public.String(),
 		"users", len(list), "ref_build", build)
 }
 
