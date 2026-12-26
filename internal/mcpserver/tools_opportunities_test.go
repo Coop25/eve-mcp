@@ -11,6 +11,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -562,5 +563,19 @@ func TestOpportunities_SellingUnpriced(t *testing.T) {
 		if k := c.scan(callTimeout, opportunitiesIn{Activities: "selling"}).Kinds[0]; k.State != kindNothing {
 			t.Errorf("%s: %+v", name, k)
 		}
+	}
+}
+
+// A kind that was late before it asked says nothing about the market.
+func TestProviders_LateBeforeAsking(t *testing.T) {
+	c := setup(t)
+	asked := make([]atomic.Bool, 1)
+	kinds := []kindOut{{Kind: manufacturing, State: kindLate}}
+	if p := c.d.providers(kinds, asked)[0]; p.State != "not_asked_yet" || p.Problem != "" {
+		t.Errorf("%+v", p)
+	}
+	asked[0].Store(true)
+	if p := c.d.providers(kinds, asked)[0]; p.State != "failing" {
+		t.Errorf("%+v", p)
 	}
 }

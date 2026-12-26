@@ -336,7 +336,8 @@ func (d *deps) providers(kinds []kindOut, asked []atomic.Bool) []providerOut {
 	answered := false
 	for i, k := range kinds {
 		switch {
-		case !asked[i].Load():
+		case !asked[i].Load(): // so whatever went wrong was not the market
+			continue
 		case k.State == kindFailed: // what the market had to do with it is not known
 			if m.State == "not_asked_yet" {
 				m.State = "unknown"
