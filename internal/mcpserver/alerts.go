@@ -410,6 +410,11 @@ func (d *deps) checkAlerts(ctx context.Context, send func(ctx context.Context, w
 	fresh := slices.DeleteFunc(found, func(a alertOut) bool { _, ok := told[a.key]; return ok })
 	s.Checked, s.Told = now, told
 	if len(fresh) > 0 {
+		// Looking took a while. What the user changed meanwhile counts: a webhook
+		// they removed gets nothing more. The next check goes by the new choice.
+		if is, err := setting[alertPrefs](ctx, d.st, alertsSetting); err != nil || !is.Enabled || is.Webhook != p.Webhook {
+			return err
+		}
 		s.Failed = ""
 		if p.Webhook != "" {
 			lines := []string{"**EVE alerts**"}

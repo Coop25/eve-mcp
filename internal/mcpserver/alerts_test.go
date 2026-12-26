@@ -151,6 +151,32 @@ func TestAlerts_ManyPrices(t *testing.T) {
 	}
 }
 
+// slowMarket is a market during whose answer something else happens.
+type slowMarket struct {
+	*fakeMarket
+	meanwhile func()
+}
+
+func (m slowMarket) Orders(ctx context.Context, region int64, ids []int32) (map[int32]market.Book, error) {
+	m.meanwhile()
+	return m.fakeMarket.Orders(ctx, region, ids)
+}
+
+func TestAlerts_RemovedMeanwhile(t *testing.T) {
+	c := characterSetup(t)
+	c.m.jita = map[int32]market.Quote{rifter: {Buy: 3e5, Sell: 4e5}}
+	c.ok("set_alerts", map[string]any{"enabled": true, "discord_webhook": hookURL, "prices": "Rifter < 500000"})
+	asked := false
+	d := &deps{st: c.st, ref: c.ref, esi: c.f, intel: c.i, now: func() time.Time { return t0 }, market: slowMarket{c.m, func() {
+		asked = true
+		c.ok("set_alerts", map[string]any{"discord_webhook": ""})
+	}}}
+	must(t, d.checkAlerts(ctx, func(context.Context, string, string) error { t.Error("sent to a webhook that was removed"); return nil }))
+	if !asked {
+		t.Error("nothing happened meanwhile")
+	}
+}
+
 func TestAlerts_QuietPastMidnight(t *testing.T) {
 	p := alertPrefs{QuietFrom: "22:00", QuietTo: "07:00"}
 	for at, want := range map[string]bool{"21:59": false, "22:00": true, "00:30": true, "06:59": true, "07:00": false} {
