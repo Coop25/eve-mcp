@@ -28,6 +28,7 @@ type fakeIntel struct {
 	err     error // of the threat server
 	kills   map[int64]intel.SystemKills
 	noKills bool
+	old     bool // the kills
 	jumps   map[int64]int
 	holes   []intel.Hole
 	asked   [][]int64
@@ -45,7 +46,7 @@ func (f *fakeIntel) Kills(context.Context) (intel.Kills, error) {
 	if f.noKills {
 		return intel.Kills{}, errors.New("down")
 	}
-	return intel.Kills{Systems: f.kills, Modified: t0.Add(-10 * time.Minute)}, nil
+	return intel.Kills{Systems: f.kills, Modified: t0.Add(-10 * time.Minute), Old: f.old}, nil
 }
 
 func (f *fakeIntel) Jumps(context.Context) (intel.Jumps, error) {

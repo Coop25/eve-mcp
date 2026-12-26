@@ -194,6 +194,13 @@ func (s *shared[T]) get(ctx context.Context, now func() time.Time, grace time.Du
 	return v, err
 }
 
+// failed tells whether the last request did, so that an old value serves.
+func (s *shared[T]) failed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.err != nil
+}
+
 // held is what there is without asking. ok is false when it is time to ask.
 func (s *shared[T]) held(now time.Time, grace time.Duration) (v T, err error, ok bool) {
 	s.mu.Lock()

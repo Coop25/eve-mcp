@@ -203,10 +203,11 @@ func TestIntelligence_Provider(t *testing.T) {
 			y.Complete = false
 			f.threats[bravo] = y
 		}, "gaps", "ok", rfc3339(until)},
-		"one missing": {func(f *fakeIntel) { delete(f.threats, delta) }, "gaps", "ok", rfc3339(until)},
-		"down":        {func(f *fakeIntel) { f.threats, f.err = nil, errors.New("status 503") }, "failing", "ok", nil},
-		"off":         {func(f *fakeIntel) { f.threats = nil }, "not_configured", "ok", nil},
-		"all down":    {func(f *fakeIntel) { f.threats, f.err, f.noKills = nil, errors.New("status 503"), true }, "failing", "failing", nil},
+		"one missing":        {func(f *fakeIntel) { delete(f.threats, delta) }, "gaps", "ok", rfc3339(until)},
+		"down":               {func(f *fakeIntel) { f.threats, f.err = nil, errors.New("status 503") }, "failing", "ok", nil},
+		"off":                {func(f *fakeIntel) { f.threats = nil }, "not_configured", "ok", nil},
+		"EVE's count is old": {func(f *fakeIntel) { f.old = true }, "ok", "gaps", rfc3339(until)},
+		"all down":           {func(f *fakeIntel) { f.threats, f.err, f.noKills = nil, errors.New("status 503"), true }, "failing", "failing", nil},
 	} {
 		c := skies(t)
 		for id, y := range c.i.threats {

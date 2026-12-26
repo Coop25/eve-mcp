@@ -239,6 +239,33 @@ func TestKillsAndJumps(t *testing.T) {
 	}
 }
 
+// When EVE stops answering, its last count serves for a while and says so.
+func TestKills_Old(t *testing.T) {
+	down := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if down {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Expires", t0.Add(time.Hour).Format(http.TimeFormat))
+		w.Header().Set("Last-Modified", t0.Format(http.TimeFormat))
+		fmt.Fprint(w, `[{"system_id":5,"ship_kills":3}]`)
+	}))
+	defer srv.Close()
+	k := &clock{}
+	c := New(Options{}, esi.NewClient(srv.URL, "test", nil), k.now)
+	if got, err := c.Kills(ctx); err != nil || got.Old {
+		t.Errorf("new: %+v %v", got, err)
+	}
+	down = true
+	k.advance(61 * time.Minute)
+	for range 2 { // asked, then held
+		if got, err := c.Kills(ctx); err != nil || !got.Old || got.Systems[5].Ships != 3 || !got.Modified.Equal(t0) {
+			t.Errorf("old: %+v %v", got, err)
+		}
+	}
+}
+
 // An answer that has expired on arrival is no empty one without an error.
 func TestShared_ExpiredOnArrival(t *testing.T) {
 	var s shared[int]

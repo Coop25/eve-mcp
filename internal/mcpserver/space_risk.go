@@ -96,6 +96,9 @@ func (s seen) basisOf(systems []int64, problem error) []basisOut {
 	e := basisOut{Provider: intel.ESIActivity, State: "failing", Covers: "ships lost in the last hour; not in wormhole space", Asked: len(systems)}
 	if s.counted {
 		e.State, e.Until = "ok", rfc3339(s.kills.Modified)
+		if s.kills.Old {
+			e.State = "gaps"
+		}
 		for _, id := range systems {
 			if !isWormhole(id) {
 				e.Answered++
