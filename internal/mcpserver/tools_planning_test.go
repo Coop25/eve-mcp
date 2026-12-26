@@ -124,6 +124,20 @@ func TestMiningFleet(t *testing.T) {
 	}
 }
 
+// Compressed ore is not what is mined, however it is written.
+func TestMiningFleet_CompressedName(t *testing.T) {
+	c := miners(t)
+	for _, name := range []string{"Veldspar", "Compressed Veldspar", "COMPRESSED VELDSPAR", "cOmpressed  veldspar"} {
+		o := c.ok("plan_mining_fleet", map[string]any{"fit": "[Digger, x]\nLaser\n", "ore": name})["ore"].(map[string]any)
+		if o["isk_per_m3_mined"] != 120.0 {
+			t.Errorf("%s: %v", name, o)
+		}
+	}
+	if _, e := c.call("plan_mining_fleet", map[string]any{"fit": "[Digger, x]\nLaser\n", "ore": "compressed compressed veldspar"}); !strings.Contains(e, "no ore") {
+		t.Error(e)
+	}
+}
+
 func TestMiningFleet_Pilots(t *testing.T) {
 	c := miners(t)
 	// Zed can't fly it, and Kim flies something else.

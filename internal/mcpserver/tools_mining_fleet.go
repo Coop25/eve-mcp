@@ -466,21 +466,24 @@ func (d *deps) oreWorth(ctx context.Context, in miningFleetIn, out *miningFleetO
 		out.note("give ore to get ISK an hour")
 		return 0, nil
 	}
-	name = strings.TrimPrefix(strings.TrimPrefix(name, "Compressed "), "compressed ")
+	const small = "compressed "
+	if len(name) > len(small) && strings.EqualFold(name[:len(small)], small) {
+		name = strings.TrimSpace(name[len(small):])
+	}
 	t, ok, err := d.ref.TypeByName(ctx, name)
 	if err != nil {
 		return 0, err
 	}
-	if !ok || t.Volume <= 0 || t.CategoryID != categoryAsteroid && t.GroupID != groupHarvestableCloud {
+	if !ok || t.Volume <= 0 || t.CategoryID != categoryAsteroid && t.GroupID != groupHarvestableCloud || contains(t.Name, "compressed") {
 		return 0, userErrorf("there is no ore, ice or gas called %q", security.Sanitize(name))
 	}
-	small, has, err := d.ref.TypeByName(ctx, "Compressed "+t.Name)
+	packed, has, err := d.ref.TypeByName(ctx, "Compressed "+t.Name)
 	if err != nil {
 		return 0, err
 	}
 	ids := []int32{t.ID}
 	if has {
-		ids = append(ids, small.ID)
+		ids = append(ids, packed.ID)
 	}
 	books := d.booksAt(ctx, jitaHub(), ids, &out.answered)
 	quote := func(id int32) market.Quote { return books[id].Quote() }
@@ -489,9 +492,9 @@ func (d *deps) oreWorth(ctx context.Context, in miningFleetIn, out *miningFleetO
 	best := q.Buy
 	out.Assumptions = append(out.Assumptions, "the fit is one for this ore, ice or gas: whether its lasers or harvesters can mine it is not checked")
 	if has {
-		if c := quote(small.ID); c.Buy > 0 {
+		if c := quote(packed.ID); c.Buy > 0 {
 			if o.Compressed = c.Buy; c.Buy > best {
-				best, o.Sold, o.Wanted, o.AsOf = c.Buy, "compressed", c.BuyVolume, optionalTime(books[small.ID].Updated)
+				best, o.Sold, o.Wanted, o.AsOf = c.Buy, "compressed", c.BuyVolume, optionalTime(books[packed.ID].Updated)
 				out.Assumptions = append(out.Assumptions, "one unit compresses into one compressed unit; somebody has to be there who can compress")
 			}
 		}
