@@ -453,6 +453,12 @@ func (d *deps) mine(ctx context.Context, m *miner, boost, active, trip float64) 
 	return nil
 }
 
+// What can be mined: ore, moon ore and ice are asteroids to EVE, gas is not.
+const (
+	categoryAsteroid      = 25
+	groupHarvestableCloud = 711
+)
+
 // oreWorth is what a mined m³ sells for, 0 when that is not known.
 func (d *deps) oreWorth(ctx context.Context, in miningFleetIn, out *miningFleetOut) (float64, error) {
 	name := strings.TrimSpace(in.Ore)
@@ -465,7 +471,7 @@ func (d *deps) oreWorth(ctx context.Context, in miningFleetIn, out *miningFleetO
 	if err != nil {
 		return 0, err
 	}
-	if !ok || t.Volume <= 0 {
+	if !ok || t.Volume <= 0 || t.CategoryID != categoryAsteroid && t.GroupID != groupHarvestableCloud {
 		return 0, userErrorf("there is no ore, ice or gas called %q", security.Sanitize(name))
 	}
 	small, has, err := d.ref.TypeByName(ctx, "Compressed "+t.Name)
@@ -481,6 +487,7 @@ func (d *deps) oreWorth(ctx context.Context, in miningFleetIn, out *miningFleetO
 	q := quote(t.ID)
 	o := &oreOut{Name: security.Sanitize(t.Name), VolumeM3: t.Volume, Buy: q.Buy, Sold: "ore as it is", Wanted: q.BuyVolume, AsOf: optionalTime(books[t.ID].Updated)}
 	best := q.Buy
+	out.Assumptions = append(out.Assumptions, "the fit is one for this ore, ice or gas: whether its lasers or harvesters can mine it is not checked")
 	if has {
 		if c := quote(small.ID); c.Buy > 0 {
 			if o.Compressed = c.Buy; c.Buy > best {

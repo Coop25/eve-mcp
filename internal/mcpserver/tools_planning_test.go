@@ -40,7 +40,7 @@ func miners(t *testing.T) *caller {
 	}
 	must(t, c.ref.ReplaceRef(ctx, "mine", store.RefData{Types: []store.RefType{
 		{ID: 1, Name: "Digger", CategoryID: 6, Published: true}, {ID: 2, Name: "Laser", CategoryID: 7, Published: true}, {ID: 3, Name: "Drone", CategoryID: 18, Published: true}, {ID: 4, Name: "Burst", CategoryID: 7, Published: true},
-		{ID: veldspar, Name: "Veldspar", Volume: .1, Published: true}, {ID: veldspar2, Name: "Compressed Veldspar", Volume: .001, Published: true},
+		{ID: veldspar, Name: "Veldspar", CategoryID: 25, Volume: .1, Published: true}, {ID: veldspar2, Name: "Compressed Veldspar", CategoryID: 25, Volume: .001, Published: true}, {ID: tritanium, Name: "Tritanium", CategoryID: 4, Volume: .01, Published: true},
 		skill(miningSkill, "Mining", nil), skill(10, "Astrogeology", map[int32]int{miningSkill: 4}), skill(11, "Cooking", nil), skill(industryS, "Industry", nil), skill(3387, "Mass Production", map[int32]int{industryS: 3}),
 	}, Skills: []store.RefSkill{attrs(miningSkill, 1), attrs(10, 3), attrs(11, 1), attrs(industryS, 1), attrs(3387, 2)}}))
 	for id, name := range []string{1: "Zed", 2: "Abe", 3: "Kim"} {
@@ -145,7 +145,7 @@ func TestMiningFleet_Pilots(t *testing.T) {
 	}
 	for says, args := range map[string]map[string]any{
 		"fit is empty": {"fit": " "}, "1 to 100": {"fit": "[Digger, x]", "active_percent": 101}, "goes with": {"fit": "[Digger, x]", "booster": "Kim"},
-		"no ore, ice or gas": {"fit": "[Digger, x]", "ore": "Cheese"}, "give pilots": {"fit": "[Digger, x]", "all_skills_5": true},
+		"no ore, ice or gas": {"fit": "[Digger, x]", "ore": "Cheese"}, "give pilots": {"fit": "[Digger, x]", "all_skills_5": true}, `gas called "Tritanium"`: {"fit": "[Digger, x]", "ore": "Tritanium"},
 		"can't be both": {"fit": "[Digger, x]", "booster_fit": "[Digger, Boss]", "booster": "Kim", "second_fit": "[Digger, y]", "second_characters": "Kim"},
 	} {
 		if _, e := c.call("plan_mining_fleet", args); !strings.Contains(e, says) {
