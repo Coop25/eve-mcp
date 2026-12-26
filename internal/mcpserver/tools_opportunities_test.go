@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -495,4 +496,15 @@ func TestOpportunities_MarketNotAsked(t *testing.T) {
 	if s := state("manufacturing"); s != "unknown" {
 		t.Error(s)
 	}
+}
+
+// A value whose Error panics must not get past the recovery.
+func TestSideBySide_NilError(t *testing.T) {
+	defer func() {
+		e, ok := recover().(panicError)
+		if !ok || !strings.HasPrefix(string(e), "panic: ") || panicked(e) != error(e) {
+			t.Errorf("%v", e)
+		}
+	}()
+	sideBySide(func() { panic((*os.PathError)(nil)) }, func() {})
 }

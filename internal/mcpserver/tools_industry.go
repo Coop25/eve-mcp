@@ -102,12 +102,18 @@ func sideBySide(do ...func()) {
 	}
 }
 
-// panicked is a panic as an error, with where it happened first.
+// panicError is a panic as text, with where it happened first.
+type panicError string
+
+func (e panicError) Error() string { return string(e) }
+
+// panicked asks a value nothing itself: one whose Error or String panics too is
+// for fmt to deal with.
 func panicked(x any) error {
-	if err, ok := x.(error); ok && strings.HasPrefix(err.Error(), "panic: ") {
-		return err
+	if e, ok := x.(panicError); ok { // one that was passed on
+		return e
 	}
-	return fmt.Errorf("panic: %v\n%s", x, debug.Stack())
+	return panicError(fmt.Sprintf("panic: %v\n%s", x, debug.Stack()))
 }
 
 // together does several things at once; each notes for itself, and the notes
