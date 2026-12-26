@@ -411,9 +411,8 @@ func TestOpportunities_MarketPanics(t *testing.T) {
 func TestOpportunities_SellingOutages(t *testing.T) {
 	in := opportunitiesIn{Activities: "selling"}
 	for name, breaks := range map[string]func(*caller){
-		"averages": func(c *caller) { c.m.averages = nil },
-		"history":  func(c *caller) { c.m.histories = nil },
-		"orders":   func(c *caller) { c.m.orders[forge] = map[int32][]market.Order{} },
+		"history": func(c *caller) { c.m.histories = nil },
+		"orders":  func(c *caller) { c.m.orders[forge] = map[int32][]market.Order{} },
 	} {
 		c := wealthy(t)
 		c.m.orders[forge][plate] = []market.Order{sellAt(jitaStation, jitaID, 2000, 1e9)} // no buyers
@@ -544,5 +543,24 @@ func TestOpportunities_SlowerPilot(t *testing.T) {
 	jobs(1, 8)
 	if x := perDay("all"); !near(x, abe) {
 		t.Errorf("only Abe has a free slot: %v, want %v", x, abe)
+	}
+}
+
+// Goods without an average price are judged by their orders.
+func TestOpportunities_SellingUnpriced(t *testing.T) {
+	for name, averages := range map[string]map[int32]float64{"none at all": nil, "not of it": {tritanium: 4, rifter: 1}} {
+		c := wealthy(t)
+		c.m.averages = averages
+		out := c.scan(callTimeout, opportunitiesIn{Activities: "selling"})
+		if o := foundOf(out, "selling"); o == nil || !strings.Contains(o.Details, "Plate") {
+			t.Errorf("%s: %+v %+v", name, o, out.Kinds)
+		}
+		// What is worth little by its orders is left out all the same.
+		c.m.orders[forge][plate] = []market.Order{sellAt(jitaStation, jitaID, 1, 1e9)}
+		delete(c.m.orders[forge], rifter)
+		c.m.orders[forge][rifter] = []market.Order{}
+		if k := c.scan(callTimeout, opportunitiesIn{Activities: "selling"}).Kinds[0]; k.State != kindNothing {
+			t.Errorf("%s: %+v", name, k)
+		}
 	}
 }

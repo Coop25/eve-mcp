@@ -72,7 +72,7 @@ type reviewAssetsOut struct {
 	Base          string      `json:"base,omitempty" jsonschema:"where most is, or the home system told"`
 	Scattered     []clearRow  `json:"scattered" jsonschema:"places with little in them, in an order that makes for a short way round from the base"`
 	Omitted       int         `json:"omitted"`
-	NoAnswer      int         `json:"no_answer,omitempty" jsonschema:"items left out because EVE did not say what they sell for"`
+	NoAnswer      int         `json:"no_answer,omitempty" jsonschema:"items left out because EVE did not say what they are worth"`
 	answered
 
 	unsure int // rows whose advice is without what the region trades, as EVE did not say
@@ -165,9 +165,10 @@ func (d *deps) reviewAssets(ctx context.Context, in reviewAssetsIn) (reviewAsset
 	}
 
 	type pile struct {
-		qty   int64
-		value float64
-		where map[string]int64
+		qty    int64
+		value  float64
+		priced bool // has an average; without one, the orders have to tell
+		where  map[string]int64
 	}
 	loose, ships, originals := map[int32]*pile{}, map[int32]*spareShip{}, map[string]int64{}
 	places := map[int64]*clearRow{}
@@ -212,24 +213,27 @@ func (d *deps) reviewAssets(ctx context.Context, in reviewAssetsIn) (reviewAsset
 				p = &pile{where: map[string]int64{}}
 				loose[s.typeID] = p
 			}
-			p.qty, p.value = p.qty+s.qty, p.value+s.value
+			p.qty, p.value, p.priced = p.qty+s.qty, p.value+s.value, prices[s.typeID] > 0
 			p.where[where] += s.qty
 		}
 	}
 
 	var sell []int32
 	for id, p := range loose {
-		if p.value >= least {
+		if p.value >= least || !p.priced && types[id].MarketGroup > 0 {
 			sell = append(sell, id)
 		}
 	}
 	slices.SortFunc(sell, func(a, b int32) int { return cmp.Or(cmp.Compare(loose[b].value, loose[a].value), cmp.Compare(a, b)) })
 	if n := len(sell) - mostSellChecked; n > 0 {
-		out.Omitted += n
+		for _, id := range sell[mostSellChecked:] {
+			if loose[id].priced {
+				out.Omitted++
+			} else {
+				out.NoAnswer++
+			}
+		}
 		sell = sell[:mostSellChecked]
-	}
-	if len(prices) == 0 { // then nothing is worth anything, and nothing gets on the list
-		out.NoAnswer = len(loose)
 	}
 	tax, orderFees, err := d.tradeFees(ctx, chars)
 	if err != nil {
@@ -265,6 +269,9 @@ func (d *deps) reviewAssets(ctx context.Context, in reviewAssetsIn) (reviewAsset
 		f := b.Take(p.qty, true)
 		r.Now, r.Unsold = isk(f.Total*(1-tax)), p.qty-f.Quantity
 		r.Order = isk(b.Quote().Sell * float64(p.qty) * (1 - orderFees))
+		if !p.priced && max(r.Now, r.Order) < least {
+			continue
+		}
 		days := math.Inf(1)
 		h, traded := histories[id]
 		if traded {
