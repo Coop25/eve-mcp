@@ -915,6 +915,8 @@ func (d *deps) sellingOnes(ctx context.Context, in opportunitiesIn, at marketPla
 		}
 	}
 	p.assumed = []string{"this turns goods into ISK once and is no new wealth, so ISK a day is a thirtieth of it; the way to " + at.short() + " is not looked at"}
-	p.why = "nothing loose in the hangars is worth a million ISK or more and sells well in " + at.short()
+	if len(p.found) == 0 {
+		p.why = "nothing loose in the hangars is worth a million ISK or more and sells well in " + at.short()
+	}
 	return p, nil
 }

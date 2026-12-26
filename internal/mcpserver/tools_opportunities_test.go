@@ -99,7 +99,7 @@ func TestOpportunities_Kinds(t *testing.T) {
 		in := all
 		in.Activities, in.Limit = kind, 3
 		out := c.scan(callTimeout, in)
-		if k := out.Kinds; len(k) != 1 || k[0].Kind != kind || k[0].State != kindOK || k[0].Found == 0 || len(out.Results) != min(3, k[0].Found) {
+		if k := out.Kinds; len(k) != 1 || k[0].Kind != kind || k[0].State != kindOK || k[0].Reason != "" || k[0].Found == 0 || len(out.Results) != min(3, k[0].Found) {
 			t.Errorf("%s: %+v, %d results", kind, k, len(out.Results))
 		}
 	}
