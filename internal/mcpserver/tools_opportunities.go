@@ -222,10 +222,10 @@ func (d *deps) makingOnes(ctx context.Context, in opportunitiesIn) (found []oppo
 		// What a day's jobs cost is back when their products are sold, after about a week.
 		made := min(float64(x.SlotsUsed)*x.PerSlotDay, x.Sellable)
 		o := opportunity{Kind: "manufacturing", What: "make " + x.Item, PerDay: x.Month / monthDays, Profit: x.Month, Days: monthDays, Risk: "none",
-			Capital: (x.Materials+x.JobCost+x.Hauling)/float64(x.Quantity)*made*sellingDays + x.BlueprintPrice,
+			Capital: (x.Materials+x.JobCost+x.Hauling)/float64(x.Quantity)*made*sellingDays + x.BlueprintPrice*float64(x.SlotsUsed),
 			Details: fmt.Sprintf("%d slots, about %.0f a day, margin %.1f%%; runs by itself but for starting and delivering jobs", x.SlotsUsed, made, x.MarginPercent)}
 		if x.Payback != nil {
-			o.Details += fmt.Sprintf("; the blueprint pays for itself after %.0f days", *x.Payback)
+			o.Details += fmt.Sprintf("; the blueprint pays for itself after %.0f days, each in its own slot", *x.Payback)
 		}
 		if x.Blueprint != "owned" {
 			o.Needs = append(o.Needs, "the blueprint: "+x.Blueprint)
@@ -235,7 +235,7 @@ func (d *deps) makingOnes(ctx context.Context, in opportunitiesIn) (found []oppo
 		}
 		found = append(found, o)
 	}
-	return found, append([]string{"capital is a week of materials and job costs, and the blueprint where it has to be bought; hauling is not counted"}, r.Assumptions...), r.Notes, nil
+	return found, append([]string{"capital is a week of materials and job costs, and where the blueprint has to be bought, one for each slot; hauling is not counted"}, r.Assumptions...), r.Notes, nil
 }
 
 // tradingOnes is one full load of the goods that earn the most for their room.

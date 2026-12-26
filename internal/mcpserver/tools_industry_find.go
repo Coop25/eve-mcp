@@ -50,7 +50,7 @@ type foundOut struct {
 	profitOut
 	Blueprint      string   `json:"blueprint" jsonschema:"owned, sold on the market, from invention, or unknown when EVE did not say whether it is sold"`
 	BlueprintPrice float64  `json:"blueprint_price,omitempty" jsonschema:"lowest sell order for one that is not owned where materials are bought or products sold; not in the costs"`
-	Payback        *float64 `json:"blueprint_payback_days,omitempty" jsonschema:"until the profit has paid for the blueprint, at the me and te assumed for it and with the slots used; researching it takes extra time"`
+	Payback        *float64 `json:"blueprint_payback_days,omitempty" jsonschema:"until the profit has paid for the blueprint, at the me and te assumed for it and with one job at a time, as one original allows; copies for more jobs and researching it take extra time"`
 	PerUnit        float64  `json:"profit_each"`
 	Average30      float64  `json:"average_price_30_days"`
 	PerSlotDay     float64  `json:"made_per_slot_per_day"`
@@ -270,7 +270,7 @@ func (d *deps) findManufacturing(ctx context.Context, in findIn) (findOut, error
 		r.Supported = r.Sellable / r.PerSlotDay
 		r.SlotsUsed = min(slots, int(math.Ceil(r.Supported)))
 		if r.Month = r.month(r.SlotsUsed); r.BlueprintPrice > 0 && r.Month > 0 {
-			days := math.Ceil(r.BlueprintPrice / r.Month * monthDays)
+			days := r.payback()
 			r.Payback = &days
 		}
 		switch {
@@ -317,6 +317,10 @@ func (d *deps) findManufacturing(ctx context.Context, in findIn) (findOut, error
 func (r foundOut) month(slots int) float64 {
 	return r.Profit / float64(r.Quantity) * min(float64(slots)*r.PerSlotDay, r.Sellable) * monthDays
 }
+
+// payback is after how many days the profit has paid for the blueprint: one
+// original runs one job at a time, however many slots there are.
+func (r foundOut) payback() float64 { return math.Ceil(r.BlueprintPrice / r.month(1) * monthDays) }
 
 // shareSlots gives each slot to the product that earns the most with one more.
 // Every further slot for a product earns the same or less, so that is the best.

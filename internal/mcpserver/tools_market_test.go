@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -390,6 +391,14 @@ func TestFindManufacturing(t *testing.T) {
 		if got := l[0][k].(float64); got < want-.01 || got > want+.01 {
 			t.Errorf("%s: %v, want %v", k, got, want)
 		}
+	}
+	if l[0]["blueprint_payback_days"] != math.Ceil(2.5e6/(each*10)) {
+		t.Errorf("%v", l[0]["blueprint_payback_days"])
+	}
+	// With more demand it takes more slots, but the original still runs one job.
+	r := foundOut{PerSlotDay: 10, Sellable: 40, SlotsUsed: 4, BlueprintPrice: 1e4}
+	if r.Profit, r.Quantity = 100, 1; r.payback() != 10 {
+		t.Error(r.payback())
 	}
 	args["target_isk_per_month"] = 1e8
 	p := c.ok("find_manufacturing", args)["plan"].(map[string]any)
