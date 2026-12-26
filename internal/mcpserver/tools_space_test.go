@@ -304,6 +304,19 @@ func TestCompareRoutes_KeepsToTheDetour(t *testing.T) {
 	}
 }
 
+// A way around the unknown is not said to have less risk when it has more.
+func TestCompareRoutes_AroundTheUnknown(t *testing.T) {
+	c := skies(t)
+	delete(c.i.threats, carol)
+	delete(c.i.threats, echo)
+	c.i.threats[foxtrot] = threat(0, 2, 7)
+	args := map[string]any{"from": "Alpha", "to": "Delta", "avoid": "Bravo"}
+	s := fmt.Sprint(c.ok("compare_routes", args)["comparison"])
+	if strings.Contains(s, "-") || strings.Contains(s, "lower the added-up") || !strings.Contains(s, "0 systems about which too little is known instead of 2") {
+		t.Error(s)
+	}
+}
+
 func TestCompareRoutes_Wormholes(t *testing.T) {
 	c := skies(t)
 	args := map[string]any{"from": "Alpha", "to": "Golf", "use_wormholes": true, "avoid": "Foxtrot"}

@@ -466,7 +466,9 @@ func (d *deps) compareRoutes(ctx context.Context, in compareRoutesIn) (compareRo
 	switch extra := least.Jumps - quick.Jumps; {
 	case slices.Contains(quick.Kinds, "lowest_risk"):
 		out.Compared = "no other route is worth its extra jumps when they are weighed against the risk at this risk_tolerance"
-	case quick.Exposure > 0:
+	case least.Exposure >= quick.Exposure: // an unknown system weighs more than its score
+		out.Compared = fmt.Sprintf("the lowest_risk route has %d more jumps and %d systems about which too little is known instead of %d; what is known of its risk adds up to %g instead of %g", extra, least.Unknown, quick.Unknown, least.Exposure, quick.Exposure)
+	default:
 		out.Compared = fmt.Sprintf("%d more jumps lower the added-up risk from %g to %g (%.0f%% less)", extra, quick.Exposure, least.Exposure, 100*(1-least.Exposure/quick.Exposure))
 	}
 	// A longer way through high security may be too long to win at this tolerance.
