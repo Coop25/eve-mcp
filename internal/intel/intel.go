@@ -176,11 +176,16 @@ func (s *shared[T]) get(ctx context.Context, now func() time.Time, grace time.Du
 	at := now()
 	s.meter.done(at, time.Since(began), err)
 	s.mu.Lock()
-	if err != nil {
-		s.err, s.retry = err, at.Add(retryAfter)
-	} else {
+	if err == nil {
+		// An answer that is due for a new one already still is one, for a moment.
+		if soonest := at.Add(retryAfter); until.Before(soonest) {
+			until = soonest
+		}
 		s.v, s.at, s.until, s.err, s.retry = v, at, until, nil, time.Time{}
+		s.mu.Unlock()
+		return v, nil
 	}
+	s.err, s.retry = err, at.Add(retryAfter)
 	s.mu.Unlock()
 	v, err, _ = s.held(at, grace)
 	return v, err

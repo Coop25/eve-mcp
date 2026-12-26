@@ -238,3 +238,21 @@ func TestKillsAndJumps(t *testing.T) {
 		t.Errorf("%+v", h)
 	}
 }
+
+// An answer that has expired on arrival is no empty one without an error.
+func TestShared_ExpiredOnArrival(t *testing.T) {
+	var s shared[int]
+	k, asked := &clock{}, 0
+	get := func() (int, error) {
+		return s.get(ctx, k.now, 0, func(context.Context) (int, time.Time, error) { asked++; return 7, t0.Add(-time.Hour), nil })
+	}
+	for range 2 {
+		if v, err := get(); v != 7 || err != nil || asked != 1 {
+			t.Errorf("%d %v, asked %d times", v, err, asked)
+		}
+	}
+	k.advance(retryAfter)
+	if v, err := get(); v != 7 || err != nil || asked != 2 {
+		t.Errorf("later: %d %v, asked %d times", v, err, asked)
+	}
+}
