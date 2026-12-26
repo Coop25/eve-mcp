@@ -299,8 +299,10 @@ func (d *deps) reviewAssets(ctx context.Context, in reviewAssetsIn) (reviewAsset
 	}
 	out.SellNow = isk(out.SellNow)
 	var cut int
-	out.Sell, cut = capped(out.Sell, limit)
-	out.Omitted += cut
+	if !in.onlySell { // who asks for only that looks through all of it
+		out.Sell, cut = capped(out.Sell, limit)
+		out.Omitted += cut
+	}
 
 	for _, s := range ships {
 		if s.Count > 1 || s.Unfit > 0 {

@@ -599,4 +599,15 @@ func TestOpportunities_SellingLimit(t *testing.T) {
 	if k := out.Kinds[0]; k.State != kindLimited || k.NoAnswer != 0 || !strings.Contains(k.Reason, "1 more") || out.Providers[0].State != kindOK {
 		t.Errorf("%+v %+v", k, out.Providers)
 	}
+	// The last that is checked counts too, beyond what review_assets lists.
+	c.m.averages = map[int32]float64{}
+	for id := range orders {
+		c.m.averages[id], orders[id] = 2e6, []market.Order{}
+	}
+	last := int32(900 + mostSellChecked - 1)
+	orders[last] = []market.Order{sellAt(jitaStation, jitaID, 2e6, 5), buyAt(jitaStation, jitaID, 2e6, 5, 1)}
+	out = c.scan(callTimeout, opportunitiesIn{Activities: "selling"})
+	if o := foundOf(out, "selling"); o == nil || !strings.Contains(o.Details, fmt.Sprintf("Oddity %d", mostSellChecked-1)) {
+		t.Errorf("%+v %+v", o, out.Kinds)
+	}
 }

@@ -930,7 +930,7 @@ func (d *deps) fitFor(ctx context.Context, fit, ore string) (text string, ok boo
 
 // sellingOnes is what lies about and could be sold, at once or with orders.
 func (d *deps) sellingOnes(ctx context.Context, in opportunitiesIn, at marketPlace) (p part, err error) {
-	r, err := d.reviewAssets(ctx, reviewAssetsIn{Characters: in.Characters, SellIn: in.SellIn, Limit: 50, onlySell: true})
+	r, err := d.reviewAssets(ctx, reviewAssetsIn{Characters: in.Characters, SellIn: in.SellIn, onlySell: true})
 	if err != nil {
 		return p, err
 	}
