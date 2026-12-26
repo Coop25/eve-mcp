@@ -343,7 +343,7 @@ func TestOpportunities(t *testing.T) {
 	if l := list(c.ok("find_opportunities", map[string]any{"activities": "trading, Trading,trading", "trade_to": "Dodixie"})["results"]); len(l) != 1 {
 		t.Errorf("looked more than once: %v", l)
 	}
-	if s := fmt.Sprint(out["not_looked_at"]); !strings.Contains(s, "mining: give mining_fit and ore") || !strings.Contains(s, "selling: ") {
+	if s := fmt.Sprint(out["not_looked_at"]); !strings.Contains(s, "mining: give mining_fit") || !strings.Contains(s, "selling: ") {
 		t.Error(s)
 	}
 	// Who accepts less risk sees it lower.

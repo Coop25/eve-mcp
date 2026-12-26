@@ -122,6 +122,8 @@ type RefData interface {
 	StationsNamed(ctx context.Context, text string) ([]store.RefStation, error)
 	Gates(ctx context.Context) (map[int64][]int64, error)
 	Manufactured(ctx context.Context) (map[int32]store.RefBlueprint, error)
+	Reacted(ctx context.Context) (map[int32]store.RefBlueprint, error)
+	SystemsOf(ctx context.Context, region int64) ([]int64, error)
 }
 
 // Exposure decides whether a tool is served (SEC-20).

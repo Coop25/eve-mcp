@@ -1,0 +1,377 @@
+package mcpserver
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Coop25/eve-mcp/internal/esidata"
+	"github.com/Coop25/eve-mcp/internal/intel"
+	"github.com/Coop25/eve-mcp/internal/market"
+	"github.com/Coop25/eve-mcp/internal/store"
+)
+
+// kindsOf are the kinds of an answer by name.
+func kindsOf(out opportunitiesOut) map[string]kindOut {
+	m := map[string]kindOut{}
+	for _, k := range out.Kinds {
+		m[k.Kind] = k
+	}
+	return m
+}
+
+func foundOf(out opportunitiesOut, kind string) *opportunity {
+	if i := slices.IndexFunc(out.Results, func(o opportunity) bool { return o.Kind == kind }); i >= 0 {
+		return &out.Results[i]
+	}
+	return nil
+}
+
+// wealthy is traders with ISK in the wallet and something to sell.
+func wealthy(t *testing.T) *caller {
+	c := traders(t)
+	c.synced(1, "wallet")
+	c.doc(1, "wallet", 1e9)
+	c.doc(1, "assets", esidata.Assets{Items: []esidata.Asset{{ItemID: 5, TypeID: rifter, Quantity: 4, LocationID: jitaStation, LocationType: "station", LocationFlag: "Hangar"},
+		{ItemID: 6, TypeID: plate, Quantity: 5000, LocationID: jitaStation, LocationType: "station", LocationFlag: "Hangar"}}})
+	c.m.orders[forge][plate] = append(c.m.orders[forge][plate], buyAt(jitaStation, jitaID, 1950, 1e6, 1))
+	c.m.histories[forge][plate] = traded30(2000, 1e6)
+	return c
+}
+
+func (c *caller) scan(limit time.Duration, in opportunitiesIn) opportunitiesOut {
+	c.t.Helper()
+	cctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	out, err := c.d.findOpportunities(cctx, in)
+	must(c.t, err)
+	if cctx.Err() != nil {
+		c.t.Error("the answer came after the end of the call")
+	}
+	return out
+}
+
+// The request that failed in v0.2.6 with "internal error": when EVE was slow,
+// the last lookup in the server's own database ran on the time that EVE had
+// used up. Whatever does not answer in time, there must be an answer.
+func TestOpportunities_SlowMarket(t *testing.T) {
+	for _, slow := range []string{"snapshot", "history", "orders", "snapshot history orders"} {
+		t.Run(slow, func(t *testing.T) {
+			t.Parallel()
+			c := wealthy(t)
+			c.m.stall = func(what string, _ int64) bool { return strings.Contains(slow, what) }
+			cctx, cancel := context.WithTimeout(ctx, time.Second)
+			defer cancel()
+			r, err := c.d.findManufacturing(cctx, findIn{Trained: true, costsIn: costsIn{System: "Fricoure"}})
+			if err != nil || cctx.Err() != nil {
+				t.Fatalf("find_manufacturing: %v, %v", err, cctx.Err())
+			}
+			if slow == "snapshot" && len(r.Results) == 0 { // only ranks
+				t.Errorf("no results without the snapshot: %v", r.LeftOut)
+			}
+			if slow != "snapshot" && (len(r.Results) != 0 || r.NoAnswer == 0) {
+				t.Errorf("%d results, %d without an answer", len(r.Results), r.NoAnswer)
+			}
+			out := c.scan(time.Second, opportunitiesIn{Activities: "manufacturing", System: "Fricoure", Limit: 3})
+			k := kindsOf(out)[manufacturing]
+			if want := map[bool]string{true: kindOK, false: kindMissing}[slow == "snapshot"]; k.State != want || want == kindMissing && !strings.Contains(k.Reason, "does not mean that nothing earns") {
+				t.Errorf("%+v", k)
+			}
+			if p := out.Providers[0]; p.Provider != "eve_market" || (p.State == kindOK) != (slow == "snapshot") {
+				t.Errorf("%+v", p)
+			}
+		})
+	}
+}
+
+func TestOpportunities_Kinds(t *testing.T) {
+	c := wealthy(t)
+	all := opportunitiesIn{System: "Fricoure", To: "Dodixie"}
+	for _, kind := range []string{manufacturing, "trading", "selling"} {
+		in := all
+		in.Activities, in.Limit = kind, 3
+		out := c.scan(callTimeout, in)
+		if k := out.Kinds; len(k) != 1 || k[0].Kind != kind || k[0].State != kindOK || k[0].Found == 0 || len(out.Results) != min(3, k[0].Found) {
+			t.Errorf("%s: %+v, %d results", kind, k, len(out.Results))
+		}
+	}
+	out := c.scan(callTimeout, all)
+	k := kindsOf(out)
+	if len(out.Kinds) != len(opportunityKinds) || k[manufacturing].State != kindOK || k["trading"].State != kindOK || k["selling"].State != kindOK || k[mining].State != kindInput || k[reactions].State != kindUnable {
+		t.Errorf("%+v", out.Kinds)
+	}
+	for _, o := range out.Results {
+		if o.Profit <= 0 || o.Capital < 0 || o.Affordable && o.InBudget != o.PerDay {
+			t.Errorf("%+v", o)
+		}
+	}
+	if s := strings.Join(out.Notes, " "); !strings.Contains(s, "estimates") {
+		t.Error(s)
+	}
+}
+
+func TestOpportunities_Mining(t *testing.T) {
+	c := miners(t)
+	in := opportunitiesIn{Activities: "mining", Hours: 2}
+	// Neither a fit nor an ore, and none saved.
+	if k := c.scan(callTimeout, in).Kinds[0]; k.State != kindInput || !strings.Contains(k.Reason, "give mining_fit") {
+		t.Errorf("%+v", k)
+	}
+	in.MiningFit = "[Digger, x]\nLaser\n"
+	if k := c.scan(callTimeout, in).Kinds[0]; k.State != kindInput || !strings.Contains(k.Reason, "give ore") {
+		t.Errorf("%+v", k)
+	}
+	in.Ore = "Veldspar"
+	named := c.scan(callTimeout, in)
+	if o := foundOf(named, mining); o == nil || o.PerHour == nil || o.PerDay != 2**o.PerHour || !strings.Contains(o.What, "3 characters") {
+		t.Fatalf("%+v %+v", o, named.Kinds)
+	}
+	// The ledger tells the ore, and the saved fits the ship.
+	c.synced(1, "mining")
+	c.record(1, "mining", 1, t0.AddDate(0, 0, -1), esidata.Mined{Date: t0.AddDate(0, 0, -1).Format(time.DateOnly), SystemID: jitaID, TypeID: veldspar, Quantity: 1000})
+	in.Ore = ""
+	if o := foundOf(c.scan(callTimeout, in), mining); o == nil || o.PerDay != foundOf(named, mining).PerDay {
+		t.Errorf("%+v", o)
+	}
+	old := miningShips
+	miningShips = append(slices.Clone(old), "Digger")
+	defer func() { miningShips = old }()
+	c.put(1, "fittings", `[{"fitting_id":1,"name":"Mine","description":"","ship_type_id":1,"items":[{"flag":"HiSlot0","quantity":1,"type_id":2}]}]`)
+	in.MiningFit = ""
+	if o := foundOf(c.scan(callTimeout, in), mining); o == nil || o.PerDay != foundOf(named, mining).PerDay {
+		t.Errorf("%+v", o)
+	}
+	// Who can't fly it is told so.
+	c.put(1, "implants", `[]`)
+	if k := c.scan(callTimeout, opportunitiesIn{Activities: "mining", Characters: "Zed", MiningFit: "[Digger, Hard]\nLaser\n", Ore: "Veldspar"}).Kinds[0]; k.State != kindUnable || !strings.Contains(k.Reason, "Zed") {
+		t.Errorf("%+v", k)
+	}
+	// An ore nobody buys is no failure of the source, no answer is one.
+	c.m.jita = nil
+	in = opportunitiesIn{Activities: "mining", MiningFit: "[Digger, x]\nLaser\n", Ore: "Veldspar"}
+	if k := c.scan(callTimeout, in).Kinds[0]; k.State != kindMissing {
+		t.Errorf("%+v", k)
+	}
+}
+
+func TestOpportunities_Reactions(t *testing.T) {
+	c := factory(t)
+	c.synced(1, "wallet")
+	c.doc(1, "wallet", 1e9)
+	c.maker(1, "Zed", store.SkillRow{SkillID: 45746, ActiveLevel: 1}, store.SkillRow{SkillID: skillMassReactions, ActiveLevel: 2})
+	var d store.RefData
+	for _, id := range []int32{carbide, carbideBP, gas} {
+		y, _, err := c.ref.TypeByID(ctx, id)
+		must(t, err)
+		y.MarketGroup = 1
+		d.Types = append(d.Types, y)
+	}
+	made, err := c.ref.Blueprints(ctx, []int32{carbideBP})
+	must(t, err)
+	b := made[carbideBP]
+	b.Skills = map[int32]int{45746: 1}
+	d.Blueprints = []store.RefBlueprint{b}
+	d.Regions = []store.RefRegion{{ID: forge, Name: "The Forge"}}
+	d.Systems = []store.RefSystem{{ID: jitaID, Name: "Jita", Security: .9, RegionID: forge}, {ID: lowsec, Name: "Low", Security: .4, RegionID: forge}}
+	must(t, c.ref.ReplaceRef(ctx, "r1", d))
+	c.m.histories = map[int64]map[int32]market.History{forge: {carbide: traded30(30, 1e7)}}
+	c.m.orders = map[int64]map[int32][]market.Order{forge: {carbide: {sellAt(jitaStation, jitaID, 30, 1e9)}, gas: {sellAt(jitaStation, jitaID, 20, 1e9)}}}
+	out := c.scan(callTimeout, opportunitiesIn{Activities: "reactions", System: "Low"})
+	o := foundOf(out, reactions)
+	if o == nil || o.Risk != riskUnknown || !strings.Contains(strings.Join(o.Needs, " "), "refinery") || !strings.HasPrefix(o.Details, "3 slots") {
+		t.Fatalf("%+v %+v", o, out.Kinds)
+	}
+	if o := foundOf(c.scan(callTimeout, opportunitiesIn{Activities: "reactions", System: "Jita"}), reactions); o == nil || !strings.Contains(strings.Join(o.Needs, " "), "high security") {
+		t.Errorf("%+v", o)
+	}
+}
+
+// A new user: no goals, blueprints, skills, assets or wallet.
+func TestOpportunities_NothingKnown(t *testing.T) {
+	c := traders(t)
+	must(t, c.st.DeleteCharacter(ctx, 1))
+	seedChar(t, c.st, 7, "Newbie")
+	out := c.scan(callTimeout, opportunitiesIn{})
+	k := kindsOf(out)
+	if out.Budget != 0 || k[manufacturing].State != kindUnable || !strings.Contains(k[manufacturing].Reason, "skills") || k["trading"].State != kindInput || !strings.Contains(k["trading"].Reason, "no ISK") ||
+		k["selling"].State != kindInput || k[mining].State != kindInput || !strings.Contains(strings.Join(out.Notes, " "), "no wallet is known") {
+		t.Errorf("%v %+v\n%v", out.Budget, out.Kinds, out.Notes)
+	}
+	for _, r := range out.Kinds {
+		if r.State == kindFailed || r.Reference != "" || r.Reason == "" {
+			t.Errorf("%+v", r)
+		}
+	}
+}
+
+func TestOpportunities_Capital(t *testing.T) {
+	c := wealthy(t)
+	c.doc(1, "wallet", 1.5e6)
+	in := opportunitiesIn{Activities: "manufacturing,trading", To: "Dodixie", System: "Fricoure"}
+	out := c.scan(callTimeout, in)
+	o := foundOf(out, manufacturing)
+	if o == nil || o.Affordable || o.InBudget >= o.PerDay || o.InBudget <= 0 {
+		t.Errorf("%+v", o)
+	}
+	if x := foundOf(out, "trading"); x == nil || !x.Affordable || x.Capital > 1.5e6 {
+		t.Errorf("%+v", x)
+	}
+	// Materials owned need not be bought.
+	c.doc(1, "assets", esidata.Assets{Items: []esidata.Asset{{ItemID: 5, TypeID: tritanium, Quantity: 1e12, LocationID: jitaStation, LocationType: "station", LocationFlag: "Hangar"}}})
+	with := foundOf(c.scan(callTimeout, in), manufacturing)
+	if with.Stock <= 0 || with.Capital+with.Stock-o.Capital > 1 || o.Capital-with.Capital-with.Stock > 1 || with.Profit != o.Profit {
+		t.Errorf("with stock %+v\nwithout %+v", with, o)
+	}
+	// And hauling costs.
+	in.HaulPerM3 = 5
+	if h := foundOf(c.scan(callTimeout, in), manufacturing); h == nil || h.Profit >= with.Profit {
+		t.Errorf("%+v", h)
+	}
+}
+
+func TestOpportunities_Slots(t *testing.T) {
+	c := wealthy(t)
+	in := opportunitiesIn{Activities: "manufacturing"}
+	jobs := func(id int64, n int) {
+		var l []esidata.IndustryJob
+		for i := range n {
+			l = append(l, esidata.IndustryJob{ID: int64(i), ActivityID: 1, Status: "active", EndDate: t0.Add(time.Hour)})
+		}
+		c.doc(id, "industry_jobs", l)
+	}
+	slots := func() string {
+		out := c.scan(callTimeout, in)
+		for _, a := range out.Assumptions {
+			if _, s, ok := strings.Cut(a, "manufacturing: "); ok && strings.Contains(s, "slots are free") {
+				return strings.SplitN(s, " slots", 2)[0] + fmt.Sprint(foundOf(out, manufacturing).Needs)
+			}
+		}
+		return ""
+	}
+	const bp = "[the blueprint: sold on the market]"
+	jobs(1, 3)
+	if s := slots(); s != "5 of 8"+bp {
+		t.Error(s)
+	}
+	c.maker(2, "Abe", store.SkillRow{SkillID: skillMassProduction, ActiveLevel: 1, TrainedLevel: 1})
+	jobs(2, 0)
+	if s := slots(); s != "7 of 10"+bp {
+		t.Error(s)
+	}
+	jobs(1, 8)
+	jobs(2, 2)
+	if s := slots(); !strings.Contains(s, "0 of 10[a free slot: all 10") {
+		t.Error(s)
+	}
+}
+
+func TestOpportunities_Threats(t *testing.T) {
+	c := wealthy(t)
+	in := opportunitiesIn{Activities: "manufacturing,trading", To: "Dodixie", System: "Fricoure"}
+	c.i.err = errors.New("status 503")
+	out := c.scan(callTimeout, in)
+	if k := kindsOf(out); k["trading"].State != kindOK || k[manufacturing].State != kindOK || foundOf(out, manufacturing).Lost != nil {
+		t.Errorf("%+v", out.Kinds)
+	}
+	if o := foundOf(out, "trading"); o.Risk == riskLower {
+		t.Errorf("%+v", o)
+	}
+	if s := strings.Join(out.Notes, " "); !strings.Contains(s, "destroyed lately is not known") {
+		t.Error(s)
+	}
+	if len(out.Providers) != 3 || out.Providers[1].Provider != intel.ThreatServer {
+		t.Errorf("%+v", out.Providers)
+	}
+	// Ships lost are a hint, which changes no number.
+	c.i.err = nil
+	x := threat(0, 1, 2)
+	x.RecentKills = []intel.RecentKill{{ID: 1, ShipTypeID: rifter}, {ID: 2, ShipTypeID: rifter}, {ID: 3, ShipTypeID: wolf}}
+	c.i.threats = map[int64]intel.Threat{jitaID: x}
+	was, now := foundOf(out, manufacturing), foundOf(c.scan(callTimeout, in), manufacturing)
+	if now.Lost == nil || *now.Lost != 2 || now.Score != was.Score || now.Profit != was.Profit {
+		t.Errorf("%+v", now)
+	}
+}
+
+// One kind that fails, by a panic even, leaves the others.
+func TestOpportunities_PartFails(t *testing.T) {
+	c := wealthy(t)
+	var logs bytes.Buffer
+	c.d.log = slog.New(slog.NewTextHandler(&logs, nil))
+	c.d.ref = brokenRef{c.ref}
+	out := c.scan(callTimeout, opportunitiesIn{Activities: "manufacturing,trading,selling", To: "Dodixie"})
+	k := kindsOf(out)
+	if k["trading"].State != kindFailed || k["trading"].Reference == "" || k[manufacturing].State != kindOK || k["selling"].State != kindOK || len(out.Results) < 2 {
+		t.Fatalf("%+v", out.Kinds)
+	}
+	if b, _ := json.Marshal(out); strings.Contains(string(b), "secret") {
+		t.Errorf("the cause got out: %s", b)
+	}
+	if s := logs.String(); !strings.Contains(s, "secret") || !strings.Contains(s, "reference="+k["trading"].Reference) {
+		t.Error(s)
+	}
+}
+
+// brokenRef panics when asked for the stargates, which only a trade needs.
+type brokenRef struct{ RefData }
+
+func (brokenRef) Gates(context.Context) (map[int64][]int64, error) { panic("secret table is gone") }
+
+func TestOpportunities_Markets(t *testing.T) {
+	c := wealthy(t)
+	in := opportunitiesIn{Activities: "manufacturing"}
+	jita := foundOf(c.scan(callTimeout, in), manufacturing)
+	in.SellIn = "Dodixie"
+	out := c.scan(callTimeout, in)
+	other := foundOf(out, manufacturing)
+	if jita == nil || other == nil || jita.Profit == other.Profit {
+		t.Errorf("Jita %+v\nDodixie %+v", jita, other)
+	}
+	// Only what is said for one market is missing for it.
+	in = opportunitiesIn{Activities: "manufacturing,trading", To: "Dodixie"}
+	c.m.stall = func(_ string, region int64) bool { return region == sinq }
+	k := kindsOf(c.scan(time.Second, in))
+	if k[manufacturing].State != kindOK || k["trading"].State != kindMissing && k["trading"].State != kindLate {
+		t.Errorf("%+v", k)
+	}
+	if _, e := c.call("find_opportunities", map[string]any{"sell_in": "Nowhere"}); e == "" {
+		t.Error("an unknown market was taken")
+	}
+}
+
+func TestOpportunities_Goal(t *testing.T) {
+	c := wealthy(t)
+	c.ok("set_goals", map[string]any{"monthly_income_goal_isk": 1e9, "risk_tolerance": "low"})
+	for _, o := range c.scan(callTimeout, opportunitiesIn{Activities: "manufacturing"}).Results {
+		if o.Goal == nil || *o.Goal != *percent(o.InBudget * 30 / 1e9) {
+			t.Errorf("%+v", o)
+		}
+	}
+}
+
+// Whatever another user owns changes nothing.
+func TestOpportunities_OtherUsers(t *testing.T) {
+	e := newEndpoint(t)
+	ask := func() string { return e.request(call("find_opportunities", nil)).Body.String() }
+	before := ask()
+	if strings.Contains(before, `"isError":true`) || !strings.Contains(before, "nothing_profitable") && !strings.Contains(before, "needs_input") {
+		t.Fatal(before)
+	}
+	e.users.Character(e.users.B, 900000001, "Quorra")
+	b := e.users.Of(e.users.B).Store
+	must(t, b.PutDocument(ctx, 900000001, "", "wallet", 7e9, t0))
+	must(t, b.PutSyncState(ctx, store.SyncState{CharacterID: 900000001, Endpoint: "wallet", LastOK: t0}))
+	if after := ask(); after != before {
+		t.Errorf("before %s\nafter %s", before, after)
+	}
+	if w := e.request(call("find_opportunities", nil), with(e.users.Token(e.users.B))); !strings.Contains(w.Body.String(), "7000000000") {
+		t.Errorf("Bert does not see his own wallet, so nothing was tested: %s", w.Body)
+	}
+}

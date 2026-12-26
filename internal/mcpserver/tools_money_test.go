@@ -417,7 +417,7 @@ func TestPrices(t *testing.T) {
 		t.Errorf("%v", out)
 	}
 	for _, bad := range []string{" \n", strings.Repeat("Raven\n", maxPriceLines+1)} {
-		if _, e := c.call("get_prices", map[string]any{"items": bad}); e == "" || e == "internal error" {
+		if _, e := c.call("get_prices", map[string]any{"items": bad}); e == "" || strings.Contains(e, "internal error") {
 			t.Errorf("%q", e)
 		}
 	}

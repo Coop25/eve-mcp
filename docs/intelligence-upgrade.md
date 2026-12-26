@@ -93,14 +93,29 @@ What was added on top of v0.2.4, what it rests on, and what is still missing. Ho
 ## Phase 6: opportunities
 
 - **Reused:** the finders for manufacturing and trading, the engine, assets and prices.
-- **Added:** one comparison of manufacturing, trading, mining and selling, with capital, hours and risk; what lies around and could be sold;
+- **Added:** one comparison of manufacturing, reactions, trading, mining (also ice and gas) and selling, with capital, hours and risk; what lies around and could be sold;
   a list of what is missing for a fit; skills ranked by what they add per day of training.
 - **Security:** read only. Nothing is sold, moved or trained.
 - **API limits:** whether an item is in use can't be known, so it is never claimed.
 - **Measured:** `find_opportunities` 20.1 s the first time, when it reads the markets, then 5.3 s. `rank_skills` 4.9 s, `review_assets` 1.3 s, `shopping_list` 181 ms.
-- **Tests:** `tools_planning_test.go`.
-- **Remaining:** **which ships and modules are being destroyed, and demand from that, can't be answered.** No source used gives it; the contract
-  proposes `POST /losses/types`. Until then, what is really traded is the measure of demand.
+- **When something fails:** `kinds` in the answer has a state for each kind, and one that fails or is late leaves the others as they are. A source that did
+  not answer is `missing_data`, never `nothing_profitable`. A failure has a reference, under which the server's log has its cause. Each phase that asks EVE
+  has its own share of the call's 45 seconds, and lookups in the server's own database don't run on that time.
+- **Tests:** `tools_planning_test.go`, `tools_opportunities_test.go`.
+
+What the finder can tell, and what it can't:
+
+| | |
+| --- | --- |
+| Buying a blueprint | Yes: price, days until it has paid for itself, one for each slot |
+| Components, and what is used up | Yes: `filter` with components, ammunition, drones or a name |
+| Reactions | Yes. Whether a refinery lets one in is not known, so that is always in `needs` |
+| Gas and ice | Yes: with a fit and the name of the gas or ice |
+| Shortages in a region | In part: `find_arbitrage` and trades show where prices differ; nothing looks for what a region lacks |
+| Ships lost, to be replaced | In part: `destroyed_in_region_7d` counts the newest kills in the region. It is a hint and in no other number |
+| Modules lost, to be replaced | No: needs `POST /losses/types` of the contract |
+| What a fight did to a region's market | No: needs the same, by day |
+| Planets | No profit: `get_planets` shows what the colonies do |
 
 ## Phase 7: monitoring
 

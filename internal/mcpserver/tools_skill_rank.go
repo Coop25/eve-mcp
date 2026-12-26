@@ -30,8 +30,9 @@ func (d *deps) planningTools() []tool {
 			Public, guarded(d, "review_assets", d.reviewAssets)),
 		newTool("shopping_list", "Compare a fit or a list of materials with what my characters own: what is there and where, what is missing, what that costs, and a list to paste into the game's Multibuy window.",
 			Public, guarded(d, "shopping_list", d.shoppingList)),
-		newTool("find_opportunities", "Compare ways to earn ISK with what I have: manufacturing, trading between hubs, mining with my characters, and selling what I own, ranked by ISK a day with risk, capital, time, liquidity and what is missing for each. "+
-			"Use it for questions like what is the most profitable thing to do today. Uses my stored goals. Takes up to a minute.",
+		newTool("find_opportunities", "Compare ways to earn ISK with what I have: manufacturing, reactions, trading between hubs, mining with my characters, and selling what I own, ranked by ISK a day with risk, capital, time, liquidity and what is missing for each. "+
+			"Use it for questions like what is the most profitable thing to do today. Uses my stored goals. "+
+			"kinds says for each whether it worked: missing_data and failed are no sign that nothing earns, so pass them on. The numbers are estimates, not promises. Takes up to 45 seconds.",
 			Public, guarded(d, "find_opportunities", d.findOpportunities)),
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/Coop25/eve-mcp/internal/esidata"
 	"github.com/Coop25/eve-mcp/internal/security"
@@ -75,6 +76,20 @@ type answered struct {
 
 func (a *answered) note(format string, args ...any) {
 	a.Notes = append(a.Notes, fmt.Sprintf(format, args...))
+}
+
+// together does several things at once; each notes for itself, and the notes
+// are in the order of the things.
+func (a *answered) together(do ...func(*answered)) {
+	own := make([]answered, len(do))
+	var all sync.WaitGroup
+	for i, f := range do {
+		all.Go(func() { f(&own[i]) })
+	}
+	all.Wait()
+	for _, o := range own {
+		a.Notes = append(a.Notes, o.Notes...)
+	}
 }
 
 // docsOf returns an endpoint's documents of the characters an argument means.

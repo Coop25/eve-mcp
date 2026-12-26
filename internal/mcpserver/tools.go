@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"cmp"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -68,14 +69,40 @@ func guarded[In, Out any](d *deps, name string, fn func(context.Context, In) (Ou
 		out, err := fn(ctx, in)
 		var ue userError
 		if err != nil && !errors.As(err, &ue) {
-			if d.log != nil {
-				d.log.Error("tool failed", "tool", name, "err", err)
-			}
-			err = userError("internal error")
+			err = userError(d.failure(name, err).Reason)
 		}
 		return out, err
 	}
 }
+
+// failed is an error that is not meant for the caller, in words that are. The
+// reference finds the real one in the server's log.
+type failed struct {
+	Reason, Reference string
+	TimedOut          bool
+}
+
+// failure logs what went wrong under a new reference. what is a tool, or a part
+// of one.
+func (d *deps) failure(what string, err error) failed {
+	f := failed{Reference: strings.ToLower(rand.Text()[:10]), TimedOut: errors.Is(err, context.DeadlineExceeded)}
+	if d.log != nil {
+		d.log.Error("tool failed", "tool", what, "reference", f.Reference, "err", err)
+	}
+	if f.TimedOut {
+		f.Reason = "this did not finish in time; EVE may be answering slowly. What was read so far is kept, so asking again in a minute usually works. If it was to change something, look first whether it did"
+	} else {
+		f.Reason = "internal error; this is a fault of the server and not of what was asked"
+	}
+	f.Reason += " (reference " + f.Reference + ", under which the server's log has the cause)"
+	return f
+}
+
+// noData is a userError whose cause is a source that has not answered, and not
+// what was asked.
+type noData struct{ error }
+
+func (e noData) Unwrap() error { return e.error }
 
 // needs makes a tool one for users with a character that has one of the
 // options. The tool still checks the character it is asked about.

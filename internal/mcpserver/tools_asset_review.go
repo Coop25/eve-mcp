@@ -10,6 +10,7 @@ import (
 
 	"github.com/Coop25/eve-mcp/internal/esidata"
 	"github.com/Coop25/eve-mcp/internal/industry"
+	marketdata "github.com/Coop25/eve-mcp/internal/market"
 	"github.com/Coop25/eve-mcp/internal/security"
 	"github.com/Coop25/eve-mcp/internal/store"
 )
@@ -26,6 +27,8 @@ type reviewAssetsIn struct {
 	SellIn     string  `json:"sell_in,omitempty" jsonschema:"where things would be sold, default Jita: a trade hub, region, solar system or station"`
 	MinValue   float64 `json:"min_value,omitempty" jsonschema:"leave out what is worth less ISK, default 1000000"`
 	Limit      int     `json:"limit,omitempty" jsonschema:"most rows in each list, default 15, at most 50"`
+
+	onlySell bool // leave out the way round to scattered things, which takes asking about danger
 }
 
 type sellRow struct {
@@ -69,6 +72,7 @@ type reviewAssetsOut struct {
 	Base          string      `json:"base,omitempty" jsonschema:"where most is, or the home system told"`
 	Scattered     []clearRow  `json:"scattered" jsonschema:"places with little in them, in an order that makes for a short way round from the base"`
 	Omitted       int         `json:"omitted"`
+	NoAnswer      int         `json:"no_answer,omitempty" jsonschema:"items left out because EVE did not say what they sell for"`
 	answered
 }
 
@@ -230,10 +234,18 @@ func (d *deps) reviewAssets(ctx context.Context, in reviewAssetsIn) (reviewAsset
 	if err != nil {
 		return out, err
 	}
-	books, histories := d.booksAt(ctx, market, sell, &out.answered), d.historyAt(ctx, market, sell, &out.answered)
+	var books map[int32]marketdata.Book
+	var histories map[int32]marketdata.History
+	phase, cancel := phases(ctx)
+	defer cancel()
+	ask := phase(1)
+	out.together(
+		func(a *answered) { books = d.booksAt(ask, market, sell, a) },
+		func(a *answered) { histories = d.historyAt(ask, market, sell, a) })
 	for _, id := range sell {
 		b, ok := books[id]
 		if !ok {
+			out.NoAnswer++
 			continue
 		}
 		p := loose[id]
@@ -293,8 +305,10 @@ func (d *deps) reviewAssets(ctx context.Context, in reviewAssetsIn) (reviewAsset
 		}
 	}
 	slices.Sort(out.Blueprints)
-	if err := d.clearing(ctx, places, limit, &out); err != nil {
-		return out, err
+	if !in.onlySell {
+		if err := d.clearing(ctx, places, limit, &out); err != nil {
+			return out, err
+		}
 	}
 	out.Wallet, out.Assets = isk(out.Wallet), isk(out.Assets)
 	if sum := out.Wallet + out.Assets; sum > 0 {

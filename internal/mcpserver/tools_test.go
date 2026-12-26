@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -89,10 +90,28 @@ type fakeMarket struct {
 	facilities map[int64]market.Facility
 	loading    bool    // snapshots
 	regions    []int64 // asked about
+
+	mu sync.Mutex
+	// stall, when set, says which questions get no answer in time: orders,
+	// history or snapshot of a region.
+	stall func(what string, region int64) bool
+}
+
+func (f *fakeMarket) wait(ctx context.Context, what string, region int64) error {
+	if f.stall == nil || !f.stall(what, region) {
+		return nil
+	}
+	<-ctx.Done()
+	return ctx.Err()
 }
 
 func (f *fakeMarket) Orders(ctx context.Context, region int64, types []int32) (map[int32]market.Book, error) {
+	if err := f.wait(ctx, "orders", region); err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
 	f.regions = append(f.regions, region)
+	f.mu.Unlock()
 	out := map[int32]market.Book{}
 	if l, ok := f.orders[region]; ok {
 		for _, id := range types {
@@ -119,7 +138,10 @@ func (f *fakeMarket) Orders(ctx context.Context, region int64, types []int32) (m
 	return out, err
 }
 
-func (f *fakeMarket) History(_ context.Context, region int64, types []int32) (map[int32]market.History, error) {
+func (f *fakeMarket) History(ctx context.Context, region int64, types []int32) (map[int32]market.History, error) {
+	if err := f.wait(ctx, "history", region); err != nil {
+		return nil, err
+	}
 	out := map[int32]market.History{}
 	for _, id := range types {
 		if h, ok := f.histories[region][id]; ok {
@@ -129,7 +151,10 @@ func (f *fakeMarket) History(_ context.Context, region int64, types []int32) (ma
 	return out, nil
 }
 
-func (f *fakeMarket) Snapshot(_ context.Context, region int64) (*market.Snapshot, error) {
+func (f *fakeMarket) Snapshot(ctx context.Context, region int64) (*market.Snapshot, error) {
+	if err := f.wait(ctx, "snapshot", region); err != nil {
+		return nil, err
+	}
 	if f.loading {
 		return nil, market.ErrLoading
 	}
@@ -157,7 +182,9 @@ func (f *fakeMarket) Averages(context.Context) (map[int32]float64, error) {
 }
 
 func (f *fakeMarket) Jita(_ context.Context, types []int32) (map[int32]market.Quote, error) {
+	f.mu.Lock()
 	f.jitaAsked = append(f.jitaAsked, types)
+	f.mu.Unlock()
 	if f.jitaErr != nil {
 		return nil, f.jitaErr
 	}
@@ -243,6 +270,7 @@ type caller struct {
 
 	fits *fakeFits
 	i    *fakeIntel
+	d    *deps // what the tools work with
 }
 
 func setup(t *testing.T) *caller {
@@ -251,7 +279,8 @@ func setup(t *testing.T) *caller {
 	must(t, err)
 	t.Cleanup(func() { _ = ref.Close() })
 	c := &caller{t: t, st: users.Of(users.A).Store, ref: ref, f: &fakeESI{names: map[int64]store.Name{}}, m: &fakeMarket{}, fits: &fakeFits{}, i: &fakeIntel{}}
-	c.cs = connect(t, buildServer((&deps{st: c.st, ref: c.ref, esi: c.f, market: c.m, fits: c.fits, intel: c.i, now: func() time.Time { return t0 }}).tools(), perms.Options))
+	c.d = &deps{st: c.st, ref: c.ref, esi: c.f, market: c.m, fits: c.fits, intel: c.i, now: func() time.Time { return t0 }}
+	c.cs = connect(t, buildServer(c.d.tools(), perms.Options))
 	return c
 }
 
@@ -592,7 +621,7 @@ func TestToolErrors_HideInternals(t *testing.T) {
 	seedChar(t, c.st, 1, "Zed")
 	_ = c.st.Close()
 	for tool, args := range map[string]map[string]any{"list_characters": nil, "get_skills": nil, "get_skill_queue": nil, "can_fly": {"target": "Guardian"}} {
-		if _, e := c.call(tool, args); e != "internal error" {
+		if _, e := c.call(tool, args); !regexp.MustCompile(`^internal error; this is a fault of the server and not of what was asked \(reference [a-z2-7]{10}, under which the server's log has the cause\)$`).MatchString(e) {
 			t.Errorf("%s: error text %q", tool, e)
 		}
 	}

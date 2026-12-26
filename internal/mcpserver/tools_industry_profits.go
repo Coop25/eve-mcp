@@ -81,6 +81,13 @@ type profitOut struct {
 	DaysToSell    *float64 `json:"days_of_trade,omitempty" jsonschema:"the quantity divided by daily_volume_of_region: how long the whole region takes to trade that many"`
 
 	product int32
+	uses    map[int32]used // materials
+}
+
+// used is how many of a material a job takes, and what they cost.
+type used struct {
+	n    int64
+	cost float64
 }
 
 type profitsOut struct {
@@ -184,7 +191,7 @@ func (d *deps) blueprintProfits(ctx context.Context, in profitsIn) (profitsOut, 
 		products = append(products, j.product().TypeID)
 		materials = slices.AppendSeq(materials, maps.Keys(j.materials))
 	}
-	t, err := d.trade(ctx, c, products, materials, &out.answered)
+	t, err := d.trade(ctx, ctx, c, products, materials, &out.answered)
 	if err != nil {
 		return out, err
 	}
@@ -261,14 +268,31 @@ type traded struct {
 }
 
 // trade asks for the orders for materials and products where they are traded.
-func (d *deps) trade(ctx context.Context, c costs, products, materials []int32, a *answered) (t traded, err error) {
+// ask bounds only what is asked of EVE: when that takes too long, books are
+// missing, but what is known here must still be had.
+func (d *deps) trade(ctx, ask context.Context, c costs, products, materials []int32, a *answered) (t traded, err error) {
 	if t.types, err = d.ref.Types(ctx, slices.Concat(products, materials)); err != nil {
 		return t, err
 	}
 	unique := func(ids []int32) []int32 { return slices.Compact(slices.Sorted(slices.Values(ids))) }
-	t.materials = d.booksAt(ctx, c.from, unique(materials), a)
-	t.products = d.booksAt(ctx, c.to, unique(products), a)
+	a.together(
+		func(a *answered) { t.materials = d.booksAt(ask, c.from, unique(materials), a) },
+		func(a *answered) { t.products = d.booksAt(ask, c.to, unique(products), a) })
 	return t, nil
+}
+
+// unanswered is whether EVE did not say what the product or a material costs,
+// which is not the same as that nobody offers it.
+func (t traded) unanswered(j job) bool {
+	if _, ok := t.products[j.product().TypeID]; !ok {
+		return true
+	}
+	for m := range j.materials {
+		if _, ok := t.materials[m]; !ok {
+			return true
+		}
+	}
+	return false
 }
 
 // jobNames names the products and skills of jobs.
@@ -286,7 +310,7 @@ func (d *deps) jobNames(ctx context.Context, jobs []job) (func(int32) string, er
 // material has no price.
 func (c costs) figures(j job, t traded, item func(int32) string) (r profitOut, ok bool) {
 	p := j.product()
-	r = profitOut{Item: item(p.TypeID), Owner: j.print.owner.name, Kind: j.print.kind, ME: j.print.me, TE: j.print.te, Runs: j.runs, Quantity: j.runs * p.Quantity, JobCost: j.cost, product: p.TypeID}
+	r = profitOut{Item: item(p.TypeID), Owner: j.print.owner.name, Kind: j.print.kind, ME: j.print.me, TE: j.print.te, Runs: j.runs, Quantity: j.runs * p.Quantity, JobCost: j.cost, product: p.TypeID, uses: make(map[int32]used, len(j.materials))}
 	revenue, unsold, priced := c.revenue(t.products[p.TypeID], r.Quantity)
 	if j.most > 0 && !c.productBuy {
 		revenue = min(revenue, j.most*float64(r.Quantity))
@@ -301,6 +325,7 @@ func (c costs) figures(j job, t traded, item func(int32) string) (r profitOut, o
 			r.Scarce = append(r.Scarce, item(m))
 		}
 		r.Materials += cost
+		r.uses[m] = used{n, cost}
 		m3 += packaged(t.types[m]) * float64(n)
 	}
 	if !priced {
