@@ -158,3 +158,32 @@ func TestLoad_PublicMCPURL(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+func TestLoad_Sources(t *testing.T) {
+	c, err := load()
+	if err != nil || c.ThreatServerURL != "" || c.EVEScoutURL != "https://api.eve-scout.com/v2/public/signatures" {
+		t.Errorf("defaults %q %q %v", c.ThreatServerURL, c.EVEScoutURL, err)
+	}
+	if c, err = load("EVE_SCOUT_URL", "off"); err != nil || c.EVEScoutURL != "" {
+		t.Errorf("off: %q %v", c.EVEScoutURL, err)
+	}
+	const path = "/api/v1/systems/activity"
+	for in, want := range map[string]string{
+		"https://threat.example.com": "https://threat.example.com" + path, "https://threat.example.com" + path: "https://threat.example.com" + path,
+		"http://threat-server:8080/": "http://threat-server:8080" + path, "http://192.168.1.5:80": "http://192.168.1.5:80" + path, "http://127.0.0.1:1": "http://127.0.0.1:1" + path,
+		"http://threat.example.com": "", "http://8.8.8.8": "", "ftp://x": "", "threat": "", "https://user:pw@x": "", "https://x/?a=b": "",
+	} {
+		c, err := load("THREAT_SERVER_URL", in, "THREAT_SERVER_TOKEN", "secret-token")
+		if (err != nil) != (want == "") || c.ThreatServerURL != want {
+			t.Errorf("%s: %q %v", in, c.ThreatServerURL, err)
+		}
+		if err != nil && strings.Contains(err.Error(), "secret-token") {
+			t.Error("the error has the token")
+		}
+	}
+	for _, name := range []string{"THREAT_SERVER_URL", "THREAT_SERVER_TOKEN"} {
+		if _, err := load(name, "https://x"); err == nil || strings.Contains(err.Error(), "https://x") {
+			t.Errorf("only %s: %v", name, err)
+		}
+	}
+}

@@ -24,6 +24,7 @@ const (
 	defaultMCPAddr    = "127.0.0.1:8091"
 	defaultDataDir    = "/data"
 	defaultRefDataURL = "https://data.everef.net/reference-data/reference-data-latest.tar.xz"
+	defaultScoutURL   = "https://api.eve-scout.com/v2/public/signatures"
 	defaultDogmaURL   = "https://registry.npmjs.org/@eveshipfit/sde/latest"
 )
 
@@ -38,6 +39,8 @@ type Config struct {
 	PublicMCPURL                                 string // where clients reach /mcp
 	AlertDiscordWebhook                          string
 	DataDir, RefDataURL, DogmaDataURL            string
+	ThreatServerURL, ThreatServerToken           string // of an EVE Threat Server; "" = there is none
+	EVEScoutURL                                  string // "" = switched off
 }
 
 // Load reads the configuration through getenv and reports every problem at
@@ -75,6 +78,24 @@ func Load(getenv func(string) string) (Config, error) {
 		DataDir:             optional("DATA_DIR", defaultDataDir),
 		RefDataURL:          optional("REFDATA_URL", defaultRefDataURL),
 		DogmaDataURL:        optional("DOGMA_DATA_URL", defaultDogmaURL),
+		ThreatServerURL:     optional("THREAT_SERVER_URL", ""),
+		ThreatServerToken:   optional("THREAT_SERVER_TOKEN", ""),
+		EVEScoutURL:         optional("EVE_SCOUT_URL", defaultScoutURL),
+	}
+	if strings.EqualFold(c.EVEScoutURL, "off") {
+		c.EVEScoutURL = ""
+	}
+	if c.EVEScoutURL != "" && !safeURL(c.EVEScoutURL) {
+		fail("EVE_SCOUT_URL must be an https URL, or off")
+	}
+	if (c.ThreatServerURL == "") != (c.ThreatServerToken == "") {
+		fail("THREAT_SERVER_URL and THREAT_SERVER_TOKEN go together: set both or neither")
+	} else if c.ThreatServerURL != "" {
+		if u, err := threatURL(c.ThreatServerURL); err != nil {
+			errs = append(errs, err)
+		} else {
+			c.ThreatServerURL = u
+		}
 	}
 
 	if key := required("EVE_MCP_SECRET_KEY"); key != "" {
@@ -116,6 +137,38 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	return c, nil
+}
+
+const activityPath = "/api/v1/systems/activity"
+
+// threatURL is the address of the kill activity API. The server's own address
+// is enough; so is the full one, as its Profile page shows it.
+func threatURL(raw string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil || !safeURL(raw) || u.RawQuery != "" || u.Fragment != "" {
+		return "", errors.New("THREAT_SERVER_URL must be an https URL; plain http works only for a name without dots, such as a container's, and for private addresses")
+	}
+	if strings.Trim(u.Path, "/") == "" {
+		u.Path = activityPath
+	}
+	return u.String(), nil
+}
+
+// safeURL is whether a token may be sent there: with TLS, or inside this
+// machine or network.
+func safeURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" || u.User != nil {
+		return false
+	}
+	if u.Scheme != "http" {
+		return u.Scheme == "https"
+	}
+	host := u.Hostname()
+	if a, err := netip.ParseAddr(host); err == nil {
+		return a.IsLoopback() || a.IsPrivate()
+	}
+	return !strings.Contains(host, ".") // localhost, or a container
 }
 
 // PanelOrigin is the panel's origin, that of EVE_CALLBACK_URL, written as

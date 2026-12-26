@@ -50,6 +50,7 @@ type foundOut struct {
 	profitOut
 	Blueprint      string   `json:"blueprint" jsonschema:"owned, sold on the market, from invention, or unknown when EVE did not say whether it is sold"`
 	BlueprintPrice float64  `json:"blueprint_price,omitempty" jsonschema:"lowest sell order for one that is not owned where materials are bought or products sold; not in the costs"`
+	Payback        *float64 `json:"blueprint_payback_days,omitempty" jsonschema:"until the profit has paid for the blueprint, at the me and te assumed for it and with one job at a time, as one original allows; copies for more jobs and researching it take extra time"`
 	PerUnit        float64  `json:"profit_each"`
 	Average30      float64  `json:"average_price_30_days"`
 	PerSlotDay     float64  `json:"made_per_slot_per_day"`
@@ -268,7 +269,10 @@ func (d *deps) findManufacturing(ctx context.Context, in findIn) (findOut, error
 		r.PerSlotDay, r.Sellable = float64(f.Quantity)/j.hours*24, p.PerDay*share
 		r.Supported = r.Sellable / r.PerSlotDay
 		r.SlotsUsed = min(slots, int(math.Ceil(r.Supported)))
-		r.Month = r.month(r.SlotsUsed)
+		if r.Month = r.month(r.SlotsUsed); r.BlueprintPrice > 0 && r.Month > 0 {
+			days := r.payback()
+			r.Payback = &days
+		}
 		switch {
 		case f.Profit <= 0:
 			leave["no profit at exact prices"]++
@@ -312,6 +316,16 @@ func (d *deps) findManufacturing(ctx context.Context, in findIn) (findOut, error
 // demand goes.
 func (r foundOut) month(slots int) float64 {
 	return r.Profit / float64(r.Quantity) * min(float64(slots)*r.PerSlotDay, r.Sellable) * monthDays
+}
+
+// payback is after how many days the profit has paid for the blueprint: one
+// original runs one job at a time, however many slots there are.
+func (r foundOut) payback() float64 { return math.Ceil(r.BlueprintPrice / r.month(1) * monthDays) }
+
+// paybackOfAll is the same for an original in each slot used, whose jobs
+// together sell no more than the demand allows.
+func (r foundOut) paybackOfAll() float64 {
+	return math.Ceil(r.BlueprintPrice * float64(r.SlotsUsed) / r.month(r.SlotsUsed) * monthDays)
 }
 
 // shareSlots gives each slot to the product that earns the most with one more.

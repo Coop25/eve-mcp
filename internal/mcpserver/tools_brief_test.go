@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Coop25/eve-mcp/internal/esidata"
+	"github.com/Coop25/eve-mcp/internal/intel"
 	"github.com/Coop25/eve-mcp/internal/store"
 )
 
@@ -110,5 +111,28 @@ func TestDailyBrief_FindsTheUrgentContract(t *testing.T) {
 	c.records(1, "contract", all...)
 	if l := list(c.ok("daily_brief", nil)["contracts_needing_attention"]); len(l) != 1 || l[0]["contract_id"] != 99.0 {
 		t.Errorf("%v", l)
+	}
+}
+
+func TestDailyBrief_Priorities(t *testing.T) {
+	c := factory(t)
+	c.doc(1, "industry_jobs", []esidata.IndustryJob{{ID: 1, ActivityID: 1, BlueprintTypeID: rifterBP, ProductTypeID: rifter, FacilityID: citadel, Runs: 1, Status: "ready", EndDate: t0.Add(-time.Hour)}})
+	c.ok("set_goals", map[string]any{"home_system": "Jita"})
+	c.i.threats = map[int64]intel.Threat{jitaID: threat(9, 40, 90)}
+	out := c.ok("daily_brief", nil)
+	clean(t, out)
+	p := fmt.Sprint(out["priorities"])
+	for _, want := range []string{"Fill the empty skill queue of Zed.", "It is dangerous in Jita now", "Deliver 1 finished industry jobs.", "Zed has free job slots: 7 of 8 manufacturing"} {
+		if !strings.Contains(p, want) {
+			t.Errorf("no %q in %s", want, p)
+		}
+	}
+	if dig(out, "home_system", "risk") != "high" || dig(out, "goals", "home_system") != "Jita" {
+		t.Errorf("%v", out)
+	}
+	short := c.ok("daily_brief", map[string]any{"short": true})
+	clean(t, short)
+	if fmt.Sprint(short["priorities"]) != p || len(list(short["jobs_ready_to_deliver"])) != 0 {
+		t.Errorf("%v", short)
 	}
 }

@@ -21,6 +21,7 @@ import (
 	"github.com/Coop25/eve-mcp/internal/accounts"
 	"github.com/Coop25/eve-mcp/internal/config"
 	"github.com/Coop25/eve-mcp/internal/esi"
+	"github.com/Coop25/eve-mcp/internal/intel"
 	"github.com/Coop25/eve-mcp/internal/market"
 	"github.com/Coop25/eve-mcp/internal/oauth"
 	"github.com/Coop25/eve-mcp/internal/security"
@@ -52,6 +53,15 @@ type Market interface {
 	History(ctx context.Context, region int64, types []int32) (map[int32]market.History, error)
 	Snapshot(ctx context.Context, region int64) (*market.Snapshot, error)
 	Facilities(ctx context.Context) (map[int64]market.Facility, error)
+}
+
+// Intel is what goes on in space: *intel.Client.
+type Intel interface {
+	Threats(ctx context.Context, systems []int64) (map[int64]intel.Threat, error)
+	Kills(ctx context.Context) (intel.Kills, error)
+	Jumps(ctx context.Context) (intel.Jumps, error)
+	Holes(ctx context.Context) (intel.Holes, error)
+	Health() []intel.Health
 }
 
 // userESI is ESI for one user.
@@ -129,12 +139,19 @@ const instructions = "This server knows the user's own EVE Online characters. Us
 	"before you recommend or save it. If it reports problems or missing skills, say so. Tell the user what a calculation leaves out when it matters. " +
 	"To make a fit, ask what it is for and the budget if that isn't clear. Start from the empty ship, [Ship, draft], fill the slots that matter most for the purpose " +
 	"with find_modules, then the others, one kind at a time, adding what you chose to the fit each time. Check the whole with check_fit, compare it with one or two others, " +
-	"and show it with what it gives up."
+	"and show it with what it gives up. " +
+	"Before anybody travels, hauls or mines somewhere, call check_threats or compare_routes; pass their doubts on, and never call a system or a way safe. " +
+	"The user's goals are theirs: get_goals has them, set_goals stores them only when the user says so. Don't assume that somebody wants to pay for Omega with ISK. " +
+	"Numbers about the future rest on the assumptions given with them; name those that matter. Nothing here sells, moves or trains anything: say what the user would have to do in the game."
+
+// schemas keeps the JSON schemas of the tools' Go types, which are the same for
+// everybody, because a server is built for each request.
+var schemas = mcp.NewSchemaCache()
 
 // buildServer offers the tools that may be served to somebody whose characters
 // have these options.
 func buildServer(tools []tool, options []string) *mcp.Server {
-	srv := mcp.NewServer(&mcp.Implementation{Name: "eve-mcp", Version: config.Version}, &mcp.ServerOptions{Instructions: instructions})
+	srv := mcp.NewServer(&mcp.Implementation{Name: "eve-mcp", Version: config.Version}, &mcp.ServerOptions{Instructions: instructions, SchemaCache: schemas})
 	srv.AddReceivingMiddleware(recordCalls(tools))
 	for _, t := range tools {
 		if t.exposure == Public && (len(t.options) == 0 || slices.ContainsFunc(t.options, func(o string) bool { return slices.Contains(options, o) })) {
@@ -168,13 +185,13 @@ type spaceKey struct{}
 // PublicMux. In order: request limits (SEC-15), the access token (SEC-11),
 // whose it is and whether they are stopped, the call itself, whether they are
 // stopped or disconnected by now, audit log (SEC-16).
-func Handler(ref RefData, e ESI, m Market, f Fits, sec Security) http.Handler {
+func Handler(ref RefData, e ESI, m Market, f Fits, i Intel, sec Security) http.Handler {
 	if sec.Limits == nil {
 		sec.Limits = newLimits()
 	}
 	lim := sec.Limits
 	return newHandler(func(sp *accounts.Space) []tool {
-		return (&deps{st: sp.Store, ref: ref, esi: boundESI{e, sp, lim, sec.Now}, market: m, fits: f, now: sec.Now, log: sec.Log}).tools()
+		return (&deps{st: sp.Store, ref: ref, esi: boundESI{e, sp, lim, sec.Now}, market: m, fits: f, intel: i, now: sec.Now, log: sec.Log}).tools()
 	}, sec)
 }
 

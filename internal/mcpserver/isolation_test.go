@@ -42,7 +42,11 @@ func TestIsolation_Tools(t *testing.T) {
 		"list_characters": {}, "daily_brief": {}, "get_skills": {"character": "Zed"}, "get_skill_queue": {"character": "Zed"}, "can_fly": {"target": "Guardian"},
 	}
 	maps.Copy(valid, moneyCalls)
+	maps.Copy(valid, financeCalls)
+	maps.Copy(valid, planningCalls)
+	maps.Copy(valid, alertCalls)
 	maps.Copy(valid, marketCalls)
+	maps.Copy(valid, spaceCalls)
 	maps.Copy(valid, characterToolCases)
 	e.serve(&fakeESI{answer: staticAnswers}, func(*accounts.Space) []tool { return nil })
 	maps.Copy(valid, industryCalls)
@@ -72,10 +76,10 @@ func TestIsolation_Tools(t *testing.T) {
 		}
 		for arg, p := range tool.InputSchema.Properties {
 			switch strings.Trim(fmt.Sprint(p.Type), "[]") {
-			case "integer", "number", "boolean", "null integer", "null number":
+			case "integer", "number", "boolean", "null integer", "null number", "null boolean":
 				continue // names nobody
 			}
-			if p.Type != "string" {
+			if fmt.Sprint(p.Type) != "string" && fmt.Sprint(p.Type) != "[null string]" {
 				t.Errorf("%s: argument %s is a %v, which this test cannot fill", tool.Name, arg, p.Type)
 				continue
 			}
@@ -253,10 +257,10 @@ func TestOption_PerUser(t *testing.T) {
 	seedChar(t, e.users.Of(e.users.A).Store, 71, "Annabel")
 	must(t, b.Store.SetOptions(ctx, 70, []string{perms.Location}, store.Synced{}))
 	list := rpc("tools/list", map[string]any{})
-	if w := e.request(list); strings.Contains(w.Body.String(), `"where"`) {
+	if w := e.request(list); strings.Contains(w.Body.String(), `"name":"where"`) {
 		t.Error("one user's setting opened location tools for another")
 	}
-	if w := e.request(list, with(e.users.Token(e.users.B))); !strings.Contains(w.Body.String(), `"where"`) {
+	if w := e.request(list, with(e.users.Token(e.users.B))); !strings.Contains(w.Body.String(), `"name":"where"`) {
 		t.Errorf("not served to the user who turned it on: %s", w.Body)
 	}
 }

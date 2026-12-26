@@ -17,6 +17,7 @@ import (
 
 	"github.com/Coop25/eve-mcp/internal/accounts"
 	"github.com/Coop25/eve-mcp/internal/accounts/accountstest"
+	"github.com/Coop25/eve-mcp/internal/intel"
 	"github.com/Coop25/eve-mcp/internal/oauth"
 	"github.com/Coop25/eve-mcp/internal/security"
 	"github.com/Coop25/eve-mcp/internal/store"
@@ -78,7 +79,7 @@ func newEndpoint(t *testing.T, extra ...tool) *endpoint {
 // serve sets the handler up with extra tools beside the real ones.
 func (e *endpoint) serve(f userESI, extra func(*accounts.Space) []tool) *handler {
 	h := newHandler(func(sp *accounts.Space) []tool {
-		d := &deps{st: sp.Store, ref: e.ref, esi: f, market: &fakeMarket{averages: map[int32]float64{gunnery: 1}}, fits: &fakeFits{}, now: e.sec.Now, log: e.sec.Log}
+		d := &deps{st: sp.Store, ref: e.ref, esi: f, market: &fakeMarket{averages: map[int32]float64{gunnery: 1}}, fits: &fakeFits{}, intel: &fakeIntel{holes: []intel.Hole{}}, now: e.sec.Now, log: e.sec.Log}
 		return append(d.tools(), extra(sp)...)
 	}, e.sec)
 	e.h = PublicMux(h, e.sec)
@@ -463,7 +464,7 @@ func TestHandler_NeedsEveryCheck(t *testing.T) {
 					t.Errorf("built without %s", name)
 				}
 			}()
-			Handler(e.ref, nil, nil, nil, sec)
+			Handler(e.ref, nil, nil, nil, nil, sec)
 		}()
 	}
 }

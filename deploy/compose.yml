@@ -55,6 +55,11 @@ services:
       DISCORD_OWNER_ID: ${DISCORD_OWNER_ID:?}
       ALERT_DISCORD_WEBHOOK: ${ALERT_DISCORD_WEBHOOK:?}
 
+      # Danger in space (optional)
+      THREAT_SERVER_URL: ${THREAT_SERVER_URL:-}
+      THREAT_SERVER_TOKEN: ${THREAT_SERVER_TOKEN:-}
+      EVE_SCOUT_URL: ${EVE_SCOUT_URL:-}
+
   # Cloudflare Tunnel. It gets its own token and none of the app's secrets.
   eve-mcp-tunnel:
     container_name: eve-mcp-tunnel

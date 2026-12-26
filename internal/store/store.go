@@ -352,6 +352,13 @@ func (s *file) SetSetting(ctx context.Context, key, value string) error {
 	return err
 }
 
+// SwapSetting replaces a setting if it still is what was read, "" for not there.
+// It says whether it was.
+func (s *file) SwapSetting(ctx context.Context, key, was, value string) (bool, error) {
+	n, err := s.exec(ctx, setSetting+" WHERE settings.value = ?", key, value, was)
+	return n > 0, err
+}
+
 func toMillis(t time.Time) int64 {
 	if t.IsZero() {
 		return 0
