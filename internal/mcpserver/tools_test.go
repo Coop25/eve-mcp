@@ -95,9 +95,14 @@ type fakeMarket struct {
 	// stall, when set, says which questions get no answer in time: orders,
 	// history or snapshot of a region.
 	stall func(what string, region int64) bool
+	// breaks says which questions panic.
+	breaks func(what string, region int64) bool
 }
 
 func (f *fakeMarket) wait(ctx context.Context, what string, region int64) error {
+	if f.breaks != nil && f.breaks(what, region) {
+		panic("secret: broken market")
+	}
 	if f.stall == nil || !f.stall(what, region) {
 		return nil
 	}

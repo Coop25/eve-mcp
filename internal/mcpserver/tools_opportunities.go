@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -210,7 +209,7 @@ func (d *deps) findOpportunities(ctx context.Context, in opportunitiesIn) (oppor
 			began := time.Now()
 			defer func() {
 				if x := recover(); x != nil {
-					errs[i] = fmt.Errorf("panic: %v\n%s", x, debug.Stack())
+					errs[i] = panicked(x)
 				}
 				if d.log != nil {
 					d.log.Debug("looked for opportunities", "kind", k, "took", time.Since(began).Round(time.Millisecond))
@@ -393,12 +392,10 @@ func (d *deps) makingOnes(ctx context.Context, in opportunitiesIn, kind string, 
 	var owned map[int32]int64
 	var stockNote string
 	var stockErr error
-	var stock sync.WaitGroup
-	stock.Go(func() { owned, stockNote, stockErr = d.inStock(ctx, in.Characters) })
+	var r findOut
 	fctx, cancel := mostOfTime(ctx)
 	defer cancel()
-	r, err := d.findManufacturing(fctx, ask)
-	stock.Wait()
+	sideBySide(func() { owned, stockNote, stockErr = d.inStock(ctx, in.Characters) }, func() { r, err = d.findManufacturing(fctx, ask) })
 	if err = cmp.Or(err, stockErr); err != nil {
 		return p, err
 	}

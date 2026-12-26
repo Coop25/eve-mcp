@@ -375,3 +375,23 @@ func TestOpportunities_OtherUsers(t *testing.T) {
 		t.Errorf("Bert does not see his own wallet, so nothing was tested: %s", w.Body)
 	}
 }
+
+// The market is asked on goroutines of its own, where a panic would end the
+// server.
+func TestOpportunities_MarketPanics(t *testing.T) {
+	for _, what := range []string{"orders", "history", "snapshot"} {
+		c := wealthy(t)
+		c.m.breaks = func(w string, region int64) bool { return w == what && region == sinq }
+		out := c.scan(callTimeout, opportunitiesIn{Activities: "manufacturing,trading", To: "Dodixie"})
+		if k := kindsOf(out); k["trading"].State != kindFailed || k[manufacturing].State != kindOK {
+			t.Errorf("%s: %+v", what, out.Kinds)
+		}
+		_, e := c.call("find_arbitrage", map[string]any{"to": "Dodixie"})
+		if !strings.Contains(e, "internal error") || strings.Contains(e, "secret") {
+			t.Errorf("%s: %q", what, e)
+		}
+		if _, e := c.call("find_manufacturing", map[string]any{"sell_products_in": "Dodixie"}); !strings.Contains(e, "internal error") {
+			t.Errorf("%s: %q", what, e)
+		}
+	}
+}

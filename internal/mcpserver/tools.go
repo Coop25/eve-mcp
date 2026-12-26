@@ -66,7 +66,14 @@ func newTool[In, Out any](name, description string, e Exposure, fn func(context.
 // guarded hides every error that is not meant for the caller.
 func guarded[In, Out any](d *deps, name string, fn func(context.Context, In) (Out, error)) func(context.Context, In) (Out, error) {
 	return func(ctx context.Context, in In) (Out, error) {
-		out, err := fn(ctx, in)
+		out, err := func() (out Out, err error) {
+			defer func() {
+				if x := recover(); x != nil {
+					err = panicked(x)
+				}
+			}()
+			return fn(ctx, in)
+		}()
 		var ue userError
 		if err != nil && !errors.As(err, &ue) {
 			err = userError(d.failure(name, err).Reason)

@@ -313,18 +313,10 @@ trading:
 func (d *deps) worthHauling(ctx context.Context, from, to marketPlace, h hauler) ([]int32, error) {
 	wctx, cancel := context.WithTimeout(ctx, snapshotWait)
 	defer cancel()
-	type result struct {
-		s   *market.Snapshot
-		err error
-	}
-	other := make(chan result, 1)
-	go func() { // both at once
-		s, err := d.market.Snapshot(wctx, to.region)
-		other <- result{s, err}
-	}()
-	buy, err := d.market.Snapshot(wctx, from.region)
-	r := <-other
-	if err = errors.Join(err, r.err); err != nil {
+	var buy, sell *market.Snapshot
+	var err1, err2 error
+	sideBySide(func() { buy, err1 = d.market.Snapshot(wctx, from.region) }, func() { sell, err2 = d.market.Snapshot(wctx, to.region) })
+	if err := errors.Join(err1, err2); err != nil {
 		if errors.Is(err, market.ErrLoading) {
 			return nil, noData{userErrorf("all orders of %s and %s are still being read, which takes about a minute for the biggest region; ask the same again in a minute, or name items", from.regionName, to.regionName)}
 		}
@@ -336,7 +328,7 @@ func (d *deps) worthHauling(ctx context.Context, from, to marketPlace, h hauler)
 		if id == market.PLEX {
 			continue
 		}
-		b, s := from.quote(spots), to.quote(r.s.Spots[id])
+		b, s := from.quote(spots), to.quote(sell.Spots[id])
 		price, n := s.Sell, float64(min(b.SellVolume, max(s.SellVolume, s.BuyVolume)))
 		if h.toBuyers {
 			price, n = s.Buy, float64(min(b.SellVolume, s.BuyVolume))

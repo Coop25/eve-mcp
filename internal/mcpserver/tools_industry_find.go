@@ -9,7 +9,6 @@ import (
 	"math"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/Coop25/eve-mcp/internal/industry"
@@ -581,11 +580,11 @@ func (d *deps) onSale(ctx context.Context, c costs, ids []int32) (price map[int3
 	}
 	regions := slices.Compact([]int64{c.from.region, c.to.region})
 	offers := make([]map[int32]market.Book, len(regions))
-	var all sync.WaitGroup
+	ask := make([]func(), len(regions))
 	for i, region := range regions {
-		all.Go(func() { offers[i], _ = d.market.Orders(ctx, region, ids) }) // absent when EVE did not answer
+		ask[i] = func() { offers[i], _ = d.market.Orders(ctx, region, ids) } // absent when EVE did not answer
 	}
-	all.Wait()
+	sideBySide(ask...)
 	for _, books := range offers {
 		for _, id := range ids {
 			b, ok := books[id]

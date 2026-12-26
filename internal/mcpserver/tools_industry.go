@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -78,15 +79,45 @@ func (a *answered) note(format string, args ...any) {
 	a.Notes = append(a.Notes, fmt.Sprintf(format, args...))
 }
 
+// sideBySide runs functions at the same time and waits for all. A panic in one would
+// end the server, as nobody recovers on its goroutine; so it goes on in the
+// caller's.
+func sideBySide(do ...func()) {
+	var all sync.WaitGroup
+	var once sync.Once
+	var broken error
+	for _, f := range do {
+		all.Go(func() {
+			defer func() {
+				if x := recover(); x != nil {
+					once.Do(func() { broken = panicked(x) })
+				}
+			}()
+			f()
+		})
+	}
+	all.Wait()
+	if broken != nil {
+		panic(broken)
+	}
+}
+
+// panicked is a panic as an error, with where it happened first.
+func panicked(x any) error {
+	if err, ok := x.(error); ok && strings.HasPrefix(err.Error(), "panic: ") {
+		return err
+	}
+	return fmt.Errorf("panic: %v\n%s", x, debug.Stack())
+}
+
 // together does several things at once; each notes for itself, and the notes
 // are in the order of the things.
 func (a *answered) together(do ...func(*answered)) {
-	own := make([]answered, len(do))
-	var all sync.WaitGroup
+	own, fs := make([]answered, len(do)), make([]func(), len(do))
 	for i, f := range do {
-		all.Go(func() { f(&own[i]) })
+		fs[i] = func() { f(&own[i]) }
 	}
-	all.Wait()
+	sideBySide(fs...)
 	for _, o := range own {
 		a.Notes = append(a.Notes, o.Notes...)
 	}
