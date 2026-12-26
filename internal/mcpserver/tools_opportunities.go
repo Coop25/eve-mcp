@@ -85,7 +85,7 @@ func (d *deps) findOpportunities(ctx context.Context, in opportunitiesIn) (oppor
 		for _, k := range strings.Split(strings.ToLower(in.Activities), ",") {
 			if k = strings.TrimSpace(k); k != "" && !slices.Contains(opportunityKinds, k) {
 				return out, userErrorf("activities must be of: %s", strings.Join(opportunityKinds, ", "))
-			} else if k != "" {
+			} else if k != "" && !slices.Contains(kinds, k) {
 				kinds = append(kinds, k)
 			}
 		}
