@@ -64,7 +64,7 @@ type basisOut struct {
 	Covers   string `json:"covers"`
 	Asked    int    `json:"systems_asked"`
 	Answered int    `json:"systems_answered"`
-	Until    string `json:"data_until,omitempty" jsonschema:"kills after this are not in it yet"`
+	Until    string `json:"data_until,omitempty" jsonschema:"every system asked about that has an answer is covered until then; some may be until later"`
 }
 
 // basisOf tells what the kills in s are from. problem is of the threat server.
