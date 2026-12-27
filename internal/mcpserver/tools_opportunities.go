@@ -81,6 +81,7 @@ type opportunity struct {
 	Needs      []string `json:"needs,omitempty" jsonschema:"what is missing for it"`
 	Details    string   `json:"details"`
 	Score      float64  `json:"score" jsonschema:"for the order only"`
+	unsure     bool     // whether it can be done at all: EVE did not say whether the blueprint is sold
 }
 
 // kindOut is what became of one kind.
@@ -284,9 +285,11 @@ func (d *deps) findOpportunities(ctx context.Context, in opportunitiesIn) (oppor
 		}
 		return o.Score
 	}
-	slices.SortStableFunc(out.Results, func(a, b opportunity) int { return cmp.Or(cmp.Compare(by(b), by(a)), cmp.Compare(a.What, b.What)) })
+	slices.SortStableFunc(out.Results, func(a, b opportunity) int {
+		return cmp.Or(lastIf(a.unsure, b.unsure), cmp.Compare(by(b), by(a)), cmp.Compare(a.What, b.What))
+	})
 	out.Results, out.Omitted = capped(out.Results, within(in.Limit, 12, 40))
-	out.Assumptions = append(out.Assumptions, fmt.Sprintf("score: ISK a day, less a share for the danger at %s risk tolerance, in proportion when it costs more than the budget, and half when something is missing; this server's own way to rank", tolerance))
+	out.Assumptions = append(out.Assumptions, fmt.Sprintf("score: ISK a day, less a share for the danger at %s risk tolerance, in proportion when it costs more than the budget, and half when something is missing; what needs a blueprint that is maybe not sold comes last; this server's own way to rank", tolerance))
 	out.note("these are estimates: prices, demand and competition change, and nobody is sure to sell at them")
 	out.note("%s", notSafe)
 	return out, nil
@@ -497,7 +500,7 @@ func (d *deps) makingOnes(ctx context.Context, in opportunitiesIn, kind string, 
 		// What a day's jobs cost is back when their products are sold, after about a week.
 		made := min(float64(x.SlotsUsed)*x.PerSlotDay, x.Sellable)
 		jobs := made * sellingDays / float64(x.Quantity)
-		o := opportunity{Kind: kind, What: "make " + x.Item, PerDay: x.Month / monthDays, Profit: x.Month, Days: monthDays, Risk: "none", Needs: slices.Clone(needs), Liquidity: liquidity(x.period),
+		o := opportunity{Kind: kind, What: "make " + x.Item, PerDay: x.Month / monthDays, Profit: x.Month, Days: monthDays, Risk: "none", Needs: slices.Clone(needs), Liquidity: liquidity(x.period), unsure: x.unsure,
 			Details: fmt.Sprintf("%s, about %s made and sold a day, margin %.1f%%; runs by itself but for starting and delivering jobs", countOf(x.SlotsUsed, "slot"), amount(made), x.MarginPercent)}
 		if x.busy {
 			o.Needs = append(o.Needs, fmt.Sprintf("a free slot: all %d of those who can make it have jobs now, and the numbers are for all of them", x.slots))

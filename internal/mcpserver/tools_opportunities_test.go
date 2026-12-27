@@ -611,3 +611,104 @@ func TestOpportunities_SellingLimit(t *testing.T) {
 		t.Errorf("%+v %+v", o, out.Kinds)
 	}
 }
+
+// Most blueprints that EVE doesn't say are sold are faction ones nobody can
+// buy, with the best margins of all: they must not push out what can be made.
+func TestOpportunities_UnknownBlueprint(t *testing.T) {
+	c := wealthy(t)
+	c.m.histories[forge][rifter] = traded30(5e6, 1e6)
+	c.m.orders[forge][rifter] = []market.Order{sellAt(jitaStation, jitaID, 5e6, 1000)}
+	in := opportunitiesIn{Activities: "manufacturing,selling"}
+	if out := c.scan(callTimeout, in); out.Results[0].Kind != manufacturing {
+		t.Fatalf("the Rifter is not the best when its blueprint is sold: %+v", out.Results)
+	}
+	delete(c.m.orders[forge], rifterBP) // no answer
+	for _, in.SortBy = range []string{"score", "isk_per_day", "return_on_capital"} {
+		out := c.scan(callTimeout, in)
+		last := out.Results[len(out.Results)-1]
+		if len(out.Results) < 2 || last.Kind != manufacturing || !strings.Contains(fmt.Sprint(last.Needs), "unknown") || !strings.Contains(fmt.Sprint(out.Notes), "listed last") {
+			t.Errorf("%s: %+v %v", in.SortBy, out.Results, out.Notes)
+		}
+	}
+	in.Limit = 1
+	if out := c.scan(callTimeout, in); len(out.Results) != 1 || out.Results[0].Kind != "selling" {
+		t.Errorf("%+v", out.Results)
+	}
+
+	// The same among products, and no slots are planned for it.
+	for _, sortBy := range []string{"month", "isk_per_hour", "margin"} {
+		r, err := c.d.findManufacturing(ctx, findIn{Invented: true, SortBy: sortBy})
+		must(t, err)
+		if l := r.Results; len(l) != 2 || l[0].Item != "Wolf" || l[1].Item != "Rifter" || l[1].Month <= l[0].Month {
+			t.Fatalf("%s: %+v", sortBy, l)
+		}
+		if r.Plan == nil || len(r.Plan.Use) != 1 || r.Plan.Use[0].Item != "Wolf" {
+			t.Errorf("%+v", r.Plan)
+		}
+	}
+	r, err := c.d.findManufacturing(ctx, findIn{})
+	must(t, err)
+	if len(r.Results) != 1 || r.Plan != nil {
+		t.Errorf("only an unknown one: %+v, plan %+v", r.Results, r.Plan)
+	}
+}
+
+// manyPrints is a user who can make 81 products and react one, all of the same
+// gas. EVE only says of the last and cheapest product that its blueprint is sold.
+func manyPrints(t *testing.T) *caller {
+	c := factory(t)
+	c.synced(1, "wallet")
+	c.doc(1, "wallet", 1e9)
+	made, err := c.ref.Blueprints(ctx, []int32{carbideBP})
+	must(t, err)
+	reaction := made[carbideBP]
+	reaction.Skills = nil
+	var d store.RefData
+	for _, id := range []int32{carbide, carbideBP, gas} {
+		y, _, err := c.ref.TypeByID(ctx, id)
+		must(t, err)
+		if y.MarketGroup = 1; id == carbide {
+			y.Name = "Odd Carbide"
+		}
+		d.Types = append(d.Types, y)
+	}
+	histories := map[int32]market.History{carbide: traded30(300, 1e7)}
+	orders := map[int32][]market.Order{carbide: {sellAt(jitaStation, jitaID, 300, 1e9)}, gas: {sellAt(jitaStation, jitaID, 20, 1e9)}}
+	d.Blueprints = []store.RefBlueprint{reaction}
+	for i := range int32(mostFigured + 1) {
+		product, print, name, price := 900000+i, 910000+i, fmt.Sprintf("Thing %d", i), 1e6
+		switch i {
+		case 0:
+			name = "Odd Thing"
+		case mostFigured:
+			name, price = "Sure Thing", 5e5
+			orders[print] = []market.Order{sellAt(jitaStation, jitaID, 1e6, 1)}
+		}
+		d.Types = append(d.Types, store.RefType{ID: product, Name: name, CategoryID: 7, MarketGroup: 1, Published: true, Volume: 1}, store.RefType{ID: print, Name: name + " Blueprint", CategoryID: 9, MarketGroup: 1, Published: true, Volume: .01})
+		d.Blueprints = append(d.Blueprints, store.RefBlueprint{ID: print, Activity: store.Manufacturing, Seconds: 6000, Materials: map[int32]int64{gas: 100}, Products: []store.RefProduct{{TypeID: product, Quantity: 1, Probability: 1}}})
+		histories[product], orders[product] = traded30(price, 1000), []market.Order{sellAt(jitaStation, jitaID, price, 1000)}
+	}
+	d.Regions = []store.RefRegion{{ID: forge, Name: "The Forge"}}
+	d.Systems = []store.RefSystem{{ID: jitaID, Name: "Jita", Security: .9, RegionID: forge}, {ID: lowsec, Name: "Low", Security: .4, RegionID: forge}}
+	must(t, c.ref.ReplaceRef(ctx, "many", d))
+	c.m.histories, c.m.orders = map[int64]map[int32]market.History{forge: histories}, map[int64]map[int32][]market.Order{forge: orders}
+	return c
+}
+
+// Only so many are computed exactly: what can be made is among them.
+func TestFindManufacturing_UnknownBlueprintsAtTheCap(t *testing.T) {
+	r, err := manyPrints(t).d.findManufacturing(ctx, findIn{})
+	must(t, err)
+	if r.Considered != mostFigured+1 || r.Looked != mostFigured || len(r.Results) == 0 || r.Results[0].Item != "Sure Thing" {
+		t.Errorf("%d considered, %d checked, first %+v, left out %v", r.Considered, r.Looked, r.Results[:min(1, len(r.Results))], r.LeftOut)
+	}
+}
+
+// Kinds with equally many of them are both told: equal notes are joined.
+func TestOpportunities_UnknownBlueprintsByKind(t *testing.T) {
+	out := manyPrints(t).scan(callTimeout, opportunitiesIn{Activities: "manufacturing,reactions", Filter: "odd", System: "Low"})
+	notes := strings.Join(out.Notes, "\n")
+	if len(out.Results) != 2 || !strings.Contains(notes, "manufacturing: EVE did not say whether the blueprints of 1 products") || !strings.Contains(notes, "reactions: EVE did not say whether the blueprints of 1 products") {
+		t.Errorf("%+v\n%s", out.Results, notes)
+	}
+}
