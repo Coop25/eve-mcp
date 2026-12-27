@@ -652,3 +652,54 @@ func TestOpportunities_UnknownBlueprint(t *testing.T) {
 		t.Errorf("only an unknown one: %+v, plan %+v", r.Results, r.Plan)
 	}
 }
+
+// manyPrints is a user who can make 81 products and react one, all of the same
+// gas. EVE only says of the last and cheapest product that its blueprint is sold.
+func manyPrints(t *testing.T) *caller {
+	c := factory(t)
+	c.synced(1, "wallet")
+	c.doc(1, "wallet", 1e9)
+	made, err := c.ref.Blueprints(ctx, []int32{carbideBP})
+	must(t, err)
+	reaction := made[carbideBP]
+	reaction.Skills = nil
+	var d store.RefData
+	for _, id := range []int32{carbide, carbideBP, gas} {
+		y, _, err := c.ref.TypeByID(ctx, id)
+		must(t, err)
+		if y.MarketGroup = 1; id == carbide {
+			y.Name = "Odd Carbide"
+		}
+		d.Types = append(d.Types, y)
+	}
+	histories := map[int32]market.History{carbide: traded30(300, 1e7)}
+	orders := map[int32][]market.Order{carbide: {sellAt(jitaStation, jitaID, 300, 1e9)}, gas: {sellAt(jitaStation, jitaID, 20, 1e9)}}
+	d.Blueprints = []store.RefBlueprint{reaction}
+	for i := range int32(mostFigured + 1) {
+		product, print, name, price := 900000+i, 910000+i, fmt.Sprintf("Thing %d", i), 1e6
+		switch i {
+		case 0:
+			name = "Odd Thing"
+		case mostFigured:
+			name, price = "Sure Thing", 5e5
+			orders[print] = []market.Order{sellAt(jitaStation, jitaID, 1e6, 1)}
+		}
+		d.Types = append(d.Types, store.RefType{ID: product, Name: name, CategoryID: 7, MarketGroup: 1, Published: true, Volume: 1}, store.RefType{ID: print, Name: name + " Blueprint", CategoryID: 9, MarketGroup: 1, Published: true, Volume: .01})
+		d.Blueprints = append(d.Blueprints, store.RefBlueprint{ID: print, Activity: store.Manufacturing, Seconds: 6000, Materials: map[int32]int64{gas: 100}, Products: []store.RefProduct{{TypeID: product, Quantity: 1, Probability: 1}}})
+		histories[product], orders[product] = traded30(price, 1000), []market.Order{sellAt(jitaStation, jitaID, price, 1000)}
+	}
+	d.Regions = []store.RefRegion{{ID: forge, Name: "The Forge"}}
+	d.Systems = []store.RefSystem{{ID: jitaID, Name: "Jita", Security: .9, RegionID: forge}, {ID: lowsec, Name: "Low", Security: .4, RegionID: forge}}
+	must(t, c.ref.ReplaceRef(ctx, "many", d))
+	c.m.histories, c.m.orders = map[int64]map[int32]market.History{forge: histories}, map[int64]map[int32][]market.Order{forge: orders}
+	return c
+}
+
+// Only so many are computed exactly: what can be made is among them.
+func TestFindManufacturing_UnknownBlueprintsAtTheCap(t *testing.T) {
+	r, err := manyPrints(t).d.findManufacturing(ctx, findIn{})
+	must(t, err)
+	if r.Considered != mostFigured+1 || r.Looked != mostFigured || len(r.Results) == 0 || r.Results[0].Item != "Sure Thing" {
+		t.Errorf("%d considered, %d checked, first %+v, left out %v", r.Considered, r.Looked, r.Results[:min(1, len(r.Results))], r.LeftOut)
+	}
+}
