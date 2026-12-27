@@ -343,7 +343,11 @@ func (d *deps) findManufacturing(ctx context.Context, in findIn) (findOut, error
 	}
 	sure := slices.DeleteFunc(slices.Clone(out.Results), func(r foundOut) bool { return r.unsure })
 	if n := len(out.Results) - len(sure); n > 0 {
-		out.note("EVE did not say whether the blueprints of %d products are sold; maybe nobody can buy them, so these products are listed last whatever they earn. Ask again in a minute", n)
+		kind := manufacturing
+		if in.reacting {
+			kind = reactions
+		}
+		out.note("%s: EVE did not say whether the blueprints of %d products are sold; maybe nobody can buy them, so these products are listed last whatever they earn. Ask again in a minute", kind, n)
 	}
 	if len(sure) > 0 && in.pilots == nil { // a slot is not one for every product
 		out.Plan = shareSlots(sure, slots, in.Target)

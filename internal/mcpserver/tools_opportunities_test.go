@@ -703,3 +703,12 @@ func TestFindManufacturing_UnknownBlueprintsAtTheCap(t *testing.T) {
 		t.Errorf("%d considered, %d checked, first %+v, left out %v", r.Considered, r.Looked, r.Results[:min(1, len(r.Results))], r.LeftOut)
 	}
 }
+
+// Kinds with equally many of them are both told: equal notes are joined.
+func TestOpportunities_UnknownBlueprintsByKind(t *testing.T) {
+	out := manyPrints(t).scan(callTimeout, opportunitiesIn{Activities: "manufacturing,reactions", Filter: "odd", System: "Low"})
+	notes := strings.Join(out.Notes, "\n")
+	if len(out.Results) != 2 || !strings.Contains(notes, "manufacturing: EVE did not say whether the blueprints of 1 products") || !strings.Contains(notes, "reactions: EVE did not say whether the blueprints of 1 products") {
+		t.Errorf("%+v\n%s", out.Results, notes)
+	}
+}
