@@ -12,7 +12,7 @@ import (
 )
 
 // Version is the released version; release builds set it with -ldflags.
-var Version = "0.2.7"
+var Version = "0.2.8"
 
 // Commit and BuiltAt say what a release build was made of; "" in other builds.
 var Commit, BuiltAt string
