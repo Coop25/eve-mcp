@@ -56,8 +56,9 @@ type foundOut struct {
 	period         market.Period
 	slots          int      // there are for it
 	busy           bool     // all of them have jobs now
+	unsure         bool     // EVE did not say whether its blueprint is sold
 	group          int32    // category of the product
-	Blueprint      string   `json:"blueprint" jsonschema:"owned, sold on the market, from invention, or unknown when EVE did not say whether it is sold"`
+	Blueprint      string   `json:"blueprint" jsonschema:"owned, sold on the market, from invention, or unknown when EVE did not say whether it is sold: maybe nobody can buy it, so such products come last and are not in plan"`
 	BlueprintPrice float64  `json:"blueprint_price,omitempty" jsonschema:"lowest sell order for one that is not owned where materials are bought or products sold; not in the costs"`
 	Payback        *float64 `json:"blueprint_payback_days,omitempty" jsonschema:"until the profit has paid for the blueprint, at the me and te assumed for it and with one job at a time, as one original allows; copies for more jobs and researching it take extra time"`
 	ResearchME     float64  `json:"research_days_to_me_10,omitempty" jsonschema:"for a new original from the market, in a station and without skills, which shorten it; what these jobs cost is not computed"`
@@ -92,7 +93,7 @@ type slotPlan struct {
 type findOut struct {
 	Results     []foundOut `json:"results"`
 	Omitted     int        `json:"omitted" jsonschema:"worse ones left out because of the limit"`
-	Plan        *slotPlan  `json:"plan,omitempty" jsonschema:"several products together; absent when nothing was found"`
+	Plan        *slotPlan  `json:"plan,omitempty" jsonschema:"several products together; absent when nothing was found whose blueprint can be had"`
 	Considered  int        `json:"considered" jsonschema:"blueprints that match what was asked for"`
 	Looked      int        `json:"checked" jsonschema:"those that looked best at rough prices and were computed exactly"`
 	LeftOut     []string   `json:"left_out,omitempty" jsonschema:"why others are not there"`
@@ -254,6 +255,8 @@ func (d *deps) findManufacturing(ctx context.Context, in findIn) (findOut, error
 		leave["nobody sells their blueprint where materials are bought or products sold; blueprint_profits computes those named"]++
 		return true
 	})
+	// Those that maybe nobody can make don't take the place of others.
+	slices.SortStableFunc(jobs, func(a, b job) int { return lastIf(unsure[a.bp.ID], unsure[b.bp.ID]) })
 	materials := map[int32]bool{}
 	jobs = slices.DeleteFunc(jobs, func(j job) bool {
 		need := maps.Clone(materials)
@@ -308,7 +311,7 @@ func (d *deps) findManufacturing(ctx context.Context, in findIn) (findOut, error
 		case j.bp.Invented:
 			r.Blueprint = "from invention"
 		case unsure[j.bp.ID]:
-			r.Blueprint = "unknown: EVE did not say whether it is sold"
+			r.Blueprint, r.unsure = "unknown: EVE did not say whether it is sold", true
 		default:
 			r.Blueprint, r.BlueprintPrice = "sold on the market", bpPrice[j.bp.ID]
 			first := firsts[j.bp.ID]
@@ -338,10 +341,17 @@ func (d *deps) findManufacturing(ctx context.Context, in findIn) (findOut, error
 	if partial > 0 {
 		out.note("some materials have no adjusted price, so the job cost of %d results is too low", partial)
 	}
-	if len(out.Results) > 0 && in.pilots == nil { // a slot is not one for every product
-		out.Plan = shareSlots(out.Results, slots, in.Target)
+	sure := slices.DeleteFunc(slices.Clone(out.Results), func(r foundOut) bool { return r.unsure })
+	if n := len(out.Results) - len(sure); n > 0 {
+		out.note("EVE did not say whether the blueprints of %d products are sold; maybe nobody can buy them, so these products are listed last whatever they earn. Ask again in a minute", n)
+	}
+	if len(sure) > 0 && in.pilots == nil { // a slot is not one for every product
+		out.Plan = shareSlots(sure, slots, in.Target)
 	}
 	slices.SortStableFunc(out.Results, func(a, b foundOut) int {
+		if c := lastIf(a.unsure, b.unsure); c != 0 {
+			return c
+		}
 		switch sortBy {
 		case profitPerHour:
 			return cmp.Compare(b.PerHour, a.PerHour)
@@ -359,6 +369,17 @@ func (d *deps) findManufacturing(ctx context.Context, in findIn) (findOut, error
 		out.LeftOut = append(out.LeftOut, fmt.Sprintf("%d: %s", leave[why], why))
 	}
 	return out, nil
+}
+
+// lastIf orders those that something is true of after the others.
+func lastIf(a, b bool) int {
+	switch {
+	case a == b:
+		return 0
+	case a:
+		return 1
+	}
+	return -1
 }
 
 // phases shares out the time a call has for questions to EVE: phase gives a

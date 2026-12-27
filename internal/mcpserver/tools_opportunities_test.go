@@ -611,3 +611,44 @@ func TestOpportunities_SellingLimit(t *testing.T) {
 		t.Errorf("%+v %+v", o, out.Kinds)
 	}
 }
+
+// Most blueprints that EVE doesn't say are sold are faction ones nobody can
+// buy, with the best margins of all: they must not push out what can be made.
+func TestOpportunities_UnknownBlueprint(t *testing.T) {
+	c := wealthy(t)
+	c.m.histories[forge][rifter] = traded30(5e6, 1e6)
+	c.m.orders[forge][rifter] = []market.Order{sellAt(jitaStation, jitaID, 5e6, 1000)}
+	in := opportunitiesIn{Activities: "manufacturing,selling"}
+	if out := c.scan(callTimeout, in); out.Results[0].Kind != manufacturing {
+		t.Fatalf("the Rifter is not the best when its blueprint is sold: %+v", out.Results)
+	}
+	delete(c.m.orders[forge], rifterBP) // no answer
+	for _, in.SortBy = range []string{"score", "isk_per_day", "return_on_capital"} {
+		out := c.scan(callTimeout, in)
+		last := out.Results[len(out.Results)-1]
+		if len(out.Results) < 2 || last.Kind != manufacturing || !strings.Contains(fmt.Sprint(last.Needs), "unknown") || !strings.Contains(fmt.Sprint(out.Notes), "listed last") {
+			t.Errorf("%s: %+v %v", in.SortBy, out.Results, out.Notes)
+		}
+	}
+	in.Limit = 1
+	if out := c.scan(callTimeout, in); len(out.Results) != 1 || out.Results[0].Kind != "selling" {
+		t.Errorf("%+v", out.Results)
+	}
+
+	// The same among products, and no slots are planned for it.
+	for _, sortBy := range []string{"month", "isk_per_hour", "margin"} {
+		r, err := c.d.findManufacturing(ctx, findIn{Invented: true, SortBy: sortBy})
+		must(t, err)
+		if l := r.Results; len(l) != 2 || l[0].Item != "Wolf" || l[1].Item != "Rifter" || l[1].Month <= l[0].Month {
+			t.Fatalf("%s: %+v", sortBy, l)
+		}
+		if r.Plan == nil || len(r.Plan.Use) != 1 || r.Plan.Use[0].Item != "Wolf" {
+			t.Errorf("%+v", r.Plan)
+		}
+	}
+	r, err := c.d.findManufacturing(ctx, findIn{})
+	must(t, err)
+	if len(r.Results) != 1 || r.Plan != nil {
+		t.Errorf("only an unknown one: %+v, plan %+v", r.Results, r.Plan)
+	}
+}
